@@ -1,0 +1,241 @@
+{% from 'partials/_macros.html' import chip, pill, empty, section_head, legend %}
+<section class="page {{ 'is-active' if active == 'journal' else '' }}" id="page-journal" data-page="journal">
+  {{ section_head(
+      '📒 Trade Journal',
+      'Daily setup log · TP / SL tracking · hypothetical P&L · week-by-week review',
+      '<span class="pill pill-emerald">📒 Read-only journal — hypothetical outcomes, never real orders</span>'
+  ) }}
+
+  <form class="controls-bar wrap" method="get" action="/" id="journalFilters">
+    <input type="hidden" name="page" value="journal">
+    <label class="field">
+      <span class="field-label">Period</span>
+      <select class="input select" name="preset" id="journalPreset">
+        {% for preset in journal.presets %}
+        <option value="{{ preset }}" {{ 'selected' if preset == journal.preset else '' }}>{{ preset }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span class="field-label">Strategy</span>
+      <select class="input select" name="strategy">
+        <option value="__all__" {{ 'selected' if journal.strategy_filter == '__all__' else '' }}>All strategies</option>
+        {% for option in journal.strategy_options %}
+        <option value="{{ option.id }}" {{ 'selected' if option.id == journal.strategy_filter else '' }}>{{ option.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span class="field-label">Notional / trade (₹)</span>
+      <input class="input" id="journalNotional" name="notional" type="number" min="1000" step="5000" value="{{ journal.notional|int }}">
+    </label>
+    <div class="custom-dates {{ '' if journal.preset == 'Custom' else 'hidden' }}" id="journalCustomDates">
+      <label class="field"><span class="field-label">From</span><input class="input" type="date" name="from" value="{{ journal.custom_from }}"></label>
+      <label class="field"><span class="field-label">To</span><input class="input" type="date" name="to" value="{{ journal.custom_to }}"></label>
+    </div>
+    <div class="field field-actions">
+      <button class="btn btn-primary" type="button" id="journalApplyFilters">Apply</button>
+      <button class="btn" type="button" id="journalSyncBtn">🔄 Sync &amp; settle range</button>
+    </div>
+    <span class="controls-note">
+      Syncs {{ journal.sync_count }} weekday(s) × {{ journal.tracked_count }} strategies × {{ journal.sync_symbols }} resolved symbols
+      {% if journal.sync_capped %}· capped to the last 31 weekdays{% endif %}
+      {% if journal.last_sync %}· last journal write {{ journal.last_sync }}{% endif %}
+    </span>
+  </form>
+
+  <div class="panel job-panel" id="journalProgress" hidden>
+    <div class="job-head"><span class="job-spinner"></span><b>Rebuilding journal…</b><span class="job-pct" id="journalPct">0%</span></div>
+    <div class="progress"><i id="journalBar" style="width:0%"></i></div>
+    <div class="job-message" id="journalMessage">Starting…</div>
+    <div class="job-log" id="journalLog"></div>
+  </div>
+
+  {% if not journal.has_entries %}
+    {{ empty('📒', 'No journal entries yet', 'Add symbols on the Alerts page, scan during the session, then use Sync & settle range to build the full daily log.') }}
+  {% else %}
+  <div class="kpi-strip">
+    <div class="kpi tone-cyan"><div class="kpi-head"><span class="kpi-label">Setups</span><span class="kpi-icon">📒</span></div><div class="kpi-value">{{ journal.stats.count }}</div><div class="kpi-delta">{{ journal.filtered_count }} in range</div></div>
+    <div class="kpi tone-pos"><div class="kpi-head"><span class="kpi-label">TP hit rate</span><span class="kpi-icon">🎯</span></div><div class="kpi-value">{{ journal.tp_rate|round(0)|int }}%</div><div class="kpi-delta">{{ journal.targets }} targets</div></div>
+    <div class="kpi tone-neg"><div class="kpi-head"><span class="kpi-label">SL hit</span><span class="kpi-icon">🛑</span></div><div class="kpi-value">{{ journal.stops }}</div><div class="kpi-delta">{{ journal.open }} open</div></div>
+    <div class="kpi tone-{{ journal.net|tone }}"><div class="kpi-head"><span class="kpi-label">Net P&amp;L*</span><span class="kpi-icon">💰</span></div><div class="kpi-value">{{ journal.net|money(0, true) }}</div><div class="kpi-delta">after ₹{{ journal.costs|money(0) }} costs</div></div>
+    <div class="kpi tone-{{ 'pos' if journal.win_rate >= 50 else 'flat' }}"><div class="kpi-head"><span class="kpi-label">Win rate</span><span class="kpi-icon">🏆</span></div><div class="kpi-value">{{ journal.win_rate|round(0)|int }}%</div><div class="kpi-delta">{{ journal.stats.wins }} wins · {{ journal.stats.losses }} losses</div></div>
+    <div class="kpi tone-{{ journal.avg|tone }}"><div class="kpi-head"><span class="kpi-label">Avg / setup</span><span class="kpi-icon">📊</span></div><div class="kpi-value">{{ journal.avg|money(0, true) }}</div><div class="kpi-delta">net of costs</div></div>
+    <div class="kpi tone-violet"><div class="kpi-head"><span class="kpi-label">Profit factor</span><span class="kpi-icon">⚖️</span></div><div class="kpi-value">{{ journal.stats.profit_factor_display }}</div><div class="kpi-delta">gross win / gross loss</div></div>
+    <div class="kpi tone-gold"><div class="kpi-head"><span class="kpi-label">Open / live</span><span class="kpi-icon">⏳</span></div><div class="kpi-value">{{ journal.open }}</div><div class="kpi-delta">{{ journal.filtered_count }} filtered</div></div>
+  </div>
+  <p class="hint">* Hypothetical net P&amp;L on ₹{{ journal.notional|money(0) }} notional per setup, after ₹{{ journal.costs|money(0) }} estimated costs. Gross: ₹{{ journal.gross|money(0) }}. Conservative same-candle rule: SL is assumed before TP.</p>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">📅 Day-wise performance</h2>
+        <p class="panel-sub">{{ journal.day_rows|length }} session(s) in range · cumulative and daily net P&amp;L</p>
+      </div>
+      <div class="panel-actions">
+        <span class="chip chip-{{ 'pos' if journal.net >= 0 else 'neg' }}">{{ journal.net|money(0, true) }}</span>
+      </div>
+    </div>
+    {% if journal.day_rows %}
+    <div class="split-even">
+      <div>
+        <h3 class="sub-head">📈 Cumulative net P&amp;L</h3>
+        <div class="mini-chart" data-line-chart="journalCumulative" data-height="210" data-color="auto"></div>
+        <script type="application/json" id="journalCumulative">{{ {'labels': journal.day_rows|map(attribute='date_short')|list, 'values': journal.day_rows|map(attribute='cumulative')|list}|tojson }}</script>
+      </div>
+      <div>
+        <h3 class="sub-head">📊 Daily net P&amp;L</h3>
+        <div class="mini-chart" data-bar-chart="journalDaily" data-height="210"></div>
+        <script type="application/json" id="journalDaily">{{ {'labels': journal.day_rows|map(attribute='date_short')|list, 'values': journal.day_rows|map(attribute='net')|list}|tojson }}</script>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Date</th><th>Day</th><th class="num">Setups</th><th class="num">TP</th><th class="num">SL</th><th class="num">Win %</th><th class="num">EOD +</th><th class="num">EOD −</th><th class="num">Open</th><th class="num">Gross</th><th class="num">Costs</th><th class="num">Net P&amp;L</th><th class="num">Cumulative</th></tr></thead>
+        <tbody>
+          {% for row in journal.day_rows %}
+          <tr>
+            <td class="mono">{{ row.date }}</td>
+            <td class="muted">{{ row.day }}</td>
+            <td class="num">{{ row.setups }}</td>
+            <td class="num pos">{{ row.targets }}</td>
+            <td class="num neg">{{ row.stops }}</td>
+            <td class="num">{{ row.win_rate|round(0)|int }}%</td>
+            <td class="num">{{ row.eod_profit }}</td>
+            <td class="num">{{ row.eod_loss }}</td>
+            <td class="num">{{ row.open }}</td>
+            <td class="num">{{ row.gross|money(0) }}</td>
+            <td class="num">{{ row.costs|money(0) }}</td>
+            <td class="num tone-{{ row.tier }}">{{ row.net|money(0, true) }}</td>
+            <td class="num tone-{{ row.tier }}">{{ row.cumulative|money(0, true) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="muted">No journal entries in the selected period. Sync the range to build the log.</p>
+    {% endif %}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">📋 Setup log</h2>
+        <p class="panel-sub">{{ journal.log_count }} setups match · every logged setup in range</p>
+      </div>
+      <div class="panel-actions">
+        <a class="btn btn-sm" href="/api/journal/export.csv?{{ page_args|urlencode }}">⬇ Export journal CSV</a>
+      </div>
+    </div>
+    <div class="filter-row">
+      <label class="field">
+        <span class="field-label">Outcome</span>
+        <select class="input select" id="journalOutcome" name="outcome" form="journalFilters" onchange="this.form.submit()">
+          {% for outcome in ['All', 'Targets', 'SL', 'EOD Profit', 'EOD Loss', 'Open', 'Ambiguous'] %}
+          <option value="{{ outcome }}" {{ 'selected' if outcome == journal.outcome_filter else '' }}>{{ outcome }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <input class="input search" id="journalSearch" name="search" form="journalFilters" placeholder="🔎 Search symbol" value="{{ journal.search }}" autocomplete="off">
+      <button class="btn btn-sm" type="submit" form="journalFilters">Apply</button>
+    </div>
+    {% if journal.log_rows %}
+    <div class="table-wrap tall">
+      <table class="data-table" id="journalLogTable">
+        <thead><tr><th>Date</th><th>Time</th><th>Symbol</th><th>Strategy</th><th>Signal</th><th class="num">Entry</th><th class="num">SL</th><th class="num">TP1</th><th class="num">Qty</th><th>Outcome</th><th class="num">Exit</th><th class="num">Gross</th><th class="num">Net P&amp;L</th><th>EOD zone</th><th class="num">EOD %</th><th class="num">MFE</th><th class="num">MAE</th><th>Source</th></tr></thead>
+        <tbody>
+          {% for row in journal.log_rows %}
+          <tr>
+            <td class="mono">{{ row.date }}</td>
+            <td class="mono">{{ row.time }}</td>
+            <td><b>{{ row.symbol }}</b></td>
+            <td class="muted">{{ row.strategy_name }}</td>
+            <td>{{ chip(row.side_chip.label, row.side_chip.css) }}</td>
+            <td class="num">{{ row.entry|price }}</td>
+            <td class="num neg">{{ row.stop|price }}</td>
+            <td class="num pos">{{ row.tp1|price }}</td>
+            <td class="num">{{ row.qty }}</td>
+            <td>{{ chip(row.outcome_chip.label, row.outcome_chip.css) }}</td>
+            <td class="num">{{ row.exit|price }}</td>
+            <td class="num {{ row.gross|tone }}">{{ row.gross|money(0, true) if row.gross is not none else '—' }}</td>
+            <td class="num {{ row.net|tone }}">{{ row.net|money(0, true) if row.net is not none else '—' }}</td>
+            <td>{{ chip(row.eod_zone_chip.label, row.eod_zone_chip.css) }}</td>
+            <td class="num">{{ row.eod_pct|pct if row.eod_pct is not none else '—' }}</td>
+            <td class="num">{{ row.mfe|num }}</td>
+            <td class="num">{{ row.mae|num }}</td>
+            <td class="muted">{{ row.source }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {{ legend([('tp2','TP2'), ('tp1','TP1'), ('trail','Trailed'), ('profit','EOD profit'), ('loss','EOD loss'), ('sl','SL'), ('open','Open')]) }}
+    {% else %}
+    <p class="muted">No setups match the selected filters.</p>
+    {% endif %}
+  </div>
+
+  <div class="split-even">
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">🧩 By symbol</h2><p class="panel-sub">Net P&amp;L in range</p></div></div>
+      {% if journal.symbol_rows %}
+      <div class="table-wrap">
+        <table class="data-table compact-table">
+          <thead><tr><th>Symbol</th><th class="num">Setups</th><th class="num">TP</th><th class="num">SL</th><th class="num">Win %</th><th class="num">Net P&amp;L</th></tr></thead>
+          <tbody>
+            {% for row in journal.symbol_rows %}
+            <tr><td><b>{{ row.symbol }}</b></td><td class="num">{{ row.setups }}</td><td class="num pos">{{ row.targets }}</td><td class="num neg">{{ row.stops }}</td><td class="num">{{ row.win_rate|round(0)|int }}%</td><td class="num tone-{{ row.tier }}">{{ row.net|money(0, true) }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="muted">No rows.</p>{% endif %}
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">🧠 By strategy</h2><p class="panel-sub">Net P&amp;L in range</p></div></div>
+      {% if journal.strategy_rows %}
+      <div class="table-wrap">
+        <table class="data-table compact-table">
+          <thead><tr><th>Strategy</th><th class="num">Setups</th><th class="num">TP</th><th class="num">SL</th><th class="num">Win %</th><th class="num">Net P&amp;L</th></tr></thead>
+          <tbody>
+            {% for row in journal.strategy_rows %}
+            <tr><td>{{ row.strategy_name }}</td><td class="num">{{ row.setups }}</td><td class="num pos">{{ row.targets }}</td><td class="num neg">{{ row.stops }}</td><td class="num">{{ row.win_rate|round(0)|int }}%</td><td class="num tone-{{ row.tier }}">{{ row.net|money(0, true) }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="muted">No rows.</p>{% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="split-even">
+    <details class="panel details">
+      <summary>ℹ️ How outcomes &amp; P&amp;L are calculated</summary>
+      <div class="details-body">
+        <ul class="bullets">
+          <li><b>Entry</b> is the strategy’s trigger price on the candle where the setup fired.</li>
+          <li>If a single candle touches both SL and TP, the <b>SL is assumed first</b> (conservative) and the row is flagged <i>ambiguous</i>.</li>
+          <li><b>TP1</b> books 50% at 1:1.5R and moves the stop toward break-even; the runner trails on swing lows and exits at square-off or the close.</li>
+          <li><b>Square-off</b> is 14:55 IST. The EOD zone compares the session’s last close with the entry.</li>
+          <li><b>P&amp;L</b> is hypothetical: <code>floor(notional / entry)</code> quantity and estimated 0.1% costs per side.</li>
+          <li>Current-session outcomes are <b>provisional</b> until 15:30 IST. Run the sync after the close for final numbers.</li>
+          <li>This is a research journal only. It never places orders.</li>
+        </ul>
+      </div>
+    </details>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">⚙️ Journal data</h2><p class="panel-sub">Persists across restarts</p></div></div>
+      <p class="hint">File: <code>{{ journal.journal_file }}</code> · {{ journal.entries_all }} entries.</p>
+      <p class="hint">To log a full week without keeping the app open, run <code>python journal_sync.py --days 5</code> after the close or schedule it with Windows Task Scheduler.</p>
+      <div class="inline-fields">
+        <label class="switch-row"><input type="checkbox" id="journalClearConfirm"> <span>Confirm clear journal</span></label>
+        <button class="btn btn-sm btn-danger" type="button" id="journalClearBtn" disabled>🗑 Clear journal</button>
+      </div>
+    </div>
+  </div>
+  <script type="application/json" id="journalSyncDates">{{ journal.sync_dates|tojson }}</script>
+  <script type="application/json" id="journalMeta">{{ {'preset': journal.preset, 'sync_count': journal.sync_count}|tojson }}</script>
+</section>

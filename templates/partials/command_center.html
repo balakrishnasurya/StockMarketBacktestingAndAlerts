@@ -1,0 +1,164 @@
+{% from 'partials/_macros.html' import chip, metric, empty, section_head, legend %}
+<section class="page {{ 'is-active' if active == 'command-center' else '' }}" id="page-command-center" data-page="command-center">
+  {{ section_head(
+      '🏠 Trading Command Center',
+      'Watchlist pulse · multi-strategy signal feed · journal equity analytics · cached chart desk',
+      '<a class="btn btn-primary" href="#/alerts" data-page="alerts">🔍 Open Live Scanner</a>
+       <a class="btn" href="#/pnl" data-page="pnl">💼 Today’s P&amp;L</a>
+       <a class="btn" href="#/backtest" data-page="backtest">📊 Run Backtest</a>'
+  ) }}
+
+  <div class="kpi-strip six">
+    {{ metric('Watchlist', command.watchlist_count ~ '/' ~ command.max_watchlist, command.cached_count ~ ' cached locally', '📋', 'cyan') }}
+    {{ metric('Tracked engines', command.tracked_count, command.timeframe ~ ' candles', '🧠', 'violet') }}
+    {{ metric('Journal setups', command.journal_count, command.targets ~ ' TP · ' ~ command.stops ~ ' SL', '📒', 'blue') }}
+    {{ metric('Journal win rate', (command.win_rate|round(0)|int) ~ '%' if command.journal_count else '—', ('TP rate ' ~ (command.tp_rate|round(0)|int) ~ '%') if command.journal_count else 'no setups yet', '🎯', 'pos' if command.win_rate >= 50 else 'gold') }}
+    {{ metric('Hypothetical P&L', command.net|money(0, true), ('Avg ' ~ command.avg|money(0, true) ~ '/setup') if command.journal_count else 'no setups yet', '💰', command.net|tone) }}
+    {{ metric('Profit factor', command.profit_factor, command.alert_count ~ ' saved alerts', '⚖️', command.profit_factor_tone) }}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">⚡ Watchlist Market Pulse</h2>
+        <p class="panel-sub">Instant snapshot from local disk cache · zero API calls</p>
+      </div>
+      <a class="btn btn-sm" href="#/alerts" data-page="alerts">Manage watchlist →</a>
+    </div>
+    {% if command.snapshots %}
+    <div class="wl-grid">
+      {% for snap in command.snapshots %}
+      <article class="wl-card {{ 'is-missing' if not snap.cached else '' }}">
+        <div class="wl-top">
+          <span class="wl-symbol">{{ snap.symbol }}</span>
+          {% if snap.cached %}
+          <span class="wl-change {{ 'pos' if snap.chg_pct > 0.02 else ('neg' if snap.chg_pct < -0.02 else 'flat') }}">{{ snap.chg_pct|pct }}</span>
+          {% else %}
+          <span class="wl-change flat">no cache</span>
+          {% endif %}
+        </div>
+        {% if snap.cached %}
+        <div class="wl-mid">
+          <div>
+            <div class="wl-price">{{ snap.close|price }}</div>
+            <div class="wl-sub">{{ snap.tf }} cache · {{ snap.date }} · {{ snap.rows|num }} bars</div>
+          </div>
+          <div class="wl-spark">{{ snap.spark_svg|safe }}</div>
+        </div>
+        <div class="range-track"><i style="width: {{ snap.pos_pct|round(0)|int }}%"></i></div>
+        <div class="range-labels"><span>L {{ snap.low|price }}</span><span>H {{ snap.high|price }}</span></div>
+        {% else %}
+        <div class="wl-mid"><div><div class="wl-price muted">—</div><div class="wl-sub">Run a scan or backtest to cache</div></div></div>
+        <div class="range-track"><i style="width:0%"></i></div>
+        <div class="range-labels"><span>Awaiting candles</span><span>NSE EQ</span></div>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </div>
+    {% if command.watchlist_count > command.snapshots|length %}
+    <p class="panel-foot">Showing {{ command.snapshots|length }} of {{ command.watchlist_count }} watchlist symbols.</p>
+    {% endif %}
+    {% else %}
+    {{ empty('🔍', 'No watchlist yet', 'Add NSE symbols on the Alerts page to start the pulse.', '<a class="btn btn-primary" href="#/alerts" data-page="alerts">Open alerts</a>') }}
+    {% endif %}
+  </div>
+
+  <div class="split">
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">📈 Cumulative hypothetical P&amp;L</h2>
+          <p class="panel-sub">Derived from persisted trade-journal setups across tracked engines</p>
+        </div>
+        <span class="chip chip-{{ command.net|tone }}">{{ command.net|money(0, true) }}</span>
+      </div>
+      {% if command.equity %}
+      <div class="mini-chart" data-line-chart="commandEquity" data-height="230" data-color="auto"></div>
+      <script type="application/json" id="commandEquity">{{ {'labels': command.equity|map(attribute='label')|list, 'values': command.equity|map(attribute='cumulative')|list}|tojson }}</script>
+
+      <h3 class="sub-head">🏆 Net P&amp;L by strategy engine</h3>
+      {% if command.leaderboard %}
+      <div class="bar-list compact">
+        {% for row in command.leaderboard %}
+        <div class="bar-row">
+          <span class="bar-label" title="{{ row.name }}">{{ row.name }}</span>
+          <span class="bar-track"><i class="bar-fill {{ 'pos' if row.net > 0 else ('neg' if row.net < 0 else 'flat') }}" style="width: {{ ((row.net|abs / (command.leaderboard|map(attribute='net')|map('abs')|list|max or 1)) * 100)|round(1) }}%"></i></span>
+          <span class="bar-value {{ 'pos' if row.net > 0 else ('neg' if row.net < 0 else 'flat') }}">{{ row.net|money(0, true) }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="muted">No journal setups yet.</p>
+      {% endif %}
+      {% else %}
+      <p class="muted">Run a scan or journal sync to populate the equity curve.</p>
+      {% endif %}
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">🔔 Recent setups &amp; signal feed</h2>
+          <p class="panel-sub">Latest triggered setups with entry, stop, target and outcome</p>
+        </div>
+      </div>
+      {% if command.recent %}
+      <div class="signal-feed">
+        {% for row in command.recent %}
+        <article class="feed-card">
+          <div class="feed-top">
+            <div>
+              <b class="feed-symbol">{{ row.symbol }}</b>
+              {% if row.side_chip %}{{ chip(row.side_chip.label, row.side_chip.css) }}{% endif %}
+            </div>
+            <span class="feed-pnl {{ row.tone }}">{{ row.outcome if not row.settled else row.pnl|money(0, true) }}</span>
+          </div>
+          <div class="feed-meta">{{ row.strategy }} · <span class="mono">{{ row.time }}</span></div>
+          <div class="feed-levels">
+            <span>Entry <b>{{ row.entry|price }}</b></span>
+            <span class="neg">SL <b>{{ row.stop|price }}</b></span>
+            <span class="pos">TP1 <b>{{ row.tp1|price }}</b></span>
+            <span>{{ chip(row.outcome_chip.label, row.outcome_chip.css) }}</span>
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+      {% elif alerts.history %}
+      {% for row in alerts.history[:5] %}
+      <article class="feed-card">
+        <div class="feed-top"><b>{{ row.symbol }}</b>{{ chip(row.side or '—', row.side_meta.css) }}</div>
+        <div class="feed-meta">{{ row.strategy_name }} · {{ row.time_display }}</div>
+      </article>
+      {% endfor %}
+      {% else %}
+      <p class="muted">No setups recorded yet. Open the live scanner to evaluate the watchlist.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">🕯️ Quick chart desk</h2>
+        <p class="panel-sub">Interactive candles + drawing tools on locally cached data</p>
+      </div>
+      <div class="panel-actions">
+        <select class="input select" id="ccChartSymbol" aria-label="Chart symbol">
+          {% for symbol in command.cached_symbols %}
+          <option value="{{ symbol }}" {{ 'selected' if loop.first else '' }}>{{ symbol }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn btn-sm" type="button" data-chart-reload="ccChart">↻ Reload</button>
+      </div>
+    </div>
+    {% if command.cached_symbols %}
+    <div class="chart-panel" id="ccChart"
+         data-chart-symbol="{{ command.cached_symbols[0] }}"
+         data-chart-unit="{{ command.unit }}"
+         data-chart-interval="{{ command.interval }}"
+         data-chart-cached="1"></div>
+    {% else %}
+    {{ empty('🕯️', 'No cached candles', 'Run a scan or backtest for a watchlist symbol to cache 5-minute candles.') }}
+    {% endif %}
+  </div>
+</section>

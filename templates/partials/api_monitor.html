@@ -1,0 +1,146 @@
+{% from 'partials/_macros.html' import chip, pill, empty, section_head %}
+<section class="page {{ 'is-active' if active == 'api-monitor' else '' }}" id="page-api-monitor" data-page="api-monitor">
+  {{ section_head(
+      '📡 API Calls & Data Monitor',
+      'Live Upstox API v3 network calls · cache efficiency · latency metrics · OHLCV preview',
+      '<span class="pill pill-cyan">🛡️ Read-only analytics mode</span>'
+  ) }}
+
+  <div class="notice info">
+    Queries market candles and the instrument master only. Order placement and portfolio endpoints are strictly disabled.
+    Your token is kept in <code>.env</code> and never displayed.
+  </div>
+
+  <div class="kpi-strip six">
+    <div class="kpi tone-blue"><div class="kpi-head"><span class="kpi-label">Live API calls</span><span class="kpi-icon">🌐</span></div><div class="kpi-value">{{ api.metrics.total_live_calls }}</div><div class="kpi-delta">{{ api.metrics.total_events }} events</div></div>
+    <div class="kpi tone-pos"><div class="kpi-head"><span class="kpi-label">Cache hits</span><span class="kpi-icon">⚡</span></div><div class="kpi-value">{{ api.metrics.cache_hits }}</div><div class="kpi-delta">{{ api.metrics.cache_savings_pct }}% saved</div></div>
+    <div class="kpi tone-cyan"><div class="kpi-head"><span class="kpi-label">Avg latency</span><span class="kpi-icon">⏱️</span></div><div class="kpi-value">{{ api.metrics.avg_latency_ms }} ms</div><div class="kpi-delta">live requests</div></div>
+    <div class="kpi tone-{{ 'neg' if api.metrics.rate_limits_429 else 'flat' }}"><div class="kpi-head"><span class="kpi-label">Rate limits</span><span class="kpi-icon">🚦</span></div><div class="kpi-value">{{ api.metrics.rate_limits_429 }}</div><div class="kpi-delta">HTTP 429 retries</div></div>
+    <div class="kpi tone-violet"><div class="kpi-head"><span class="kpi-label">Candles fetched</span><span class="kpi-icon">🕯️</span></div><div class="kpi-value">{{ api.metrics.total_candles|num }}</div><div class="kpi-delta">{{ api.metrics.symbols_count }} symbols</div></div>
+    <div class="kpi tone-{{ 'pos' if api.metrics.health in ['Healthy'] else 'flat' }}"><div class="kpi-head"><span class="kpi-label">API health</span><span class="kpi-icon">💚</span></div><div class="kpi-value health">{{ api.metrics.health }}</div><div class="kpi-delta">last call {{ api.metrics.last_call_time }}</div></div>
+  </div>
+
+  <div class="kpi-strip four">
+    <div class="kpi tone-cyan"><div class="kpi-head"><span class="kpi-label">Cached datasets</span><span class="kpi-icon">💾</span></div><div class="kpi-value">{{ api.cache_count }}</div><div class="kpi-delta">files in data/</div></div>
+    <div class="kpi tone-blue"><div class="kpi-head"><span class="kpi-label">Disk footprint</span><span class="kpi-icon">🗄️</span></div><div class="kpi-value">{{ api.cache_total_kb|num }} KB</div><div class="kpi-delta">local CSV cache</div></div>
+    <div class="kpi tone-violet"><div class="kpi-head"><span class="kpi-label">In-memory sets</span><span class="kpi-icon">🧠</span></div><div class="kpi-value">{{ api.memory_datasets }}</div><div class="kpi-delta">latest fetches</div></div>
+    <div class="kpi tone-pos"><div class="kpi-head"><span class="kpi-label">Cache savings</span><span class="kpi-icon">📉</span></div><div class="kpi-value">{{ api.metrics.cache_savings_pct }}%</div><div class="kpi-delta">calls avoided</div></div>
+  </div>
+
+  <div class="split">
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">🧪 Test Upstox API call</h2><p class="panel-sub">One live request to verify the token and connectivity</p></div></div>
+      {% if token == 'found' %}
+      <div class="inline-fields">
+        <label class="field"><span class="field-label">Symbol</span>
+          <select class="input select" id="apiTestSymbol"><option>RELIANCE</option><option>INFY</option><option>TCS</option></select>
+        </label>
+        <label class="field"><span class="field-label">Unit</span>
+          <select class="input select" id="apiTestUnit"><option value="days">days</option><option value="minutes">minutes</option></select>
+        </label>
+        <label class="field"><span class="field-label">Interval</span>
+          <input class="input" id="apiTestInterval" type="number" min="1" value="1">
+        </label>
+        <div class="field field-actions"><button class="btn btn-primary" type="button" id="apiTestBtn">🚀 Send test call</button></div>
+      </div>
+      <div id="apiTestResult" class="result-line" hidden></div>
+      {% else %}
+      <p class="hint warn">UPSTOX_ACCESS_TOKEN is missing in .env. Set it before testing live calls.</p>
+      {% endif %}
+    </div>
+
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">📊 Requests per symbol</h2><p class="panel-sub">Filtered call distribution</p></div></div>
+      {% if api.requests_by_symbol %}
+      <div class="bar-list compact">
+        {% set max_calls = api.requests_by_symbol|map(attribute='calls')|list|max %}
+        {% for row in api.requests_by_symbol %}
+        <div class="bar-row">
+          <span class="bar-label">{{ row.symbol }}</span>
+          <span class="bar-track"><i class="bar-fill pos" style="width: {{ (row.calls / max_calls * 100)|round(1) }}%"></i></span>
+          <span class="bar-value">{{ row.calls }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}<p class="muted">No calls recorded yet.</p>{% endif %}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div><h2 class="panel-title">📋 API call history</h2><p class="panel-sub">{{ api.call_count }} of {{ api.total_calls }} events · newest first</p></div>
+      <div class="panel-actions">
+        <select class="input select" id="apiFilterType">
+          <option value="All">All types</option>
+          {% for type in api.types %}<option value="{{ type }}" {{ 'selected' if type == api.filters.type else '' }}>{{ type }}</option>{% endfor %}
+        </select>
+        <select class="input select" id="apiFilterSymbol">
+          <option value="All">All symbols</option>
+          {% for symbol in api.symbols %}<option value="{{ symbol }}" {{ 'selected' if symbol == api.filters.symbol else '' }}>{{ symbol }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-sm" type="button" id="apiExportBtn">⬇ CSV</button>
+        <button class="btn btn-sm btn-danger" type="button" id="apiClearBtn">🗑 Clear log</button>
+      </div>
+    </div>
+    {% if api.calls %}
+    <div class="table-wrap tall">
+      <table class="data-table" id="apiCallsTable">
+        <thead><tr><th>Time</th><th>Type</th><th>Symbol</th><th>Endpoint</th><th>Unit/interval</th><th>Range</th><th class="num">HTTP</th><th class="num">Latency</th><th class="num">Candles</th><th>Status</th><th>Details</th></tr></thead>
+        <tbody>
+          {% for call in api.calls[:300] %}
+          <tr data-type="{{ call.type }}" data-symbol="{{ call.symbol }}">
+            <td class="mono">{{ call.time }}</td>
+            <td>{{ call.type }}</td>
+            <td><b>{{ call.symbol }}</b></td>
+            <td class="mono muted ellipsis" title="{{ call.endpoint }}">{{ call.endpoint }}</td>
+            <td class="mono">{{ call.unit_interval }}</td>
+            <td class="mono muted">{{ call.range }}</td>
+            <td class="num">{{ call.status_code }}</td>
+            <td class="num">{{ call.latency_ms }} ms</td>
+            <td class="num">{{ call.candles }}</td>
+            <td>{{ chip(call.status, 'profit' if call.status in ['SUCCESS','CACHED','READY'] else ('open' if '429' in call.status else 'loss')) }}</td>
+            <td class="muted ellipsis" title="{{ call.details }}">{{ call.details }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if api.call_count > 300 %}<p class="panel-foot">Showing the latest 300 of {{ api.call_count }} calls — export for the full log.</p>{% endif %}
+    {% else %}
+    <p class="muted">No API calls recorded yet. Run a backtest, a watchlist scan, or use the test call above.</p>
+    {% endif %}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div><h2 class="panel-title">🔍 Data fetched &amp; OHLCV inspector</h2><p class="panel-sub">Inspect live candle datasets and local cache files</p></div>
+      <div class="panel-actions">
+        <select class="input select" id="datasetSelect">
+          {% for name in api.datasets[:80] %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-sm btn-primary" type="button" id="datasetLoadBtn">Inspect</button>
+      </div>
+    </div>
+    <div id="datasetPanel">
+      {% if not api.datasets %}<p class="muted">No data fetched yet. Run a backtest or click Send test call above.</p>{% endif %}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div><h2 class="panel-title">💾 Local disk cache</h2><p class="panel-sub">{{ api.cache_count }} files · {{ api.cache_total_kb|num }} KB · data/</p></div>
+    </div>
+    {% if api.cache_files %}
+    <div class="table-wrap tall">
+      <table class="data-table">
+        <thead><tr><th>File</th><th class="num">Size (KB)</th><th>Last modified (IST)</th></tr></thead>
+        <tbody>
+          {% for file in api.cache_files[:200] %}
+          <tr><td class="mono">{{ file.name }}</td><td class="num">{{ file.size_kb|num }}</td><td class="mono muted">{{ file.modified }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p class="muted">No cache files saved on disk yet.</p>{% endif %}
+  </div>
+</section>

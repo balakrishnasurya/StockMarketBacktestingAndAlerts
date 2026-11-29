@@ -304,7 +304,6 @@ pip-selfcheck.json
 .env
 .env.*
 !.env.example
-.streamlit/secrets.toml
 
 # Runtime state & generated data (re-fetchable / ephemeral)
 state/

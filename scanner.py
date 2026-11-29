@@ -1,7 +1,7 @@
 """
 Alert / Scan Logic
 ==================
-Shared by the UI and tests — no Streamlit imports.
+Shared by the UI and tests — no UI imports.
 
 Evaluates only the latest CLOSED candle.
 - Intraday: drops the last candle if still in progress.

@@ -1,33 +1,46 @@
-# NSE Strategy Alerts & Backtest
+# NSE Strategy Desk — Flask Edition
 
-A minimal Streamlit application for **backtesting** NSE stock strategies and running **buy/sell alerts** on a watchlist, using **Upstox market data**.
+A read-only research terminal for **NSE equity strategies**: backtests, a live watchlist scanner,
+a hypothetical trade journal, a broker-style daily P&L dashboard and a NIFTY 50 three-phase desk.
+Market data comes from **Upstox Analytics v3**.
 
 > [!CAUTION]
-> **Alert only.** This tool NEVER places, modifies, or cancels any order. Every alert must be reviewed manually. Trade at your own risk.
+> **Alert only.** This tool never places, modifies or cancels an order. Every signal must be reviewed
+> manually. Trade at your own risk.
+
+The project was rewritten from a Streamlit monolith into a small **Flask backend** with a
+**server-rendered single page** (`templates/index.html`), **vanilla JavaScript**
+(`static/dashboard.js`) and **hand-written CSS** (`static/style.css`). There is no frontend build
+step and no SPA framework.
+
+![Command Center](docs/screenshots/command-center.png)
 
 ---
 
 ## Quick Start
 
-### 1. Get Your Upstox Analytics Token
+### 1. Get an Upstox Analytics Token
 
-1. Go to [https://account.upstox.com/developer/apps](https://account.upstox.com/developer/apps)
-2. Click the **Analytics** tab → **Generate Token**
-3. Copy the token — it is read-only, valid for 1 year, and cannot place orders
+1. Open <https://account.upstox.com/developer/apps>
+2. Go to the **Analytics** tab → **Generate Token**
+3. Copy the token — it is read-only, valid for about a year, and **cannot place orders**
 
-> [!IMPORTANT]
-> Never share your token. Never commit it to git. This project's `.gitignore` excludes `.env`.
-
-### 2. Store the Token
+### 2. Store the token
 
 ```bash
-# Copy the example and paste your token
 cp .env.example .env
-# Edit .env and set:
-# UPSTOX_ACCESS_TOKEN=your_token_here
+# Windows PowerShell: Copy-Item .env.example .env
 ```
 
-### 3. Install Dependencies
+Edit `.env`:
+
+```ini
+UPSTOX_ACCESS_TOKEN=your_token_here
+```
+
+`.env` is git-ignored. The token is never displayed by the app or written to logs.
+
+### 3. Install dependencies
 
 ```bash
 python -m venv venv
@@ -35,173 +48,411 @@ python -m venv venv
 # Windows
 venv\Scripts\activate
 
-# macOS/Linux
+# macOS / Linux
 source venv/bin/activate
 
 pip install -r requirements.txt
 ```
 
-### 4. Run the App
+### 4. Run the app
 
 ```bash
-streamlit run app.py
+python app.py
 ```
 
-The app opens in your browser at `http://localhost:8501`.
+Open <http://127.0.0.1:5000>. A different port can be selected with the `PORT` environment
+variable, e.g. `set PORT=5055` on Windows before `python app.py`.
+
+The first request loads the Upstox NSE instrument master (cached for a day in
+`data/nse_instruments.json`); subsequent pages are fast.
 
 ---
 
-## How It Works
-
-### Project Layout
+## Architecture
 
 ```
-├── app.py                  # Streamlit UI with Left Menu Navigation
-├── api_tracker.py          # Session API call logger & metrics tracker
-├── config.py               # Central configuration
-├── instruments.py          # NSE instrument master resolver
-├── data_loader.py          # Upstox historical/intraday data fetcher with telemetry
-├── indicators.py           # EMA, SMA, RSI
-├── scanner.py              # Alert/scan logic (no Streamlit imports)
-├── journal.py              # Trade journal, setup backfill & outcome tracking
-├── journal_sync.py         # CLI: rebuild/settle the journal (schedulable)
-├── chartink.py             # Chartink screener client (headless, no login)
-├── chartink_sync.py        # CLI: replace the watchlist with today's Chartink scan
-├── run_backtest.py         # Optional CLI backtest runner
-├── backtest/
-│   └── engine.py           # Backtest engine (no Streamlit imports)
-├── strategies/
-│   ├── __init__.py         # Strategy registry (7 bullish 5-minute engines)
-│   ├── template.py         # Copy this to create a new signal()-based strategy
-│   ├── bullish_adapter.py  # Bridges the engine to signal()/levels/backtest
-│   ├── bullish_3c.py       # 3-Candle Bullish adapter
-│   ├── bullish_vwap.py     # VWAP Reclaim adapter
-│   └── bullish_h1.py ... h5.py
-├── strategy_core.py        # Shared bulls-only 5-minute backtest engine
-├── three_candle_bullish.py # 3-candle detector + strategy
-├── vwap_bullish.py         # VWAP reclaim detector + strategy
-├── hybrid_engine.py        # Hybrid 3C + VWAP engine
-├── hybrid_h1_pyramid.py ... hybrid_h5_adaptive_master.py
-├── run_all.py              # Side-by-side engine comparison CLI
-├── tests/
-│   ├── test_engine.py      # Offline engine tests
-│   ├── test_strategies.py  # Root-engine strategy/detector tests
-│   ├── test_scanner.py     # Offline scanner tests
-│   ├── test_journal.py     # Offline journal / outcome tests
-│   ├── test_multi_strategy.py # Offline multi-strategy scan / logging tests
-│   ├── test_instruments.py # Offline instrument tests
-│   ├── test_api_tracker.py # Offline API tracker tests
-│   ├── test_chartink.py    # Offline Chartink client / watchlist sync tests
-│   └── test_app.py         # Streamlit app render test
-├── data/                   # Cached candle data (git-ignored)
-├── results/                # Backtest trade CSVs (git-ignored)
-├── state/                  # Watchlist, alerts, trade journal (git-ignored)
-├── .env.example            # Token placeholder
-├── .gitignore
+Browser
+  │  server-rendered HTML (all sections in templates/index.html)
+  │  vanilla JS fetch() calls → JSON API
+  ▼
+Flask (app.py)  ── routes + template filters
+  │
+  ├── services/            pure-ish orchestration, JSON-safe results
+  │     common.py          time, formatting, resolver, cache readers, json_safe
+  │     store.py           atomic state: watchlist, alerts, settings, prefs
+  │     jobs.py            threaded job registry with progress (scan/sync/backtest)
+  │     scan.py            multi-strategy watchlist scanning + alert history
+  │     charts.py          OHLCV payloads, session VWAP, EMAs, levels, markers
+  │     backtest_service.py
+  │     journal_service.py Trade Journal aggregation + sync job
+  │     pnl_service.py     Today's P&L, books A/B/C and trade dossier
+  │     api_monitor_service.py
+  │     strategies_service.py
+  │     theme.py           palette engine + saved themes
+  │     nifty_desk.py      NIFTY 3-phase live desk + replay payloads
+  │
+  ├── templates/index.html + partials/  (Jinja, server-rendered)
+  └── static/
+        dashboard.js       ~2,700 lines of vanilla JS
+        style.css          hand-written CSS with theme variables
+        vendor/            TradingView Lightweight Charts 4.1.3 (vendored)
+```
+
+The trading logic itself — scanner, engines, journal settlement, NIFTY phases, option chain,
+research tools and CLI scripts — is unchanged, and every module remains importable without
+Flask or a browser.
+
+### Project layout
+
+```
+├── app.py                     Flask app: page + JSON routes
+├── services/                  Web/service layer (see above)
+├── templates/
+│   ├── index.html             the single page shell (all sections)
+│   └── partials/              one partial per workspace + shared macros
+├── static/
+│   ├── dashboard.js           navigation, charts, drawing tools, all interactions
+│   ├── style.css              base hand-written design system
+│   ├── terminal-theme.css     terminal card/control/atmosphere layer (app-wide)
+│   ├── nifty.css              NIFTY terminal-specific layout
+│   └── vendor/                Lightweight Charts standalone bundle
+├── config.py                  central configuration
+├── scanner.py                 alert scan logic (no UI)
+├── journal.py                 setup construction, settlement, persistence
+├── selection.py               read-time setup books A/B/C
+├── pnl_basis.py               gross/net P&L arithmetic
+├── api_tracker.py             in-memory API call telemetry
+├── data_loader.py             Upstox candles: chunking, caching, retries
+├── instruments.py             NSE instrument master resolver
+├── strategies/                7 registered 5-minute bullish engines + template
+├── backtest/engine.py         long-only backtest engine
+├── strategy_core.py           shared bullish 5-minute engine
+├── nifty_three_phase.py       NIFTY 3-phase Pine port (Patterns/OI gate/exits)
+├── nifty_oi.py                Upstox option chain → OI ladder / max pain
+├── nifty_scenarios.py         regime / synthetic / OI / option simulations
+├── nifty_research.py          IS/OOS, bootstrap, walk-forward, costs
+├── services/nifty_desk.py     NIFTY live desk + replay payload builders
+├── services/nifty_trace.py    correlated Phase-1/2/3 setup traces + day store
+├── chartink.py                Chartink screener client
+├── chartink_sync.py           replace the watchlist from Chartink
+├── journal_sync.py            CLI: rebuild/settle the journal
+├── run_backtest.py            CLI backtest
+├── run_nifty_backtest.py      CLI NIFTY replay
+├── run_nifty_research.py      CLI robustness research
+├── run_nifty_scenarios.py     CLI scenario simulations
+├── tests/                     pytest: engines, services, Flask routes, NIFTY desk
+├── docs/
+│   ├── NIFTY_3PHASE_TESTING_PLAN.md
+│   ├── NIFTY_3PHASE_SCENARIO_SIM.md
+│   └── screenshots/           current UI screenshots
+├── data/                      cached candles (git-ignored)
+├── results/                   backtest CSVs (git-ignored)
+├── state/                     watchlist, alerts, journal, settings, theme (git-ignored)
+├── .env.example
 ├── requirements.txt
 └── README.md
 ```
 
-### Registered Strategies
+---
 
-All seven strategies are **long-only, 5-minute intraday engines**. They share the same
-risk model: structural stop with a 0.1% buffer (skip if risk > 2%), 50% booked at
-1:1.5R, stop moved to entry + 0.25R, a structure trail for the runner, and a hard
-square-off at 14:55 IST.
+## Terminal design
+
+The whole app now shares the design language of the reference **NIFTY 50 terminal**:
+dark navy card tiers, a dotted grid and aurora background, compact Inter / JetBrains Mono
+typography, segmented controls and gradient icon tiles. Font Awesome icons are loaded from a CDN
+(alongside Google Fonts).
+
+Three **atmosphere** palettes are available from the NIFTY header, Theme Studio or the JSON API:
+
+| Atmosphere | Background | Surface | Accent |
+|---|---|---|---|
+| **Midnight** | `#060b17` | `#111a2e` | sky `#38bdf8` |
+| **Cyber** | `#051014` | `#0d1d24` | teal `#2dd4bf` |
+| **Daylight** | `#eef2f7` | `#ffffff` | blue `#0284c7` |
+
+Switching atmosphere is **application-wide** and persisted in `state/ui_prefs.json`. Prefer one of
+the original six palettes? Theme Studio still lists them, and any custom palette still works.
+
+## Workspaces
+
+Navigation is client-side (`#/alerts`, `#/pnl`, …) over one server-rendered document; charts and
+tables are hydrated from the JSON API without leaving the page.
+
+The sidebar collapses into an icon-only rail via the **‹ / › tab on its edge**, the button at its
+bottom, or **Ctrl+B**. The choice is remembered in `localStorage`; when *Hover-expand collapsed
+sidebar* is enabled in Theme Studio, hovering the rail peeks the full menu open. On narrow screens
+it becomes a slide-in drawer opened with the ☰ button (the NIFTY header has its own ☰ button).
+
+![Collapsed sidebar rail](docs/screenshots/sidebar-collapsed.png)
+
+### 🏠 Command Center
+
+- Six KPIs: watchlist, tracked engines, journal setups, win rate, hypothetical P&L, profit factor
+- **Watchlist Market Pulse** cards built from the local candle cache (zero API calls) with
+  sparklines, day move and range position
+- Cumulative journal P&L chart and net P&L by engine
+- Recent setup feed (entry / stop / target / outcome)
+- Quick chart desk with the full chart toolbar
+
+### 🔔 Alerts
+
+- **Watchlist editor**: add many symbols at once, remove, clear, manual instrument key fallback;
+  max 20 symbols by default to respect rate limits
+- **Scan now** evaluates the latest closed candle for every symbol × every tracked engine, with
+  live progress streamed through a background job. NEW setups are de-duplicated per entry candle
+  and written to the journal automatically
+- **Auto-refresh** (on by default, 5 minutes) runs in the browser while the Alerts page is open.
+  Pause outside market hours unless **Run outside market hours** is enabled; interval 1–60 minutes
+- **↻ Chartink** replaces the watchlist with today's UB Intra Scan results (atomic write) and shows
+  a diff with an **Undo** button
+- Status filters + symbol search, CSV export, setup chart with entry/SL/TP overlays
+- **Today's session journal** strip tags every row for the one-setup-per-stock book:
+  `ACTIVE` (first trigger), `DUPLICATE` (same candle, another engine), `CONFIRM` (later trigger)
+- Persistent alert history (last 500) with CSV export and clear
+
+![Alerts](docs/screenshots/alerts.png)
+
+### 📊 Backtest
+
+- Instant replay from the local cache (no network call) or a live Upstox fetch
+- Strategy + timeframe come from the sidebar's **Engine & Timeframe** card
+- Metric strip, equity curve, drawdown profile, per-trade bars and trade log
+- Trades CSV download
+- Results files are also written to `results/`
+
+![Backtest results](docs/screenshots/backtest-results.png)
+
+### 📒 Trade Journal
+
+- Period presets (`Today`, `This week`, `Last 7 days`, `Last 30 days`, `All`, `Custom`), strategy
+  filter, notional per trade
+- KPI strip: setups, TP hit rate, SL hits, net P&L, win rate, average, profit factor, open
+- **Sync & settle range** rebuilds every setup from the session's candles and settles outcomes;
+  one candle request per symbol covers every engine and date
+- Day-wise table, cumulative and daily net-P&L charts, setup log with outcome/search filters,
+  by-symbol and by-strategy breakdowns, CSV export
+- Hypothetical P&L uses `floor(notional / entry)` quantity and estimated 0.1% costs per side
+
+![Trade Journal](docs/screenshots/journal.png)
+
+### 💼 Today's P&L
+
+- Session picker defaults to today, falling back to the latest session that has setups
+- **Gross / net of charges** switch: gross by default; net deducts the estimated round-trip cost
+- Broker-style hero band: P&L, return on deployed capital, realised/unrealised, invested, current
+  value and the charge amount
+- **Setup books A/B/C** (read-time projections, the journal is never rewritten):
+  - **A · All engines** — every engine × every trigger (baseline)
+  - **B · One per candle** — collapse engines that fired on the same candle
+  - **C · One per stock** — only the first trigger per stock is active
+- Three-tile book comparison, effect-of-the-rule caption, KPI strip
+- TP/SL hit ledger with kind filters and symbol search
+- Open positions marked to the last cached close (no extra API calls)
+- Breakdown by engine and symbol
+- **Trade dossier** modal: interactive session chart with entry/SL/TP/exit/eod lines and
+  ENTRY/EXIT markers, risk→reward excursion band, full fact grid, setup-book roles, same-candle
+  engines and the raw journal id
+- **Sync** rebuilds and settles the selected session
+
+![Today's P&L](docs/screenshots/pnl.png)
+![Trade dossier](docs/screenshots/trade-dossier.png)
+
+### 📡 API Calls & Data Monitor
+
+- Live call count, cache hits/savings, average latency, 429 retries, candles processed, health
+- One-click **test Upstox call**
+- Full call log with type/symbol filters and CSV export; request distribution by symbol
+- **Data fetched & OHLCV inspector**: summary, integrity audit (nulls, duplicates, order,
+  timezone), head/tail or full preview, close-price trend
+- Disk cache inventory with file sizes and modified times
+
+![API monitor](docs/screenshots/api-monitor.png)
+
+### 🇮🇳 NIFTY 50 · Live Desk
+
+The desk is a close reproduction of the reference **NIFTY 50 Live Desk Terminal**, wired to the
+live/synthetic data in `services/nifty_desk.py`.
+
+- Header with **Atmosphere** switch (Midnight / Cyber / Daylight), refresh, auto-poll and interval
+- Hero ticker: NIFTY spot, change, day range bar, India VIX, PCR with sentiment tag, max pain and
+  expiry, plus snapshot time and market state
+- **Recessed chart**: Candles / Hollow / Area Glow, VWAP / EMA20 / EMA50 / Zones / Vol overlays,
+  Reset, drawing tools (Select, Trend, H-Line, Zone Box, Long setup, Short setup, undo, clear)
+  and Today / 2D / 4D / 8D / All ranges. A floating OHLCV HUD follows the crosshair.
+- **Live option chain**: CALL OI (Δ), CALL LTP, STRIKE, PUT LTP, PUT OI (Δ); ATM and max-pain
+  markers, click a strike to pin it on the chart, totals and a call/put ratio bar
+- **Three-phase pipeline**: 01 Levels (nearest support/resistance, level count, spot proximity),
+  02 Pattern Trigger (CE/PE state, active setup and its last lifecycle event, **Intrabar / Bar close
+  trigger-basis selector**), 03 OI Gate (PASS / BLOCK / WAITING with details, **12L / 15L threshold
+  selector defaulting to 12L**; marks whether the reading is live or for the last setup)
+- **Phase event log** split into collapsible 01 Levels / 02 Pattern Trigger / 03 OI Gate sections,
+  collapsed by default, with All / Breakouts / Armed / Triggers / Gates filters. Expired,
+  invalidated and wick-only breaches are logged instead of silently disappearing.
+- **Setup Trace Log**: one chronological row per setup combining the Phase-1 level, the Phase-2
+  breakout → pullback → trigger (or expiry/invalidation), the Phase-3 gate PASS/BLOCK and the paper
+  R outcome. **View** zooms the live chart to the setup and draws its Phase-1 level, pullback trigger,
+  Phase-2 markers and Phase-3 gate strike as a highlighted window. Filter by result, export the day's
+  traces to CSV, and keep them persisted per session, trigger basis and OI threshold for end-of-day
+  review.
+- **Paper simulation**: open trade, realised R, closed trades, last trade card and an R-multiple
+  equity sparkline
+- **Replay Mode Studio**: real historical sessions, candle-by-candle playback, play/pause, step,
+  reset, timeline scrubber, 1×/2×/5× speed and a telemetry panel (scenario, time, price, CE/PE gate,
+  active trade, session P&L). Replay mirrors the live desk's **three-phase pipeline** (01 Levels,
+  02 Pattern Trigger, 03 OI Gate Validation) and carries its own **Replay Setup Trace Log**; its
+  **View** button jumps the replay to the setup's completion bar and highlights the setup on the
+  replay chart. The latest session loads automatically on the 46th bar.
+- Optional 10–120s auto-poll; one-shot **Refresh now**
+- **Telegram alerts for CE/PE triggers**: a server-side scheduler polls the desk during market hours
+  (default every minute, even with the browser closed) and sends one message per new trigger —
+  side, entry, level, OI-gate verdict, paper levels/R and spot context. Toggle it, choose the
+  notification trigger basis and interval, and send a test message from the strip under the
+  read-only banner. Setup is in [Telegram alerts](#telegram-alerts) below.
+- Starts after the close? The first poll still pulls the current session's intraday candles once, so the
+  desk shows today's setup instead of the last cached day. Fetched intraday bars are appended to
+  `data/NIFTY50_minutes5.csv` (closed bars only, newest values win on a timestamp), so the session
+  survives a restart and Replay sees the same candles.
+- Read-only; no orders
+
+#### Telegram alerts
+
+1. Create a bot with **@BotFather** (`/newbot`) and copy the token.
+2. Press **Start** in the new bot, send it any message, then open
+   `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `result[0].message.chat.id`
+   (negative for groups — add the bot to the group first).
+3. Put both values in `.env`:
+
+   ```ini
+   TELEGRAM_BOT_TOKEN=123456789:AA...
+   TELEGRAM_CHAT_ID=987654321
+   ```
+
+4. Restart `python app.py`. On the NIFTY Live Desk press **Send test** to confirm delivery.
+5. Leave **CE/PE triggers** checked (it is on by default). The scheduler runs inside `python app.py`;
+   the status pill shows *Armed · every 1m* once the keys are configured.
+6. Every new CE/PE `trigger` event of the current session is sent **once**. Re-polls, restarts and the
+   browser staying closed do not duplicate it. State lives in `state/nifty_telegram_state.json`.
+7. For an external scheduler (Windows Task Scheduler / cron) instead of the in-process thread:
+
+   ```bash
+   # every minute during market hours, guarded by the same settings/dedupe
+   python -m services.scheduler --once
+   ```
+
+The token is never written to state files, logs or API responses. Notifications are deliberately
+limited to the **NIFTY Live Desk CE/PE triggers** — watchlist scan alerts are not sent to Telegram.
+
+![NIFTY Live Desk](docs/screenshots/nifty-desk.png)
+![NIFTY replay](docs/screenshots/nifty-replay.png)
+![NIFTY area chart](docs/screenshots/nifty-area.png)
+![NIFTY Daylight atmosphere](docs/screenshots/nifty-daylight.png)
+
+### 🧠 Strategies
+
+- Study every registered engine: parameters, docstring, four-state detector diagram, shared rules
+- **Live pattern & state inspector** on any symbol/timeframe (network fetch)
+- Expandable source code viewer
+- Performance overview by engine from the journal
+- **Create & register** a strategy from a preset or blank template: generates `strategies/<id>.py`
+  and patches the registry. The new engine appears in the sidebar after the reload.
+
+![Strategies](docs/screenshots/strategies.png)
+
+### 🎨 Theme Studio
+
+- Edit page background, panel surface, accent, glow and bright text; the rest of the palette is
+  derived and applied instantly via CSS custom properties
+- **Nine presets**: the three terminal atmospheres (Midnight, Cyber, Daylight) plus the six
+  original palettes, and a **Custom** scratch palette; live preview and WCAG contrast readout
+- Behaviour: ambient background glow, compact density, hover-expand collapsed sidebar
+- Name and save palettes, apply/delete later, export the current palette as JSON
+- Persisted in `state/ui_prefs.json`; the old preferences file is compatible
+
+![Theme Studio](docs/screenshots/theme-studio.png)
+
+---
+
+## JSON API
+
+The page is server-rendered, but every interactive action uses a small JSON API. Jobs return an id;
+poll `/api/jobs/<id>` for `progress`, `message`, `logs`, `result` and `error`.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/api/health` | market/token/resolver status |
+| GET/POST | `/api/settings` | engine, timeframe, scanner coverage, notional, scan settings |
+| GET | `/api/watchlist` | watchlist + resolution + cached snapshots |
+| POST | `/api/watchlist/add`, `/remove`, `/clear`, `/manual-key` | watchlist editing |
+| POST | `/api/watchlist/chartink`, `/undo`, `/chartink/dismiss` | Chartink sync + undo |
+| POST | `/api/scan` | start a multi-engine scan job |
+| GET | `/api/scan/latest` | last scan snapshot |
+| GET | `/api/alerts/history.csv` | alert history export |
+| GET | `/api/chart` | candles, VWAP, EMAs, levels, markers |
+| POST | `/api/backtest` | start a backtest job (cached or live) |
+| GET | `/api/journal` | journal page model + aggregations |
+| POST | `/api/journal/sync` | rebuild/settle a range (job) |
+| GET | `/api/journal/export.csv` | journal CSV |
+| GET | `/api/pnl` | Today's P&L model for a day/book/basis |
+| POST | `/api/pnl/sync` | sync one session (job) |
+| GET | `/api/pnl/trade/<id>` | trade dossier + setup chart payload |
+| GET | `/api/api-monitor`, `/dataset` | call log + dataset inspector |
+| POST | `/api/api-monitor/test`, `/clear` | connectivity test / clear log |
+| GET | `/api/strategies` | study context |
+| POST | `/api/strategies`, `/inspect` | create/register a strategy, inspect live state |
+| GET/POST | `/api/theme`, `/apply`, `/save`, `/delete`, `/reset` | theme engine |
+| GET | `/api/nifty/live`, `/replay/options`, `/replay` | NIFTY desk payloads |
+| POST | `/api/nifty/reload` | refresh caches and live snapshot |
+| GET | `/api/telegram/status` | Telegram config, scheduler state, notifier state, recent sends |
+| POST | `/api/telegram/test` | send one test message (ignores the on/off switch) |
+| POST | `/api/telegram/check` | run one notifier check now (same dedupe as the scheduler) |
+
+All responses are JSON-safe (`NaN`/`Infinity` become `null`); errors use `{"ok": false, "error": "..."}`.
+
+---
+
+## Chart controls
+
+Every candle chart is TradingView Lightweight Charts with a hand-written overlay layer:
+
+- Range buttons: Today / 2D / 40 / 80 / All on ordinary chart panels
+- **≋ VWAP** toggle — session-anchored VWAP on the typical price, automatically on for VWAP-based
+  setups; EMA 20 / EMA 50 toggles
+- Drawing tools: trend line, ray, horizontal line, rectangle, long-position tool (entry → stop →
+  target with shaded risk/reward boxes and R:R label), short-position tool, eraser, undo, clear
+- Drawings persist per symbol/timeframe in `localStorage`
+- `Esc` clears the active tool; drag the price/time axes to scale; double-click an axis to reset
+- Charts re-read the active atmosphere's colours when you switch Midnight / Cyber / Daylight
+
+The NIFTY desk uses the same engine through an external terminal toolbar, adding:
+
+- **Candles / Hollow / Area Glow** chart styles
+- **VWAP / EMA20 / EMA50 / Zones / Vol** overlays (Zones draws shaded Phase-1 level ribbons)
+- **Zone Box**, **Long setup** and **Short setup** tools plus undo/clear
+- A floating OHLCV HUD, Today / 2D / 4D / 8D / All ranges and click-to-pin option strikes
+
+---
+
+## How the engines work
+
+All seven registered strategies are **long-only, 5-minute intraday engines** with a shared risk
+model: structural stop with a 0.1% buffer (skip if risk > 2%), 50% booked at 1:1.5R, stop moved to
+entry + 0.25R, a structure trail for the runner and a hard square-off at 14:55 IST.
 
 | ID | Strategy | Edge |
 |---|---|---|
 | `three_candle_bullish` | 3-Candle Bullish | Three progressive green candles → compulsory red pullback → intrabar break of the pullback high |
 | `vwap_bullish` | VWAP Reclaim Bullish | First close back above session VWAP after a close below; buy through the setup candle's high |
-| `h1_pyramid` | H1 · Pyramid | First 3C/VWAP trigger; adds up to two 0.5R legs once the position is risk-free |
+| `h1_pyramid` | H1 · Pyramid | First 3C/VWAP trigger; adds up to two 0.5R legs once risk-free |
 | `h2_confirm_extend` | H2 · Confirmation Extension | First trigger; extends T2 (≥2.5R) and loosens the trail when the other setup confirms |
-| `h3_aplus_confluence` | H3 · A+ Confluence | Takes only entries where 3C and VWAP agree inside a 12-bar window; A+ target plan |
-| `h4_trend_runner` | H4 · Trend Runner | First trigger with a wide swing trail and a VWAP regime floor for trend days |
-| `h5_adaptive_master` | H5 · Adaptive Master | Switches between class, A+, extension and pyramid behaviour based on what confirms |
+| `h3_aplus_confluence` | H3 · A+ Confluence | Only entries where 3C and VWAP agree inside a 12-bar window |
+| `h4_trend_runner` | H4 · Trend Runner | First trigger with a wide swing trail and a VWAP regime floor |
+| `h5_adaptive_master` | H5 · Adaptive Master | Switches between class, A+, extension and pyramid behaviour |
 
-### Left Menu Navigation & Tabs
-
-Navigate using the **Left Menu** in the sidebar. Use the native collapse arrow to fold it into a slim rail at the left edge — hovering that rail peeks the full menu back open, and the arrow at the top-left docks it again. Prefer a permanently docked menu? Turn off **Hover-expand collapsed sidebar** in **🎨 Theme Studio → Behaviour**. Hover expansion is disabled on narrow and touch screens.
-
-The **⚙️ Engine & Timeframe** card under the menu is the single source of truth for the rest of the app:
-- **Engine** — the strategy used for backtests, charts and journal attribution.
-- **Timeframe** — 5m / 15m / 1h / 1D pills, or **Custom** for any unit + interval.
-- **Alert coverage** — *Scan all engines* by default, or switch it off to choose a subset.
-
-Any change here immediately updates the top command ribbon and every view that uses candles.
-
-#### 1. 📡 API Calls & Data Monitor
-- **Key Metrics KPI cards**: Total Live Calls, Cache Hits & Savings %, Average Latency (ms), Throttling Events (429 retries), Total Candles Processed, and Gateway Health Status.
-- **Quick Test API Call**: Test your Upstox Analytics Token with a single click and observe round-trip latency.
-- **API Call History Log**: Real-time table of every request (Time, Symbol, Endpoint, Interval, Range, HTTP Status, Latency, Candles, Details) with CSV export.
-- **Data Fetched & OHLCV Inspector**: Inspect any session or disk-cached candle DataFrame, view summary statistics (latest close, price range, volume), run a data-integrity audit, and see interactive price trend charts.
-- **Disk Cache Storage**: View files in `data/`, their size, and candle coverage.
-
-#### 2. 💼 Today's P&L
-- **Broker-style day summary**: one hero card showing **Total P&L** in rupees, return on deployed capital, the realised / unrealised split, invested turnover, current value and estimated charges
-- **Open positions ledger**: every running setup with entry, SL, TP1, mark-to-market **LTP** (last locally cached close), the candle date that price came from, and unrealised P&L
-- **Trades that hit TP or SL**: a dedicated ledger of every setup that exited at a level — TP2 / TP1 / TP1-trailed / SL — with entry, SL, TP1, exit price, P&L and P&L %, filterable by take-profit or stop-loss and searchable by symbol
-- **Session breakdown**: net P&L by strategy engine and by symbol, plus an expander with the full session ledger and a CSV export
-- **Session picker**: defaults to today and falls back to the most recent session that has setups, so the page is never blank
-- **Sync today**: rebuilds every setup from the session's candles and settles TP / SL / EOD outcomes (same engine as the Trade Journal)
-- Mark-to-market uses the last close in `data/` — no extra API calls — and clearly warns when those candles are older than the selected session
-- Read-only research P&L only: hypothetical fills from the journal, never an order
-
-#### 3. 📊 Backtest
-- Pick a strategy, symbol, date range, capital, and quantity
-- Click **Run Backtest** to see metrics, equity curve, and trade list
-- Download the trades as CSV
-- Results are **estimates** — costs use 0.1% per side (real brokerage/STT/GST differ)
-
-#### 4. 🔔 Alerts
-- **Watchlist editor**: add one or many symbols at once (comma/newline separated), remove multiple, or clear the list (max 20 to respect API rate limits)
-- **Scan now**: evaluate the latest closed candle for each symbol with live progress
-- **Auto-refresh**: **on by default**, every **5 min** (adjustable 1–60); uses `st.fragment(run_every=...)` — no extra dependencies. Only scans when the interval has actually elapsed, and the Alerts page must stay open
-- **Strategies to track**: *Scan all engines* (the default) evaluates every registered engine on each scan, or switch the toggle off to pick a subset. Candles are fetched **once per symbol**, and each setup is logged to the Trade Journal with the strategy that produced it
-- Scan results show one row per symbol × strategy, with a **Strategy** column, and separate per-strategy journal rows
-- Auto-scan only runs during NSE market hours (Mon–Fri 09:15–15:30 IST) unless **Run outside market hours** is checked
-- **Summary & filters**: scan counts for NEW / ARMED / no-signal / missed / issues, plus status filtering and symbol search
-- **Export**: download the current scan results or alert history as CSV
-- **On-chart drawing tools**: select the **Long** or **Short** position tool and click entry → stop-loss → target to plot shaded risk/reward boxes with R:R and % labels. Trend line, ray, horizontal line and rectangle tools are also available, with erase / undo / clear-all. Drawings are saved per symbol and timeframe in the browser.
-- New signals show a toast, a compact signal card, and an optional best-effort sound beep
-- **Catch-up alerts**: for the registered 5-minute strategies, a scan that runs *after* the entry candle has closed still reports the trigger (status `NEW` while the trade is open, `MISSED` once it has already exited) instead of silently dropping it. Alerts are de-duplicated per entry candle, so each trigger is reported once.
-- Alert history persists across restarts in `state/alert_history.json` (last 500 alerts), with CSV export and a clear button
-- **Automatic journal logging**: every new triggered setup is also written to `state/trade_journal.json`, and the **Today's Session Journal** strip shows live setups, TP/SL hits and provisional P&L. Click **Sync today** after the session to backfill any setups the app missed
-- **View any setup**: each journal row has a **View** button that opens **📈 Setup Chart & Structure Levels** below the table, with that setup's entry, SL, TP1/TP2 lines and trigger marker highlighted. Close it with **✖ Close chart**
-
-#### 5. 📒 Trade Journal
-- Day-wise and week-wise review of every triggered setup: entries, SL/TP1/TP2, hit/miss, exit, MFE/MAE and EOD profit/loss zone
-- **Sync & settle range**: fetches candles for the watchlist (one request per symbol), rebuilds every setup in the range, and settles outcomes
-- **KPI strip**: setups, TP hit rate, SL hits, win rate, net P&L, avg P&L, profit factor and open/live count
-- **Day-wise table + charts**: daily wins/losses, net P&L, cumulative equity curve and setup log with CSV export
-- **Breakdowns** by symbol and strategy
-- Hypothetical P&L uses a configurable **notional per trade** (default ₹25,000) and estimated 0.1% costs per side
-- Journal entries persist across restarts in `state/trade_journal.json`
-
-#### 6. 🧠 Strategies
-- Study existing strategies, inspect parameters and signal logic, and create/register new strategies from the UI
-
-#### 7. 🎨 Theme Studio
-- **Live palette editing**: page background, panel surface, accent, glow/secondary and bright text — the rest of the palette (soft text, muted tones, secondary accents and button label contrast) is derived and updates instantly across every view
-- **Six curated presets** (Midnight Emerald, Ocean Sapphire, Royal Violet, Sunset Amber, Crimson Rose, Graphite Mono) plus a **Custom** scratch palette
-- **Behaviour**: ambient background glow, compact sidebar density, and hover-expand collapsed sidebar
-- **Saved themes**: name and save the current palette, apply or delete saved palettes later, and export the current palette as JSON
-- Preferences persist in `state/ui_prefs.json`; the sidebar **🎨 Appearance** popover shows the live palette and jumps straight to the studio
-- A WCAG contrast readout warns when text and background are too close to read comfortably
-
----
-
-## Writing a New Strategy
-
-### Step 1: Copy the Template
+### Writing a new strategy
 
 ```bash
 cp strategies/template.py strategies/my_strategy.py
 ```
-
-### Step 2: Implement `signal(df)`
-
-Edit `strategies/my_strategy.py`:
 
 ```python
 STOP_LOSS_PCT = 0.03
@@ -210,120 +461,134 @@ MIN_CANDLES = 50
 
 def signal(df):
     """Return 'BUY', 'SELL', or None for the last row."""
-    # Your logic here, using only df (data up to current row)
-    close = df["close"].iloc[-1]
-    # ...
     return None
 ```
 
-### Step 3: Register It (ONE line)
-
-Edit `strategies/__init__.py`, add to the `REGISTRY` dict:
+Register it with one line in `strategies/__init__.py`:
 
 ```python
 REGISTRY = {
-    "three_candle_bullish": ("strategies.bullish_3c", "3-Candle Bullish (5m)"),
-    "vwap_bullish": ("strategies.bullish_vwap", "VWAP Reclaim Bullish (5m)"),
-    "my_strategy": ("strategies.my_strategy", "My Strategy"),  # ← add this
+    ...,
+    "my_strategy": ("strategies.my_strategy", "My Strategy"),
 }
 ```
 
-That's it. Both the backtest and the alert scanner will pick up your new strategy automatically.
+The scanner, journal and backtester pick it up automatically. The **Strategies → Create** tab does
+this from the browser, including the registry patch.
 
 ---
 
-## Daily / Weekly Trade Journal
+## NIFTY 3-Phase strategy
 
-The journal turns intraday setups into a reviewable track record.
+The Python port of the Pine v6 indicator lives in `nifty_three_phase.py` and is surfaced on the
+**NIFTY 50 · Live Desk** page.
 
-1. **Morning** — add the day's stocks on the **Alerts** page and keep auto-refresh (or Scan Now) running through the session.
-2. **During the session** — every new triggered setup is logged automatically. The **Today's Session Journal** strip shows live setups, TP/SL hits and provisional P&L.
-3. **Any time** — open **💼 Today's P&L** for a broker-style read on the day: total P&L, open positions marked to the last cached price, and a ledger of every trade that hit TP or SL.
-4. **After the close (15:30 IST)** — open **📒 Trade Journal** and click **Sync & settle range** (or **Sync today** on the **💼 Today's P&L** page). This rebuilds every setup from the session's candles (including ones the app missed) and settles TP / SL / EOD outcomes.
-5. **Review** — use *This week* / *Last 7 days* to see day-wise P&L, win rate, target hits, EOD profit/loss zones and cumulative equity.
-6. **Repeat** — the journal persists in `state/trade_journal.json`, so a week (or longer) builds up automatically.
+| Phase | What it does | Module |
+|---|---|---|
+| **1 · Levels** | Weekly / daily / micro geometric bisection trees, pivot snapping, confluence merge, exact pins, AUX midpoints | `LadderBuilder` |
+| **2 · Pattern** | Green breakout → red pullback whose **wick and close** may reclaim up to `pbTol=40` beyond the level → break of the pullback high (CE); mirror for PE. `maxWaitTrig=0` = unlimited attempts after the pullback | `simulate_patterns` |
+| **3 · OI gate** | Manual ladder or two OI values; Put−Call (CE) / Call−Put (PE) threshold at the **nearest strike** from `oi_strike_step`; optional PCR filter. `oi_strike_band` is deprecated | `evaluate_oi_gate` |
+
+**Replay assumptions**: bar-close entries, fixed stop at the pullback extreme ± 5, fixed `R`
+target, stop-first on same-bar ambiguity, gap fills at the open, 15:15 square-off. Results are
+**R multiples in NIFTY index points**, not option-premium P&L.
+
+```bash
+python run_nifty_backtest.py --days 400
+python run_nifty_backtest.py --days 400 --grid
+python run_nifty_research.py --days 400 --walk-forward
+python run_nifty_scenarios.py --seeds 10 --synth-days 30
+python run_nifty_backtest.py --synthetic
+```
+
+**First-pass baseline (17 Oct 2025 → 20 Nov 2026, 18,776 bars, Phase 3 off):**
+190 trades, 39.0% win rate, −3.69R total, −0.019R expectancy, PF 0.966.
+The 60/40 split is worse: in-sample **+7.07R**, out-of-sample **−10.76R** (PF 0.767), bootstrap
+90% CI **[−29.89R, +23.05R]**, and 1 point per side of cost turns the sample into **−16.95R**.
+Over the full 2.7-year live cache (47,715 bars, 640 sessions): **491 trades, 37.3% win rate,
+−43.40R, PF 0.852**.
+
+**Rule update (Nov 2026):** `pbTol = 40` is the maximum pullback reclaim for
+both the **wick** and the **close** (`pb_close_tol = pb_tol = 40`); a valid
+pullback is checked before the `invalBuf` reset. `maxWaitTrig` now defaults to
+`0` (unlimited attempts after the pullback until invalidation/EOD). These
+baseline numbers were produced before that change; rerun the research before
+comparing new results.
+
+**Scenario simulation:** every live regime is negative — worst is **Bear · Low vol** (−15.56R).
+OI-gate stress improves the loss only by removing trades. Option P&L is theta/IV-dominated. Full
+tables: [docs/NIFTY_3PHASE_SCENARIO_SIM.md](docs/NIFTY_3PHASE_SCENARIO_SIM.md).
+
+---
+
+## Trade journal assumptions
+
+- **Entry** is the strategy's trigger price on the candle where the setup fired.
+- If a single candle touches both SL and TP, the **SL is assumed first** (conservative) and the row
+  is flagged *ambiguous*.
+- **TP1** books 50% at 1:1.5R and moves the stop to entry + 0.25R; the runner trails on swing lows
+  and exits at square-off or the close. H2/H5 may extend TP2.
+- **Square-off** is 14:55 IST. **EOD zone** compares the session's last close with the entry.
+- **P&L** is hypothetical: `floor(notional / entry)` quantity, configurable notional (default
+  ₹25,000), estimated 0.1% costs per side.
+- Current-session outcomes are **provisional** until 15:30 IST. Run a sync after the close.
+- This is a research journal only. It never places orders.
 
 ### Automated end-of-day sync
 
-The CLI can rebuild/settle the journal without the Streamlit app running:
+The app's **Sync** buttons run inside the browser, but the same rebuild is available from a
+scheduler without the dashboard:
 
 ```bash
-# Today's session
 python journal_sync.py
-
-# Last 5 calendar days (weekdays only)
 python journal_sync.py --days 5
-
-# A specific day and symbol list
 python journal_sync.py --date 2026-11-10 --symbols RELIANCE,INFY
-
-# Every strategy you track in the Alerts sidebar
 python journal_sync.py --strategies all
 ```
 
-Schedule `journal_sync.py --days 1` with **Windows Task Scheduler** at 15:35 IST to keep a complete log even if the app is closed.
+Schedule `journal_sync.py --days 1` with **Windows Task Scheduler** at 15:35 IST.
 
-### Outcome assumptions
+### One setup per stock — books A/B/C
 
-- **Entry** is the strategy's trigger price on the candle where the setup fired.
-- If a single candle touches both SL and TP, the **SL is assumed first** (conservative) and the row is flagged *ambiguous*.
-- **TP1** books 50% at 1:1.5R and moves the stop to entry + 0.25R. The runner trails on swing lows and exits at square-off or the close (H2/H5 may extend TP2 to 2.5R when another setup confirms).
-- **Square-off** is 14:55 IST, matching every registered 5-minute strategy.
-- **EOD zone** compares the session's last close with the entry (`PROFIT` / `LOSS` / `FLAT`) and is reported separately from the realised outcome.
-- **P&L** is hypothetical: `floor(notional / entry)` quantity, configurable notional (default ₹25,000), and estimated 0.1% costs per side.
-- Current-session outcomes are **provisional** until 15:30 IST. Run the sync after the close for final numbers.
-- This is a research journal only. It never places orders.
+The journal keeps every engine's row. `selection.py` derives three read-time books:
+
+| Book | Rule |
+|---|---|
+| **A · All engines** | every engine × every trigger — the baseline |
+| **B · One per candle** | collapse engines that fired on the same candle (same fill) |
+| **C · One per stock** | only the first trigger of the session counts; later rows are confirmations |
+
+Nothing is rewritten or re-settled. “First” means earliest `entry_time`; ties break by registry
+order, then strategy id, so a live scan and a post-close sync agree.
 
 ---
 
-## Daily Watchlist from Chartink
+## Daily watchlist from Chartink
 
-The **UB Intra Scan** screener on chartink.com can fill the watchlist for you — no browser,
-no login, no copy-paste.
+The **UB Intra Scan** screener on chartink.com can fill the watchlist without a browser or login.
 
-### From the Alerts page (no terminal)
+From the Alerts page: **⇄ Chartink** → replaces the watchlist atomically and shows
+*N new · N removed · N carried over* with **Undo**.
 
-The **Alerts** page has a **Chartink** button right next to **Add**. One click runs the screener,
-validates every symbol against the Upstox master, replaces the watchlist (yesterday's list
-disappears in the same atomic write) and reports what changed — *N new · N removed · N carried
-over* — with an **Undo** button. A caption under the watchlist shows the last sync time, so you
-can confirm a scheduled run actually happened.
-
-It writes the same two files as the CLI: `state/watchlist.json` and `state/chartink_sync_log.json`.
-
-### From the terminal
+From a terminal:
 
 ```bash
-python chartink_sync.py --dry-run      # preview today's list, write nothing
-python chartink_sync.py                # replace state/watchlist.json
-python chartink_sync.py --top 10       # keep only the 10 strongest % movers
-python chartink_sync.py --max 20       # hard cap on symbol count
-python chartink_sync.py --no-validate  # trust raw Chartink symbols
+python chartink_sync.py --dry-run
+python chartink_sync.py
+python chartink_sync.py --top 10
+python chartink_sync.py --max 20
+python chartink_sync.py --no-validate
 ```
 
-What it does:
+1. `GET https://chartink.com/screener/ub-intra-scan` to mint a session and read `XSRF-TOKEN`
+2. `POST https://chartink.com/screener/process` with the captured scan clauses
+3. Parse `data[].nsecode`, validate against the Upstox master
+4. Replace `state/watchlist.json` in one atomic write
 
-1. `GET https://chartink.com/screener/ub-intra-scan` to mint a session, then reads the `XSRF-TOKEN` cookie.
-2. `POST https://chartink.com/screener/process` with the captured `scan_clause` / `debug_clause` / `column_clause`.
-3. Parses `data[].nsecode` — the same list the page's **Copy** button produces, plus close / %change / volume.
-4. Validates every symbol against the Upstox instrument master; unknown tickers are dropped and reported.
-5. Replaces `state/watchlist.json` in one **atomic** write — yesterday's symbols disappear in the same step, so there is no "clear then add" window and a crash cannot leave a half-written list.
+Safety rails: zero rows → abort; failed master download → skip validation; every run appends to
+`state/chartink_sync_log.json` (last 60 runs).
 
-Safety rails:
-
-- **0 rows** from Chartink (broken screener, block page, login wall) → abort and leave the existing watchlist untouched.
-- A failed instrument-master download skips validation instead of emptying the list.
-- Every run appends to `state/chartink_sync_log.json` (last 60 runs): timestamp, symbols, dropped tickers.
-
-> [!NOTE]
-> The screener runs anonymously and works without an account. Chartink serves **end-of-day**
-> data on the free plan — the "Realtime data" banner in the page refers to their premium tier —
-> so treat the list as a *universe* to watch, not as live confirmation of a 5-minute signal.
-
-### Scheduling it
-
-Register a **Windows Task Scheduler** task at **09:16 IST** (weekdays), with *Wake the computer
-to run this task* enabled:
+Schedule it at **09:16 IST** on weekdays with Task Scheduler:
 
 | Field | Value |
 |---|---|
@@ -331,15 +596,11 @@ to run this task* enabled:
 | Arguments | `chartink_sync.py` |
 | Start in | `D:\workspace\Stretegy_alert_Upstocks` |
 
-Then reload the **Alerts** page once (Ctrl+R) — auto-refresh scans the new list from there on.
-Skip NSE holidays, or the task will reload a stale list.
-
-The screener clauses live at the top of `chartink.py`. If you edit the screener's conditions on
-chartink.com, re-capture them (DevTools → Network → `process` → Payload) and update the constants.
+Then reload the Alerts page once (Ctrl+R) so the dashboard picks up the new list.
 
 ---
 
-## CLI Backtest
+## CLI backtest
 
 ```bash
 python run_backtest.py \
@@ -350,79 +611,124 @@ python run_backtest.py \
     --capital 100000 --qty 10
 ```
 
-Add `--no-cache` to force re-fetch.
+Add `--no-cache` to force a re-fetch.
 
----
+## Upstox API chunk limits
 
-## Upstox API Chunk Limits
-
-The data fetcher chunks requests automatically:
-
-| Unit | Interval | Max per Request |
-|------|----------|----------------|
+| Unit | Interval | Max per request |
+|---|---|---|
 | minutes | 1–15 | 1 month |
 | minutes | 16–300 | 1 quarter |
 | hours | 1–5 | 1 quarter |
 | days | 1 | 10 years |
-| weeks | 1 | Unlimited |
-| months | 1 | Unlimited |
+| weeks / months | 1 | unlimited |
 
-A 0.35s delay is added between requests. On HTTP 429, the fetcher retries once after 2 seconds.
+A 0.35s delay is added between requests; on HTTP 429 the fetcher retries once after 2 seconds.
 
 ---
 
-## Running Tests
+## Running tests
 
 ```bash
-# All offline — no Upstox token needed
-python tests/test_engine.py
-python tests/test_scanner.py
-python tests/test_instruments.py
-python tests/test_journal.py
-python tests/test_multi_strategy.py
-python tests/test_app.py
+python -m pytest tests -q
+```
+
+The suite is offline (no Upstox token needed). It covers engines, scanner, journal and settlement,
+selection books, P&L arithmetic, instruments, Chartink parsing, NIFTY phases/OI/research/scenarios,
+the ported NIFTY desk, the Flask page shell and every JSON API, theme persistence and background
+jobs. The current suite: **185 passed, 1 skipped** (the opt-in live OI test).
+
+Opt-in read-only live OI smoke test (PowerShell):
+
+```powershell
+$env:NIFTY_OI_LIVE="1"; python -m pytest tests/test_nifty_oi.py -q
 ```
 
 ---
 
-## Known Limitations
+## Configuration
 
-- **Browser must stay open** for auto-scan alerts. There are no push notifications.
-- **Sleeping laptop** stops scans.
-- **Cache**: data is cached in `data/`. Delete files there to force re-fetch, or use the "Skip cache" checkbox.
-- **Costs are estimates**: 0.1% per side. Real brokerage, STT, stamp duty, SEBI fees, and GST differ.
-- **Intraday warm-up**: early in the session, there may not be enough candles for EMA/RSI. The scanner marks these as "insufficient data" instead of generating false signals.
-- **Holidays**: the scanner does not have a holiday calendar. On non-trading days, you may get "no candles" or stale data.
-- **Journal outcomes are estimates**: same-candle SL/TP ties are resolved conservatively (SL first), partial bookings and break-even trailing are simplified, and costs are approximate. Current-session results stay provisional until 15:30 IST.
-- **Journal sync needs candle history**: a symbol that was not in the watchlist on a past day is not backfilled automatically for that day unless you add it and sync again.
-- **Auto-logging requires the app**: new scan alerts are logged live only while the app is open, but the post-close **Sync** (or `journal_sync.py`) rebuilds the complete session from candles.
-- **Multi-strategy scans share one fetch per symbol**: selecting several strategies (or all seven) does not multiply API calls, but it does multiply journal rows when several engines trigger on the same symbol. Each row keeps its own strategy id.
+`config.py` is the single place for:
+
+- paths (`data/`, `results/`, `state/`)
+- Upstox base URLs and chunk limits
+- `COST_PER_SIDE = 0.001` (0.1% per side)
+- `MAX_WATCHLIST = 20`, `DEFAULT_NOTIONAL = 25,000`
+- `DEFAULT_CAPITAL`, `DEFAULT_QTY`
+- request delay/retry/timeout and the IST timezone
+
+Scanner/backtest engine and timeframe, notional and scan settings persist in
+`state/settings.json`; the watchlist, alerts and journal are separate files in the same folder.
+
+Telegram secrets are environment-only (`.env`, never `settings.json`):
+
+```ini
+TELEGRAM_BOT_TOKEN=      # @BotFather token
+TELEGRAM_CHAT_ID=        # private chat, group (negative) or channel id
+# optional
+TELEGRAM_DASHBOARD_URL=http://192.168.1.10:5000/?page=nifty
+TELEGRAM_TIMEOUT=10
+```
+
+NIFTY notification behaviour persists in `state/settings.json`:
+`nifty_telegram_enabled` (default `true`), `nifty_notify_basis` (`intrabar`/`close`, default
+`intrabar`) and `nifty_notify_interval_minutes` (default `1`). The in-process scheduler starts with
+`python app.py`; run only one app instance so two schedulers cannot race (the notifier also
+de-duplicates by session + side + bar). Send history is capped in `state/telegram_log.json`.
 
 ---
 
-## Safety Checklist
+## Known limitations
+
+- **The browser tab must stay open for watchlist auto-scan.** NIFTY CE/PE Telegram alerts do not
+  need the tab: the server-side scheduler polls the desk during market hours. The watchlist scanner
+  still has no push channel.
+- **NIFTY triggers are confirmed on closed 5-minute bars**, so a Telegram message can arrive up to
+  one bar after the intrabar break. A sleeping machine stops the scheduler; the server process must
+  stay running.
+- **One app instance only**: the scheduler is an in-process thread. Two `python app.py` processes
+  could each poll the desk (state de-dupe reduces, but does not eliminate, duplicate sends).
+- **Cache**: candles live in `data/`. Delete files there to force a re-fetch.
+- **Costs are estimates** (0.1% per side). Real brokerage, STT, stamp duty, SEBI fees and GST differ.
+- **Intraday warm-up**: early in the session there may not be enough candles for EMA/RSI; the
+  scanner marks those rows *insufficient data*.
+- **Holidays** are not modelled. On non-trading days you may see stale data or no candles.
+- **Journal outcomes are estimates**: same-candle ties resolve conservatively, partial bookings and
+  trailing are simplified, costs are approximate. Current-session results stay provisional.
+- **Journal sync needs candle history**: a symbol that was not in the watchlist on a past day is not
+  backfilled unless you add it and sync again.
+- **Setup books are read-time only** (Phase 1): the journal is never rewritten; confirmations do not
+  yet move stops or extend targets; absolute totals are not capital-normalised.
+- **NIFTY replay has no historical OI**: Upstox `/v2/option/chain` is a snapshot endpoint. Replay OI
+  is synthetic and Phase 3 can only be previewed live.
+- **NIFTY replay is bar-close**: OHLC bars cannot prove intrabar order; exits are documented
+  assumptions.
+- **Index OI units**: Upstox OI is divided by 100,000 to get lakh contracts; keep the same unit when
+  pasting an NSE ladder.
+- **NIFTY 50 index has no traded volume**; volume-based indicators are not meaningful on it.
+- **Alert-only by design.** No order, portfolio or funds endpoint is called.
+
+---
+
+## Safety checklist
 
 Before trading any signal:
 
-- [ ] Backtest on **daily** data
-- [ ] Backtest on **intraday** data (e.g. 15-min candles)
-- [ ] Check the **max drawdown** — can you tolerate it?
-- [ ] Verify **stop-loss** is set in the strategy
-- [ ] Review **every single alert** manually before placing a trade
-- [ ] Use **paper trading** first
-- [ ] Understand that past performance does not predict future results
+- [ ] Backtest on daily data
+- [ ] Backtest on intraday data
+- [ ] Check the max drawdown — can you tolerate it?
+- [ ] Verify a stop-loss is set in the strategy
+- [ ] Review every single alert manually before placing a trade
+- [ ] Paper trade first
+- [ ] Remember that past performance does not predict future results
 
 ---
 
-## Future Additions
+## Future additions
 
-These can be added later without changing the strategy or engine:
-
-- **Telegram alerts**: each alert is a plain dict with a `message` field — plug in a Telegram notifier
-- **GitHub Actions**: schedule scans via CI/CD for server-side alerts
-- **More strategies**: just copy the template and register
-
----
+- Discord notifications behind the same trigger-dedupe contract
+- Server-side scheduled **watchlist** scans (the NIFTY desk already has one)
+- More strategies: copy the template and register
 
 ## License
 

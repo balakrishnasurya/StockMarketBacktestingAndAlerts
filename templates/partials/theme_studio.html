@@ -1,0 +1,142 @@
+{% from 'partials/_macros.html' import chip, pill, empty, section_head %}
+<section class="page {{ 'is-active' if active == 'theme' else '' }}" id="page-theme" data-page="theme">
+  {{ section_head(
+      '🎨 Theme Studio',
+      'Make the terminal yours · edit every colour, density and motion setting · save reusable palettes',
+      '<span class="pill pill-violet">🎨 Saved to state/ui_prefs.json</span>'
+  ) }}
+
+  <div class="theme-hero">
+    <div>
+      <div class="eyebrow">Active palette</div>
+      <h2 id="themeCurrentName">{{ theme.preset }}</h2>
+      <p class="panel-sub">Applies to every page instantly · text contrast <b id="themeContrast">{{ theme_ctx.contrast }}</b>:1</p>
+      <div id="contrastWarning" class="hint warn {{ 'hidden' if theme_ctx.contrast >= 4.5 else '' }}">Low text contrast — aim for 4.5:1 or brighter text / a darker page background.</div>
+    </div>
+    <div class="theme-swatches" id="themeHeroSwatches">
+      <span class="swatch" data-swatch="bg" style="background:{{ theme.bg }}"></span>
+      <span class="swatch" data-swatch="surface" style="background:{{ theme.surface }}"></span>
+      <span class="swatch" data-swatch="accent" style="background:{{ theme.accent }}"></span>
+      <span class="swatch" data-swatch="glow" style="background:{{ theme.glow }}"></span>
+      <span class="swatch" data-swatch="text" style="background:{{ theme.text }}"></span>
+    </div>
+  </div>
+
+  <div class="split">
+    <div>
+      <div class="panel">
+        <div class="panel-head"><div><h2 class="panel-title">🎨 Palette</h2><p class="panel-sub">Pick a preset, then tweak any colour</p></div></div>
+        <label class="field">
+          <span class="field-label">Starting point</span>
+          <select class="input select" id="themePresetSelect">
+            {% for name in theme_ctx.names %}
+            <option value="{{ name }}" {{ 'selected' if name == theme.preset else '' }}>{{ name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <div class="preset-swatches" id="presetSwatches">
+          {% for name, spec in theme_ctx.presets.items() %}
+          <button class="preset-swatch {{ 'active' if name == theme.preset else '' }}" type="button" data-theme-preset="{{ name }}" title="{{ name }}" style="background:linear-gradient(135deg,{{ spec.bg }} 0%,{{ spec.bg }} 45%,{{ spec.accent }} 100%)"></button>
+          {% endfor %}
+          {% for name, spec in theme_ctx.saved.items() %}
+          <button class="preset-swatch {{ 'active' if name == theme.preset else '' }}" type="button" data-theme-preset="{{ name }}" title="{{ name }}" style="background:linear-gradient(135deg,{{ spec.bg }} 0%,{{ spec.bg }} 45%,{{ spec.accent }} 100%)"></button>
+          {% endfor %}
+        </div>
+
+        <div class="color-grid">
+          <label class="field color-field"><span class="field-label">Page background</span>
+            <span class="color-control"><input type="color" id="themeBg" value="{{ theme.bg }}"><code id="themeBgHex">{{ theme.bg }}</code></span>
+          </label>
+          <label class="field color-field"><span class="field-label">Panel surface</span>
+            <span class="color-control"><input type="color" id="themeSurface" value="{{ theme.surface }}"><code id="themeSurfaceHex">{{ theme.surface }}</code></span>
+          </label>
+          <label class="field color-field"><span class="field-label">Accent</span>
+            <span class="color-control"><input type="color" id="themeAccent" value="{{ theme.accent }}"><code id="themeAccentHex">{{ theme.accent }}</code></span>
+          </label>
+          <label class="field color-field"><span class="field-label">Glow / secondary</span>
+            <span class="color-control"><input type="color" id="themeGlow" value="{{ theme.glow }}"><code id="themeGlowHex">{{ theme.glow }}</code></span>
+          </label>
+          <label class="field color-field"><span class="field-label">Bright text</span>
+            <span class="color-control"><input type="color" id="themeText" value="{{ theme.text }}"><code id="themeTextHex">{{ theme.text }}</code></span>
+          </label>
+        </div>
+        <p class="hint">Accent and glow drive buttons, focus rings, the brand gradient and the selected engine pill. Softer tones are derived automatically.</p>
+        <div class="row-actions">
+          <button class="btn" type="button" id="themeReset"><i class="fa-solid fa-rotate-left"></i> Reset to Midnight Terminal</button>
+          <a class="btn" href="/api/theme/export"><i class="fa-solid fa-download"></i> Export palette</a>
+          <button class="btn btn-primary" type="button" id="themeApplyPalette">Apply palette</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><div><h2 class="panel-title">🧭 Behaviour</h2><p class="panel-sub">Density and motion</p></div></div>
+        <label class="switch-row"><input type="checkbox" id="themeAmbient" {{ 'checked' if theme.ambient }}> <span>Ambient background glow</span></label>
+        <label class="switch-row"><input type="checkbox" id="themeCompact" {{ 'checked' if theme.compact }}> <span>Compact sidebar density</span></label>
+        <label class="switch-row"><input type="checkbox" id="themeHoverSidebar" {{ 'checked' if theme.hover_sidebar }}> <span>Hover-expand collapsed sidebar</span></label>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <div class="panel-head"><div><h2 class="panel-title">👁 Live preview</h2><p class="panel-sub">Uses the current CSS variables</p></div></div>
+        <div class="theme-preview">
+          <div class="preview-head">
+            <span class="preview-logo">📈</span>
+            <div><b>NSE Strategy Desk</b><small>Read-only alerts · Upstox v3</small></div>
+            <span class="pill pill-emerald"><span class="dot"></span>LIVE</span>
+          </div>
+          <div class="preview-nav">
+            <span class="on">🏠 Command Center</span>
+            <span>💼 Today’s P&amp;L</span>
+            <span>🔔 Alerts</span>
+            <span>📊 Backtest</span>
+          </div>
+          <div class="preview-buttons"><span class="btn btn-primary btn-sm">Run scan</span><span class="btn btn-sm">Backtest</span></div>
+          <div class="preview-metrics">
+            <div><span>Tracked engines</span><b>7</b><em>▲ 5 minutes</em></div>
+            <div><span>Journal win rate</span><b>26%</b><em>▲ TP 21%</em></div>
+            <div><span>Hypothetical P&amp;L</span><b>₹−37,431</b><em>avg ₹−82</em></div>
+          </div>
+          <div class="preview-pills">
+            <span class="pill pill-emerald">● NSE LIVE</span>
+            <span class="pill pill-cyan">⏱ 5m · 7 engines</span>
+            <span class="pill pill-amber">🛡 Alert-only</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><div><h2 class="panel-title">💾 Saved themes</h2><p class="panel-sub">Reusable palettes in ui_prefs.json</p></div></div>
+        <div id="themeNotice" class="hint" hidden></div>
+        <div id="savedThemes">
+          {% if theme_ctx.saved %}
+            {% for name, spec in theme_ctx.saved.items() %}
+            <div class="saved-theme" data-saved-theme="{{ name }}">
+              <div>
+                <b>{{ name }}</b>
+                <div class="theme-swatches small">
+                  <span class="swatch" style="background:{{ spec.bg }}"></span>
+                  <span class="swatch" style="background:{{ spec.surface }}"></span>
+                  <span class="swatch" style="background:{{ spec.accent }}"></span>
+                  <span class="swatch" style="background:{{ spec.glow }}"></span>
+                  <span class="swatch" style="background:{{ spec.text }}"></span>
+                </div>
+              </div>
+              <div class="row-actions">
+                <button class="btn btn-sm" type="button" data-theme-apply="{{ name }}">Apply</button>
+                <button class="btn btn-sm btn-danger" type="button" data-theme-delete="{{ name }}">🗑</button>
+              </div>
+            </div>
+            {% endfor %}
+          {% else %}
+          <p class="muted" id="noSavedThemes">No saved palettes yet. Dial in the colours on the left, then save the palette below.</p>
+          {% endif %}
+        </div>
+        <div class="inline-fields">
+          <label class="field grow"><span class="field-label">Save current palette as</span><input class="input" id="themeSaveName" maxlength="30" placeholder="e.g. Desk Violet"></label>
+          <div class="field field-actions"><button class="btn btn-primary" type="button" id="themeSaveBtn">💾 Save palette</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

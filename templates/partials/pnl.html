@@ -1,0 +1,263 @@
+{% from 'partials/_macros.html' import chip, pill, empty, section_head, legend %}
+<section class="page {{ 'is-active' if active == 'pnl' else '' }}" id="page-pnl" data-page="pnl">
+  {{ section_head(
+      '💼 Today’s Position & P&L',
+      'Broker-style session summary · gross P&L by default, one switch to net of charges · every TP and SL hit in one ledger',
+      '<span class="pill pill-cyan">🧾 Read-only research P&amp;L — hypothetical fills, no orders</span>'
+  ) }}
+
+  <form class="controls-bar" method="get" action="/">
+    <input type="hidden" name="page" value="pnl">
+    <input type="hidden" name="book" value="{{ pnl.book }}">
+    <input type="hidden" name="charges" value="{{ 1 if pnl.include_charges else 0 }}">
+    <label class="field">
+      <span class="field-label">Session</span>
+      <select class="input select" name="day" onchange="this.form.submit()">
+        {% for option in pnl.day_options %}
+        <option value="{{ option.value }}" {{ 'selected' if option.value == pnl.session_day else '' }}>{{ option.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="field">
+      <span class="field-label">P&amp;L basis</span>
+      <div class="seg">
+        <a class="seg-btn {{ 'active' if not pnl.include_charges else '' }}" href="?page=pnl&amp;day={{ pnl.session_day }}&amp;book={{ pnl.book }}&amp;charges=0">Gross</a>
+        <a class="seg-btn {{ 'active' if pnl.include_charges else '' }}" href="?page=pnl&amp;day={{ pnl.session_day }}&amp;book={{ pnl.book }}&amp;charges=1">💸 Net of charges</a>
+      </div>
+    </div>
+    <div class="field field-actions">
+      <button class="btn btn-primary" type="button" id="pnlSyncBtn" data-pnl-sync="{{ pnl.session_day }}">{{ '🔄 Sync today' if pnl.is_today else '🔄 Re-sync day' }}</button>
+      <a class="btn" href="#/alerts" data-page="alerts">🔔 Open scanner</a>
+    </div>
+    <span class="controls-note">
+      {% if pnl.is_today %}Live session · outcomes provisional until 15:30 IST{% else %}Reviewing {{ pnl.session_label }} · settled outcomes{% endif %}
+      · <b>{{ pnl.basis_word }}</b> basis
+    </span>
+  </form>
+
+  <div class="book-pills">
+    <span class="field-label">Setup book</span>
+    {% for book in pnl.book_options %}
+    <a class="filter-pill {{ 'active' if book.id == pnl.book else '' }}"
+       href="?page=pnl&amp;day={{ pnl.session_day }}&amp;book={{ book.id }}&amp;charges={{ 1 if pnl.include_charges else 0 }}"
+       title="{{ book.help }}">{{ book.letter }} · {{ book.label }}</a>
+    {% endfor %}
+    <span class="hint">{{ pnl.book_help }}</span>
+  </div>
+
+  {% if pnl.empty %}
+    {{ empty('💼', 'No setups logged for this session yet', 'Run a scan on Alerts or press Sync to backfill every setup from the session’s candles.',
+             '<button class="btn btn-primary" type="button" data-pnl-sync="' ~ pnl.session_day ~ '">🔄 Sync this session</button>') }}
+    {% if pnl.latest_day %}
+    <p class="panel-foot">Latest session with setups: <b>{{ pnl.latest_day_label }}</b> — pick it in the session selector above.</p>
+    {% endif %}
+  {% else %}
+  <div class="pnl-hero tone-{{ pnl.tone }}">
+    <div class="pnl-hero-main">
+      <div class="eyebrow">{{ pnl.basis_word }} P&amp;L · {{ pnl.session_label }} · {{ pnl.book_label }}{{ ' · after charges' if pnl.include_charges else ' · before charges' }}</div>
+      <div class="pnl-hero-value">{{ pnl.total|money(0, true) }}
+        <span class="pnl-hero-pct">{{ pnl.return_pct|pct if pnl.return_pct is not none else '—' }}</span>
+      </div>
+      <div class="pnl-hero-split">
+        <span>Realised <b class="{{ pnl.realised|tone }}">{{ pnl.realised|money(0, true) }}</b></span>
+        <span>Unrealised <b class="{{ pnl.unrealised|tone }}">{{ pnl.unrealised|money(0, true) }}</b></span>
+        <span>{{ pnl.views_count }} setups · {{ pnl.open_count }} open · {{ pnl.closed_count }} closed</span>
+      </div>
+      <div class="pnl-basis-note">
+        {% if pnl.include_charges %}
+        Gross <b>{{ pnl.gross_total|money(0) }}</b> · Charges <b class="warn">−{{ pnl.charges|money(0) }}</b> · Net <b class="{{ pnl.net_total|tone }}">{{ pnl.net_total|money(0) }}</b>
+        {% else %}
+        Charges are excluded · switch on <b>💸 Net of charges</b> to deduct {{ pnl.charges|money(0) }} and see the net P&amp;L.
+        {% endif %}
+      </div>
+    </div>
+    <div class="pnl-hero-tiles">
+      <div class="hero-tile"><span>Invested</span><b>{{ pnl.invested|money(0) }}</b><small>notional turnover</small></div>
+      <div class="hero-tile"><span>Current value</span><b>{{ pnl.current_value|money(0) }}</b><small>invested + {{ pnl.basis }} P&amp;L</small></div>
+      <div class="hero-tile"><span>Charges {{ 'applied' if pnl.include_charges else '(excluded)' }}</span><b class="{{ 'neg' if pnl.include_charges else 'flat' }}">{{ (-pnl.charges if pnl.include_charges else pnl.charges)|money(0, true) }}</b><small>{{ 'deducted from P&amp;L' if pnl.include_charges else 'switch on to deduct' }}</small></div>
+    </div>
+  </div>
+
+  <div class="panel book-compare">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">🧪 Setup Book Comparison</h2>
+        <p class="panel-sub">Same journal rows · three selection rules · {{ pnl.basis }} P&amp;L · nothing re-settled</p>
+      </div>
+    </div>
+    <div class="book-grid">
+      {% for book in pnl.book_options %}
+      {% set summary = pnl.book_summaries[book.id] %}
+      <div class="book-tile {{ 'selected' if book.id == pnl.book else '' }}">
+        <div class="book-tile-head">
+          <span class="book-letter">{{ book.letter }} · {{ book.label }}</span>
+          {% if book.id == pnl.book %}<span class="chip chip-new">showing</span>{% endif %}
+        </div>
+        <div class="book-value {{ summary.total|tone }}">{{ summary.total|money(0, true) }}</div>
+        <div class="book-meta">
+          {{ summary.rows }} setups · {{ summary.stocks }} stocks{% if summary.return_pct is not none %} · {{ summary.return_pct|pct }} on deployed{% endif %}{% if summary.open %} · {{ summary.open }} open{% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    <p class="panel-foot">
+      <b>Effect of the rule:</b> dropping duplicate engine rows on the same candle moves P&amp;L by {{ pnl.book_effect.candle_delta|money(0, true) }};
+      dropping later re-entries a further {{ pnl.book_effect.candle_then_stock|money(0, true) }}.
+      First-setup-only is {{ pnl.book_effect.stock_delta|money(0, true) }} versus the all-engine baseline.
+      Absolute totals are not capital-normalised — compare <i>% on deployed</i>.
+    </p>
+  </div>
+
+  <div class="kpi-strip six">
+    {% for kpi in pnl.kpis %}
+    <div class="kpi tone-{{ kpi.tone }}">
+      <div class="kpi-head"><span class="kpi-label">{{ kpi.label }}</span><span class="kpi-icon">{{ kpi.icon }}</span></div>
+      <div class="kpi-value">
+        {% if kpi.kind == 'money' %}{{ kpi.value|money(0, true) }}{% else %}{{ kpi.value }}{% endif %}
+      </div>
+      <div class="kpi-delta">{{ kpi.delta or ' ' }}</div>
+    </div>
+    {% endfor %}
+  </div>
+
+  {% if pnl.stale_marks %}
+  <p class="hint warn">⚠️ Mark-to-market candles are older than this session for: {{ pnl.stale_marks.keys()|join(', ') }}. Last cached close is used (no API calls).</p>
+  {% endif %}
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">🎯 Trades that hit TP or SL</h2>
+        <p class="panel-sub">{{ pnl.hits_count }} of {{ pnl.views_count }} setups exited at a level</p>
+      </div>
+      <div class="panel-actions">
+        <div class="filter-pills" id="hitFilterPills">
+          <button class="filter-pill active" type="button" data-hit-filter="All hits">All hits</button>
+          <button class="filter-pill" type="button" data-hit-filter="Take profit">Take profit</button>
+          <button class="filter-pill" type="button" data-hit-filter="Stop loss">Stop loss</button>
+        </div>
+        <input class="input search" id="hitSearch" placeholder="🔎 Symbol" autocomplete="off">
+      </div>
+    </div>
+    <div class="hit-chips">
+      {% for kind, label, css in [('TP2','TP2 hit','tp2'), ('TP1','TP1 hit','tp1'), ('TRAIL','TP1 trailed','trail'), ('SL','SL hit','sl')] %}
+      {% if pnl.hit_mix[kind] %}{{ chip(label ~ ' · ' ~ pnl.hit_mix[kind], css) }}{% endif %}
+      {% endfor %}
+    </div>
+    {% if pnl.hit_rows %}
+    <div class="table-wrap">
+      <table class="data-table" id="hitTable">
+        <thead><tr><th>#</th><th>Symbol</th><th>Hit</th><th class="num">Entry</th><th class="num">SL</th><th class="num">TP1</th><th class="num">Exit</th><th>Exit time</th><th class="num">{{ 'Net P&L' if pnl.include_charges else 'P&L' }}</th><th class="num">%</th><th></th></tr></thead>
+        <tbody>
+          {% for row in pnl.hit_rows %}
+          <tr data-hit-kind="{{ row.kind }}" data-symbol="{{ row.symbol }}">
+            <td class="mono muted">{{ row.index }}</td>
+            <td><b>{{ row.symbol }}</b><div class="cell-sub">{{ row.strategy }}</div></td>
+            <td>{{ chip(row.kind_label, row.kind_chip) }}</td>
+            <td class="num">{{ row.entry|price }}</td>
+            <td class="num neg">{{ row.stop|price }}</td>
+            <td class="num pos">{{ row.tp1|price }}</td>
+            <td class="num">{{ row.exit|price }}</td>
+            <td class="mono muted">{{ row.exit_time or '—' }}</td>
+            <td class="num {{ row.tier }}">{{ row.pnl|money(0, true) }}</td>
+            <td class="num {{ row.tier }}">{{ row.return_pct|pct }}</td>
+            <td><button class="btn btn-sm" type="button" data-dossier="{{ row.id }}">View</button></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="muted">No TP or SL hits in this book yet.</p>
+    {% endif %}
+    {{ legend([('tp2','TP2'), ('tp1','TP1'), ('trail','Trailed'), ('sl','SL')]) }}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">📌 Open positions</h2>
+        <p class="panel-sub">Marked to the last locally cached close — no extra API calls</p>
+      </div>
+      <span class="chip chip-{{ 'profit' if pnl.open_count else 'open' }}">{{ pnl.open_count }} running</span>
+    </div>
+    {% if pnl.open_rows %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>#</th><th>Symbol</th><th>Side</th><th class="num">Entry</th><th class="num">SL</th><th class="num">TP1</th><th class="num">Qty</th><th class="num">LTP</th><th>Mark date</th><th class="num">{{ 'Net P&L' if pnl.include_charges else 'P&L' }}</th><th class="num">%</th><th></th></tr></thead>
+        <tbody>
+          {% for row in pnl.open_rows %}
+          <tr>
+            <td class="mono muted">{{ row.index }}</td>
+            <td><b>{{ row.symbol }}</b><div class="cell-sub">{{ row.strategy }}</div></td>
+            <td>{{ chip(row.side_chip.label, row.side_chip.css) }}</td>
+            <td class="num">{{ row.entry|price }}</td>
+            <td class="num neg">{{ row.stop|price }}</td>
+            <td class="num pos">{{ row.tp1|price }}</td>
+            <td class="num">{{ row.qty }}</td>
+            <td class="num">{{ row.mark|price }}</td>
+            <td class="mono muted">{{ row.mark_date or '—' }}</td>
+            <td class="num {{ row.tier }}">{{ row.pnl|money(0, true) if row.pnl is not none else '—' }}</td>
+            <td class="num {{ row.tier }}">{{ row.return_pct|pct if row.return_pct is not none else '—' }}</td>
+            <td><button class="btn btn-sm" type="button" data-dossier="{{ row.id }}">View</button></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="muted">Every setup in this book has settled.</p>
+    {% endif %}
+  </div>
+
+  <div class="split-even">
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">🧩 By strategy engine</h2><p class="panel-sub">{{ pnl.basis_word }} P&amp;L</p></div></div>
+      {% if pnl.strategy_rows %}
+      <div class="table-wrap">
+        <table class="data-table compact-table">
+          <thead><tr><th>Engine</th><th class="num">Setups</th><th class="num">Open</th><th class="num">P&amp;L</th><th class="num">%</th></tr></thead>
+          <tbody>
+            {% for row in pnl.strategy_rows %}
+            <tr><td>{{ row.name }}</td><td class="num">{{ row.setups }}</td><td class="num">{{ row.open }}</td><td class="num {{ row.tier }}">{{ row.pnl|money(0, true) }}</td><td class="num {{ row.tier }}">{{ row.return_pct|pct if row.return_pct is not none else '—' }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="muted">No rows.</p>{% endif %}
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">🧩 By symbol</h2><p class="panel-sub">{{ pnl.basis_word }} P&amp;L</p></div></div>
+      {% if pnl.symbol_rows %}
+      <div class="table-wrap">
+        <table class="data-table compact-table">
+          <thead><tr><th>Symbol</th><th class="num">Setups</th><th class="num">Open</th><th class="num">P&amp;L</th><th class="num">%</th></tr></thead>
+          <tbody>
+            {% for row in pnl.symbol_rows %}
+            <tr><td><b>{{ row.symbol }}</b></td><td class="num">{{ row.setups }}</td><td class="num">{{ row.open }}</td><td class="num {{ row.tier }}">{{ row.pnl|money(0, true) }}</td><td class="num {{ row.tier }}">{{ row.return_pct|pct if row.return_pct is not none else '—' }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="muted">No rows.</p>{% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  <details class="panel details">
+    <summary>ℹ️ How outcomes &amp; P&amp;L are calculated</summary>
+    <div class="details-body">
+      <ul class="bullets">
+        <li><b>Entry</b> is the strategy’s trigger price on the candle where the setup fired.</li>
+        <li><b>Same-candle rule:</b> if a candle touches both SL and TP, the <b>SL is assumed first</b> (conservative). Such rows are flagged as <i>ambiguous</i>.</li>
+        <li><b>TP1</b> books 50% and moves the stop toward break-even; the remainder trails the structure and exits at square-off or the close.</li>
+        <li><b>Square-off</b> is 14:55 IST by default, matching the registered 5-minute engines.</li>
+        <li><b>EOD zone</b> compares the session’s last close with the entry (<code>PROFIT</code> / <code>LOSS</code> / <code>FLAT</code>) and is shown separately from the realised outcome.</li>
+        <li><b>P&amp;L basis:</b> gross by default. <b>💸 Net of charges</b> deducts the estimated round-trip cost (0.1% per side).</li>
+        <li><b>Notional</b> is configurable on the Trade Journal page; quantity is <code>floor(notional / entry)</code>.</li>
+        <li>Current-session outcomes are <b>provisional</b> until 15:30 IST. Run <b>Sync</b> after the close for final numbers.</li>
+        <li>This is a research journal only. It never places orders.</li>
+      </ul>
+    </div>
+  </details>
+</section>

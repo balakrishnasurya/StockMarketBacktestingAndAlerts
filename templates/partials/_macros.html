@@ -1,0 +1,80 @@
+{% macro chip(label, css='neutral', title='') -%}
+<span class="chip chip-{{ css }}"{% if title %} title="{{ title }}"{% endif %}>{{ label }}</span>
+{%- endmacro %}
+
+{% macro pill(label, css='neutral', icon='', dot=False) -%}
+<span class="pill pill-{{ css }}">{% if dot %}<span class="dot"></span>{% endif %}{% if icon %}<span class="pill-icon">{{ icon }}</span>{% endif %}{{ label }}</span>
+{%- endmacro %}
+
+{% macro metric(label, value, delta='', icon='', tone='flat', sub='') -%}
+<div class="metric-card tone-{{ tone }}">
+  <div class="metric-top">
+    <span class="metric-label">{{ label }}</span>
+    {% if icon %}<span class="metric-icon">{{ icon }}</span>{% endif %}
+  </div>
+  <div class="metric-value">{{ value }}</div>
+  {% if delta %}<div class="metric-delta">{{ delta }}</div>{% else %}{% if sub %}<div class="metric-delta subtle">{{ sub }}</div>{% endif %}{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro empty(icon, title, sub, action='') -%}
+<div class="empty-state">
+  <div class="empty-icon">{{ icon }}</div>
+  <div class="empty-title">{{ title }}</div>
+  <div class="empty-sub">{{ sub }}</div>
+  {% if action %}<div class="empty-action">{{ action|safe }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro section_head(title, sub='', actions='') -%}
+{% set parts = title.split(' ', 1) %}
+<div class="page-head">
+  <div class="page-head-main">
+    <span class="page-head-icon" aria-hidden="true">{{ parts[0] }}</span>
+    <div class="page-head-copy">
+      <h1 class="page-title">{{ parts[1] if parts|length > 1 else title }}</h1>
+      {% if sub %}<p class="page-sub">{{ sub }}</p>{% endif %}
+    </div>
+  </div>
+  {% if actions %}<div class="page-actions">{{ actions|safe }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro kpi_strip(items) -%}
+<div class="kpi-strip">
+  {% for item in items %}
+  <div class="kpi tone-{{ item.tone or 'flat' }}">
+    <div class="kpi-head">
+      <span class="kpi-label">{{ item.label }}</span>
+      {% if item.icon %}<span class="kpi-icon">{{ item.icon }}</span>{% endif %}
+    </div>
+    <div class="kpi-value">
+      {% if item.kind == 'money' %}{{ item.value|money(0, true) }}{% elif item.kind == 'pct' %}{{ item.value|pct(2) }}{% else %}{{ item.value }}{% endif %}
+    </div>
+    <div class="kpi-delta">{{ item.delta or ' ' }}</div>
+  </div>
+  {% endfor %}
+</div>
+{%- endmacro %}
+
+{% macro legend(items) -%}
+<div class="legend">
+  {% for css, label in items %}
+  <span class="legend-item"><i class="legend-dot chip-{{ css }}"></i>{{ label }}</span>
+  {% endfor %}
+</div>
+{%- endmacro %}
+
+{% macro bar_list(rows, value_key='net', label_key='name', signed=True) -%}
+{% set max_value = (rows | map(attribute=value_key) | map('abs') | list | max) if rows else 0 %}
+<div class="bar-list">
+  {% for row in rows %}
+  {% set value = row[value_key] or 0 %}
+  <div class="bar-row">
+    <span class="bar-label" title="{{ row[label_key] }}">{{ row[label_key] }}</span>
+    <span class="bar-track"><i class="bar-fill tone-{{ row.tone or 'flat' }}" style="width: {{ ((value|abs / max_value * 100) if max_value else 0)|round(1) }}%"></i></span>
+    <span class="bar-value tone-{{ row.tone or 'flat' }}">{{ value|money(0, signed) }}</span>
+  </div>
+  {% endfor %}
+</div>
+{%- endmacro %}

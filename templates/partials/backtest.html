@@ -1,0 +1,126 @@
+{% from 'partials/_macros.html' import chip, pill, empty, section_head %}
+<section class="page {{ 'is-active' if active == 'backtest' else '' }}" id="page-backtest" data-page="backtest">
+  {{ section_head(
+      '📊 Strategy Backtest',
+      'Simulate a strategy on historical OHLCV data · instant local-cache replays · results are estimates only',
+      '<span class="pill pill-amber">⚠️ Estimates only — not a prediction</span>'
+  ) }}
+
+  <div class="split">
+    <div class="panel">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title">⚡ Instant replay from local cache</h2>
+          <p class="panel-sub">Re-run the selected engine on candles already saved on disk — no network call, no rate limit.</p>
+        </div>
+        <span class="chip chip-cyan">{{ backtest.cached_symbols|length }} cached</span>
+      </div>
+      {% if backtest.cached_symbols %}
+      <div class="inline-fields">
+        <label class="field grow">
+          <span class="field-label">Cached symbol</span>
+          <select class="input select" id="btCacheSymbol">
+            {% for symbol in backtest.cached_symbols %}
+            <option value="{{ symbol }}">{{ symbol }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Capital (₹)</span>
+          <input class="input" id="btCacheCapital" type="number" value="{{ default_capital }}" min="1000" step="10000">
+        </label>
+        <div class="field field-actions">
+          <button class="btn btn-primary" type="button" id="btRunCached">▶ Run cached</button>
+        </div>
+      </div>
+      {% else %}
+      <p class="muted">No watchlist symbol has cached candles yet. Run the Alerts scanner or a live backtest once to populate <code>data/</code>.</p>
+      {% endif %}
+    </div>
+
+    <div class="panel vault-card">
+      <div class="panel-head"><div><h2 class="panel-title">🗃️ Backtest vault</h2><p class="panel-sub">Active engine: {{ settings.engine }}</p></div></div>
+      <div class="stat-row">
+        <span>Cached datasets</span><b>{{ backtest.cached_symbols|length }} symbols</b>
+      </div>
+      <div class="stat-row">
+        <span>Saved result files</span><b>{{ backtest.saved_results|length }}</b>
+      </div>
+      <div class="stat-row">
+        <span>Watchlist</span><b>{{ backtest.watchlist|length }} symbols</b>
+      </div>
+      {% if backtest.saved_results %}
+      <details class="mini-details">
+        <summary>Recent saved runs</summary>
+        <ul class="plain-list">
+          {% for file in backtest.saved_results[-10:]|reverse %}
+          <li><code>{{ file.name }}</code><span class="muted">{{ file.modified }}</span></li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">🌐 Run a live backtest</h2>
+        <p class="panel-sub">Fetches Upstox candles · engine and timeframe come from the sidebar ({{ settings.interval }} {{ settings.unit }})</p>
+      </div>
+    </div>
+    <form class="form-grid" id="btForm" autocomplete="off">
+      <label class="field">
+        <span class="field-label">Symbol</span>
+        <input class="input" id="btSymbol" placeholder="e.g. RELIANCE" value="{{ backtest.watchlist[0] if backtest.watchlist else 'RELIANCE' }}">
+      </label>
+      <label class="field">
+        <span class="field-label">Manual instrument key (optional)</span>
+        <input class="input" id="btManualKey" placeholder="NSE_EQ|INE002A01018">
+      </label>
+      <label class="field">
+        <span class="field-label">From</span>
+        <input class="input" id="btFrom" type="date" value="{{ backtest.year_ago }}">
+      </label>
+      <label class="field">
+        <span class="field-label">To</span>
+        <input class="input" id="btTo" type="date" value="{{ backtest.today }}">
+      </label>
+      <label class="field">
+        <span class="field-label">Capital (₹)</span>
+        <input class="input" id="btCapital" type="number" value="{{ backtest.default_capital }}" min="1000" step="10000">
+      </label>
+      <label class="field">
+        <span class="field-label">Qty per trade</span>
+        <input class="input" id="btQty" type="number" value="{{ backtest.default_qty }}" min="1">
+      </label>
+      <label class="switch-row field-span">
+        <input type="checkbox" id="btNoCache">
+        <span>Skip cache (re-fetch candles)</span>
+      </label>
+      <div class="field-span row-actions">
+        <button class="btn btn-primary" type="submit" id="btRun">▶️ Run live backtest</button>
+        <span class="hint" id="btHint">
+          {% if settings.engine in ['three_candle_bullish','vwap_bullish','h1_pyramid','h2_confirm_extend','h3_aplus_confluence','h4_trend_runner','h5_adaptive_master'] %}
+          5-minute intraday contract · bullish only · 50% at 1:1.5 · flat by 14:55 IST
+          {% else %}Signal-based long-only backtest · costs 0.1% per side{% endif %}
+        </span>
+      </div>
+    </form>
+  </div>
+
+  <div class="panel job-panel" id="btProgress" hidden>
+    <div class="job-head"><span class="job-spinner"></span><b>Running backtest…</b><span class="job-pct" id="btPct">0%</span></div>
+    <div class="progress"><i id="btBar" style="width:0%"></i></div>
+    <div class="job-message" id="btMessage">Starting…</div>
+    <div class="job-log" id="btLog"></div>
+  </div>
+
+  <div id="btResults" hidden></div>
+
+  {% if not backtest.cached_symbols %}
+  <div id="btEmpty">
+    {{ empty('📊', 'No backtest loaded', 'Run a cached replay above, or submit the live form to fetch fresh candles.') }}
+  </div>
+  {% endif %}
+</section>

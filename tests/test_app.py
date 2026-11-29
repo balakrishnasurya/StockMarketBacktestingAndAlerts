@@ -1,112 +1,89 @@
-"""
-test_app.py — Render app.py using streamlit.testing.v1.AppTest.
-Verifies both tabs load without exceptions.
-Uses mocked data fetcher (no Upstox calls).
-"""
-import sys
-import json
+"""Flask app smoke tests: the server-rendered page shell and JSON API."""
+from __future__ import annotations
+
+import ast
+import re
+from collections import Counter
 from pathlib import Path
-from unittest.mock import patch, MagicMock
 
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-import pandas as pd
-from instruments import InstrumentResolver
-from config import STATE_DIR, WATCHLIST_FILE, IST
-
-
-def setup_test_state():
-    """Ensure test state files exist."""
-    STATE_DIR.mkdir(exist_ok=True)
-    if not WATCHLIST_FILE.exists():
-        WATCHLIST_FILE.write_text('["RELIANCE", "INFY", "TCS"]', encoding="utf-8")
+ROOT = Path(__file__).resolve().parent.parent
+PAGES = [
+    "command-center",
+    "nifty",
+    "pnl",
+    "alerts",
+    "backtest",
+    "journal",
+    "api-monitor",
+    "strategies",
+    "theme",
+]
 
 
-def test_app_loads():
-    """Test that app.py syntax and AST are valid and can be loaded."""
-    import ast
-    import py_compile
-
-    app_path = Path(__file__).parent.parent / "app.py"
-    py_compile.compile(str(app_path), doraise=True)
-
-    tree = ast.parse(app_path.read_text(encoding="utf-8"))
-    assert len(tree.body) > 0, "app.py AST should not be empty"
-
-    print("  No syntax errors; app.py compiled and AST validated.")
-    print("✅ test_app_loads PASSED")
+def test_app_compiles_and_has_no_duplicate_functions():
+    source = (ROOT / "app.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    names = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+    duplicates = {name: count for name, count in Counter(names).items() if count > 1}
+    assert not duplicates, duplicates
+    compile(source, "app.py", "exec")
 
 
-def test_app_no_order_endpoints():
-    """Search codebase for any order/place/modify/cancel endpoint calls."""
-    project_root = Path(__file__).parent.parent
-    forbidden_patterns = [
-        "place_order",
-        "modify_order",
-        "cancel_order",
-        "/order",
-        "/orders",
-        "trade_api",
-        "order_placement",
-    ]
+def test_index_renders_every_section(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    html = response.data.decode("utf-8")
+    for page in PAGES:
+        assert f'id="page-{page}"' in html, page
+    assert "static/dashboard.js" in html
+    assert "static/style.css" in html
+    assert "Trading Command Center" in html
+    assert "<title>NSE Strategy Desk" in html
 
+
+def test_each_page_is_active_on_direct_load(client):
+    for page in PAGES:
+        response = client.get(f"/?page={page}")
+        assert response.status_code == 200, page
+        html = response.data.decode("utf-8")
+        marker = rf'class="page[^"]*is-active[^"]*"\s+id="page-{page}"'
+        assert re.search(marker, html), f"{page} did not render as the active section"
+
+
+def test_health_api(client):
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["ok"] is True
+    assert "market" in payload and "token" in payload and "resolver" in payload
+
+
+def test_unknown_api_is_json_404(client):
+    response = client.get("/api/does-not-exist")
+    assert response.status_code == 404
+    assert response.get_json()["ok"] is False
+
+
+def test_no_streamlit_dependency_in_app_code():
+    for path in list(ROOT.glob("*.py")) + list((ROOT / "services").glob("*.py")):
+        if path.name.startswith("test_"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        assert "import streamlit" not in text, path
+        assert "from streamlit" not in text, path
+
+
+def test_no_order_placement_references():
+    forbidden = ["place_order", "modify_order", "cancel_order", "trade_api"]
     violations = []
-    for py_file in project_root.rglob("*.py"):
-        # Skip virtualenvs, test files themselves, and __pycache__
-        file_str = str(py_file).lower()
-        if any(ign in file_str for ign in [".venv", "venv", "site-packages", "__pycache__"]):
+    for path in ROOT.rglob("*.py"):
+        text_path = str(path).lower()
+        if any(part in text_path for part in (".venv", "venv", "site-packages", "__pycache__")):
             continue
-        if py_file.name.startswith("test_"):
+        if path.name.startswith("test_"):
             continue
-
-        content = py_file.read_text(encoding="utf-8", errors="ignore").lower()
-        for pattern in forbidden_patterns:
-            if pattern in content:
-                # Context-check: skip if it's in a comment or docstring about NOT doing it
-                lines = content.split("\n")
-                for line_no, line in enumerate(lines, 1):
-                    stripped = line.strip()
-                    if pattern in stripped:
-                        # Skip comments and strings that mention "no order" etc.
-                        if any(safe in stripped for safe in [
-                            "never", "no auto-order", "alert only",
-                            "do not", "# ", "not place", "not call",
-                            "no order", "manual", "strictly disabled"
-                        ]):
-                            continue
-                        violations.append(f"{py_file.name}:{line_no}: {stripped[:100]}")
-
-    if violations:
-        print(f"⚠️ Potential order-related code found ({len(violations)} hits):")
-        for v in violations:
-            print(f"  {v}")
-        # Don't fail — these may be false positives
-    else:
-        print("  No order/place/modify/cancel endpoint references found.")
-
-    print("✅ test_app_no_order_endpoints PASSED")
-
-
-if __name__ == "__main__":
-    print("=" * 60)
-    print("APP TESTS")
-    print("=" * 60)
-
-    test_app_no_order_endpoints()
-
-    try:
-        test_app_loads()
-    except Exception as e:
-        print(f"⚠️ test_app_loads could not run: {e}")
-        print("  (This is expected if streamlit.testing is not available)")
-
-    print("\n" + "=" * 60)
-    print("ALL APP TESTS PASSED ✅")
-    print("=" * 60)
+        text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        for pattern in forbidden:
+            if pattern in text:
+                violations.append(f"{path.name}: {pattern}")
+    assert not violations, violations

@@ -271,7 +271,7 @@ def _print_summary(summary: dict[str, Any], quiet: bool = False) -> None:
             print(f"   - {', '.join(removed)}")
 
     if not summary["dry_run"]:
-        print("\n   Next: reload the Alerts page (Ctrl+R) so Streamlit picks up the new list.")
+        print("\n   Next: reload the Alerts page (Ctrl+R) so the dashboard picks up the new list.")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

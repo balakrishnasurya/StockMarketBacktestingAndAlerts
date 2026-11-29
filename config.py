@@ -24,6 +24,32 @@ def token_status() -> str:
     """Return 'found' or 'missing' — never the token value."""
     return "found" if UPSTOX_ACCESS_TOKEN else "missing"
 
+# ── Telegram notifications ───────────────────────────────────────────────
+# Secrets live only in .env. Behaviour flags live in state/settings.json.
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+TELEGRAM_API_BASE = os.getenv(
+    "TELEGRAM_API_BASE", "https://api.telegram.org"
+).rstrip("/")
+TELEGRAM_DASHBOARD_URL = os.getenv("TELEGRAM_DASHBOARD_URL", "").strip()
+try:
+    TELEGRAM_TIMEOUT = max(1.0, float(os.getenv("TELEGRAM_TIMEOUT", "10")))
+except ValueError:
+    TELEGRAM_TIMEOUT = 10.0
+
+
+def telegram_status() -> dict:
+    """Environment readiness for Telegram — never returns the token or chat id."""
+    missing = [
+        name
+        for name, value in (
+            ("TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN),
+            ("TELEGRAM_CHAT_ID", TELEGRAM_CHAT_ID),
+        )
+        if not value
+    ]
+    return {"configured": not missing, "missing": missing}
+
 # ── API ──────────────────────────────────────────────────────────────────
 UPSTOX_BASE = "https://api.upstox.com"
 HISTORICAL_URL = UPSTOX_BASE + "/v3/historical-candle/{instrument_key}/{unit}/{interval}/{to_date}/{from_date}"

@@ -71,3 +71,29 @@ def get_signal_series(df: pd.DataFrame, strategy_id: str) -> list[Optional[str]]
 def list_strategies() -> list[tuple[str, str]]:
     """Return list of (strategy_id, display_name) tuples."""
     return [(k, v[1]) for k, v in REGISTRY.items()]
+
+
+# ── Engines whose setup is built on session VWAP ────────────────────────
+# The pure VWAP reclaim, plus the H1–H5 hybrids: they run the 3-candle and
+# VWAP detectors side by side and use VWAP as the runner's floor (a close back
+# under it exits the trade), so the VWAP line belongs on their charts.
+VWAP_STRATEGIES = frozenset({
+    "vwap_bullish",
+    "h1_pyramid",
+    "h2_confirm_extend",
+    "h3_aplus_confluence",
+    "h4_trend_runner",
+    "h5_adaptive_master",
+})
+
+
+def includes_vwap(strategy_id: str, strategy_name: str = "") -> bool:
+    """True when the setup's rules include session VWAP.
+
+    Chart callers use this to open the setup with the VWAP indicator already
+    on, so a VWAP trade never needs the line switched on by hand.
+    """
+    sid = str(strategy_id or "").strip().lower()
+    if sid in VWAP_STRATEGIES:
+        return True
+    return "vwap" in str(strategy_name or "").strip().lower()

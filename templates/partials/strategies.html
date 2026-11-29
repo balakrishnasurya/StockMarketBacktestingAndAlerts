@@ -1,0 +1,164 @@
+{% from 'partials/_macros.html' import chip, pill, empty, section_head %}
+<section class="page {{ 'is-active' if active == 'strategies' else '' }}" id="page-strategies" data-page="strategies">
+  {{ section_head(
+      '🧠 Strategies Manager',
+      'Study existing strategies · inspect parameters and live signal state · create and register a new engine',
+      '<span class="pill pill-violet">' ~ strategies_ctx.strategies|length ~ ' registered engines</span>'
+  ) }}
+
+  <div class="tabs" id="strategyTabs">
+    <button class="tab active" type="button" data-strategy-tab="study">📖 Study strategies</button>
+    <button class="tab" type="button" data-strategy-tab="create">✏️ Create new strategy</button>
+  </div>
+
+  <div class="tab-panel" data-strategy-panel="study">
+    <form class="controls-bar" method="get" action="/">
+      <input type="hidden" name="page" value="strategies">
+      <label class="field grow">
+        <span class="field-label">Strategy to study</span>
+        <select class="input select" name="strategy" onchange="this.form.submit()">
+          {% for s in strategies_ctx.strategies %}
+          <option value="{{ s.id }}" {{ 'selected' if s.id == strategies_ctx.selected else '' }}>{{ s.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <span class="controls-note">Parameters, docs and source are read live from the strategy module.</span>
+    </form>
+
+    {% if strategies_ctx.detail.ok %}
+    {% set d = strategies_ctx.detail %}
+    <div class="kpi-strip three">
+      <div class="kpi tone-neg"><div class="kpi-head"><span class="kpi-label">Stop loss</span><span class="kpi-icon">🛑</span></div><div class="kpi-value">{{ (d.stop_loss_pct ~ '%') if d.stop_loss_pct else 'N/A' }}</div><div class="kpi-delta">fallback sizing</div></div>
+      <div class="kpi tone-pos"><div class="kpi-head"><span class="kpi-label">Take profit</span><span class="kpi-icon">🎯</span></div><div class="kpi-value">{{ (d.take_profit_pct ~ '%') if d.take_profit_pct else 'N/A' }}</div><div class="kpi-delta">fallback sizing</div></div>
+      <div class="kpi tone-blue"><div class="kpi-head"><span class="kpi-label">Minimum candles</span><span class="kpi-icon">🕯️</span></div><div class="kpi-value">{{ d.min_candles or 'N/A' }}</div><div class="kpi-delta">warm-up requirement</div></div>
+    </div>
+
+    {% if d.custom_params %}
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">⚙ Strategy parameters</h2><p class="panel-sub">Module-level constants</p></div></div>
+      <div class="param-grid">
+        {% for param in d.custom_params %}
+        <div class="param-tile"><span>{{ param.label }}</span><b>{{ param.value }}</b></div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="split">
+      <div class="panel">
+        <div class="panel-head"><div><h2 class="panel-title">📋 Strategy overview</h2><p class="panel-sub">{{ d.name }} · {{ d.file }}</p></div></div>
+        <pre class="doc-block">{{ d.docstring or 'No module docstring.' }}</pre>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><div><h2 class="panel-title">🔍 Live pattern &amp; state inspector</h2><p class="panel-sub">Evaluate the state machine on real candles</p></div></div>
+        {% if d.is_state_machine %}
+        <form class="inline-fields" id="inspectForm" data-strategy="{{ d.id }}">
+          <label class="field grow"><span class="field-label">Symbol</span><input class="input" id="inspectSymbol" value="{{ alerts.watchlist[0].symbol if alerts.watchlist else 'RELIANCE' }}"></label>
+          <label class="field"><span class="field-label">Unit</span>
+            <select class="input select" id="inspectUnit"><option value="minutes">minutes</option><option value="days">days</option></select>
+          </label>
+          <label class="field"><span class="field-label">Interval</span><input class="input" id="inspectInterval" type="number" min="1" max="60" value="5"></label>
+          <div class="field field-actions"><button class="btn btn-primary" type="submit">🔎 Inspect</button></div>
+        </form>
+        <div id="inspectResult" hidden></div>
+        {% else %}
+        <p class="muted">This strategy exposes only <code>signal(df)</code>; there is no state machine to inspect.</p>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if d.is_state_machine %}
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">🔄 Bullish detector state machine</h2><p class="panel-sub">Zero look-ahead: the 3-candle and VWAP detectors arm, shift their triggers and report entries candle by candle</p></div></div>
+      <div class="flow-grid">
+        <div class="flow-card"><span class="flow-badge">State 1</span><h3>Impulse scan</h3><p><b>3C:</b> three green candles; C2 closes above C1 high; C3 closes above C2 high.<br><b>VWAP:</b> first candle closing back above session VWAP.</p></div>
+        <div class="flow-card"><span class="flow-badge">State 2</span><h3>Wait pullback</h3><p>Wait for the red pullback candle after the 3C impulse, or for price to trade through the VWAP setup candle’s high.</p></div>
+        <div class="flow-card"><span class="flow-badge">State 3</span><h3>Armed &amp; shift</h3><p><b>Mark trigger:</b> red candle high / VWAP setup high.<br><b>Dynamic shift:</b> newer red pullbacks lower the trigger; a close back below VWAP cancels the VWAP setup.</p></div>
+        <div class="flow-card"><span class="flow-badge">State 4</span><h3>In trade</h3><p>Intrabar entry on breakout · TP1 1:1.5 books 50% · runner trails the structure · mandatory flat by 14:55 IST.</p></div>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">📊 Complete strategy rules</h2><p class="panel-sub">Shared risk model for the registered 5-minute bullish engines</p></div></div>
+      <div class="table-wrap">
+        <table class="data-table compact-table">
+          <thead><tr><th>Parameter</th><th>Rule</th></tr></thead>
+          <tbody>
+            {% for rule in strategies_ctx.rules %}
+            <tr><td><b>{{ rule.parameter }}</b></td><td class="muted">{{ rule.rule }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <details class="panel details">
+      <summary>🧾 Source code · <code>{{ d.file }}</code></summary>
+      <div class="details-body"><pre class="code-block">{{ d.source }}</pre></div>
+    </details>
+    {% endif %}
+
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">📊 All registered strategies</h2><p class="panel-sub">Journal performance by engine — empty rows mean the engine has not been scanned</p></div></div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Strategy</th><th>ID</th><th class="num">Setups</th><th class="num">TP</th><th class="num">SL</th><th class="num">Win %</th><th class="num">Net P&amp;L</th><th class="num">SL %</th><th class="num">TP %</th><th class="num">Min candles</th></tr></thead>
+          <tbody>
+            {% for row in strategies_ctx.overview %}
+            <tr>
+              <td><b>{{ row.name }}</b>{% if row.intraday %} {{ chip('5m', 'cyan') }}{% endif %}</td>
+              <td class="mono muted">{{ row.id }}</td>
+              <td class="num">{{ row.setups }}</td>
+              <td class="num pos">{{ row.targets }}</td>
+              <td class="num neg">{{ row.stops }}</td>
+              <td class="num">{{ row.win_rate|round(0)|int }}%</td>
+              <td class="num {{ row.net|tone }}">{{ row.net|money(0, true) }}</td>
+              <td class="num">{{ row.sl_pct or '—' }}</td>
+              <td class="num">{{ row.tp_pct or '—' }}</td>
+              <td class="num">{{ row.min_candles or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab-panel hidden" data-strategy-panel="create">
+    <div class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">🛠️ Create &amp; register a strategy</h2><p class="panel-sub">A <code>.py</code> file is generated in <code>strategies/</code> and added to the registry — it appears immediately in backtest and alerts after the module reloads.</p></div></div>
+      <div class="inline-fields">
+        <label class="field grow"><span class="field-label">Start from a preset</span>
+          <select class="input select" id="newStratPreset">
+            {% for preset in strategies_ctx.presets %}<option value="{{ preset.name }}">{{ preset.name }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <div class="form-grid">
+        <label class="field"><span class="field-label">Display name *</span><input class="input" id="newStratName" placeholder="e.g. My Momentum Strategy"></label>
+        <label class="field"><span class="field-label">Strategy ID *</span><input class="input" id="newStratId" placeholder="my_momentum_strategy"></label>
+        <label class="field field-span"><span class="field-label">Description / docstring</span><textarea class="input" id="newStratDesc" rows="2"></textarea></label>
+        <label class="field"><span class="field-label">Stop loss %</span><input class="input" id="newStratSL" type="number" min="0.1" max="50" step="0.5" value="3"></label>
+        <label class="field"><span class="field-label">Take profit %</span><input class="input" id="newStratTP" type="number" min="0.1" max="100" step="0.5" value="8"></label>
+        <label class="field"><span class="field-label">Min candles</span><input class="input" id="newStratMC" type="number" min="1" max="500" value="50"></label>
+        <label class="field field-span"><span class="field-label">Imports</span><input class="input" id="newStratImports" value="from indicators import sma, ema, rsi"></label>
+        <label class="field field-span"><span class="field-label">Custom parameters (optional)</span><textarea class="input mono-input" id="newStratParams" rows="3" placeholder="FAST_PERIOD = 10"></textarea></label>
+        <label class="field field-span"><span class="field-label">Signal logic * — code inside <code>signal(df)</code></span><textarea class="input mono-input" id="newStratLogic" rows="10"></textarea></label>
+      </div>
+      <div class="row-actions">
+        <button class="btn" type="button" id="newStratPreviewBtn">👁 Preview generated code</button>
+        <button class="btn btn-primary" type="button" id="newStratSaveBtn">💾 Save &amp; register</button>
+        <span class="hint" id="newStratHint">Returns <code>'BUY'</code>, <code>'SELL'</code> or <code>None</code> for the latest candle.</span>
+      </div>
+      <div id="newStratResult" hidden></div>
+      <details class="mini-details">
+        <summary>👁 Generated source preview</summary>
+        <pre class="code-block" id="newStratPreview">Choose a preset to preview the generated file.</pre>
+      </details>
+    </div>
+  </div>
+
+  <script type="application/json" id="strategyPresets">{{ strategies_ctx.presets|tojson }}</script>
+</section>

@@ -1,0 +1,314 @@
+{% from 'partials/_macros.html' import chip, pill, empty, section_head, legend %}
+<section class="page {{ 'is-active' if active == 'alerts' else '' }}" id="page-alerts" data-page="alerts">
+  {{ section_head(
+      '🔔 Strategy Alerts',
+      (alerts.resolved_count ~ ' symbols · ' ~ (strategies_ctx.strategies|length if settings.scan_all_engines else settings.tracked_strategies|length) ~ ' engines · latest closed candle only'),
+      '<button class="btn btn-primary" id="scanNowBtn" type="button">🔍 Scan now</button>
+       <button class="btn" id="scanSettingsBtn" type="button">⚙ Scan settings</button>'
+  ) }}
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">📋 Watchlist <span class="count-badge">{{ alerts.watchlist_count }}/{{ max_watchlist }}</span></h2>
+        <p class="panel-sub">
+          {% if alerts.last_sync_label %}Chartink · last sync {{ alerts.last_sync_label }} ·{% endif %}
+          max {{ max_watchlist }} symbols to respect Upstox rate limits
+        </p>
+      </div>
+      <details class="manage">
+        <summary class="btn btn-sm">⚙ Manage</summary>
+        <div class="manage-body">
+          {% if alerts.watchlist %}
+          <label class="field-label" for="removeSymbols">Remove symbols</label>
+          <select class="input select" id="removeSymbols" multiple size="6">
+            {% for item in alerts.watchlist %}
+            <option value="{{ item.symbol }}">{{ '✓' if item.resolved else '✗' }} {{ item.symbol }}</option>
+            {% endfor %}
+          </select>
+          <div class="row-actions">
+            <button class="btn btn-sm" type="button" id="removeSymbolsBtn">➖ Remove</button>
+            <button class="btn btn-sm btn-danger" type="button" id="clearWatchlistBtn">🗑 Clear list</button>
+          </div>
+          {% endif %}
+          <label class="field-label" for="manualKeySymbol">Manual instrument key</label>
+          <div class="inline-fields">
+            <select class="input select" id="manualKeySymbol">
+              {% for item in alerts.watchlist if not item.resolved %}
+              <option value="{{ item.symbol }}">{{ item.symbol }}</option>
+              {% else %}
+              {% for item in alerts.watchlist %}
+              <option value="{{ item.symbol }}">{{ item.symbol }}</option>
+              {% endfor %}
+              {% endfor %}
+            </select>
+            <input class="input" id="manualKeyValue" placeholder="NSE_EQ|INE002A01018">
+          </div>
+          <button class="btn btn-sm" type="button" id="manualKeyBtn">Set key</button>
+          <p class="hint">Instrument master: {{ resolver_status.symbols|num }} symbols {{ 'loaded' if resolver_status.loaded else '(fallback — download failed)' }}.</p>
+        </div>
+      </details>
+    </div>
+
+    <div class="watchlist-add">
+      <input class="input grow" id="watchlistInput" placeholder="Add symbols — e.g. HDFC, WIPRO (comma or newline separated)" autocomplete="off">
+      <button class="btn btn-primary" type="button" id="watchlistAddBtn">➕ Add</button>
+      <button class="btn" type="button" id="chartinkBtn" title="Replace the watchlist with today’s UB Intra Scan from chartink.com">⇄ Chartink</button>
+    </div>
+
+    <div id="chartinkBanner" class="chartink-banner {{ alerts.chartink.status if alerts.chartink else 'hidden' }}">
+      {% if alerts.chartink and alerts.chartink.status == 'ok' %}
+      <div class="banner-main">
+        <b>Replaced the watchlist with {{ alerts.chartink.symbols|length }} stocks</b> from the UB Intra Scan screener.
+        <span class="muted">· {{ alerts.chartink.added|length }} new · {{ alerts.chartink.removed|length }} removed · {{ alerts.chartink.carried }} carried over{% if alerts.chartink.dropped %} · dropped: {{ alerts.chartink.dropped|join(', ') }}{% endif %}</span>
+      </div>
+      <div class="banner-actions">
+        <button class="btn btn-sm" type="button" id="chartinkUndoBtn">↩ Undo</button>
+        <button class="btn btn-sm btn-ghost" type="button" id="chartinkDismissBtn">Dismiss</button>
+      </div>
+      {% elif alerts.chartink and alerts.chartink.status == 'error' %}
+      <div class="banner-main"><b>Chartink sync failed</b> — the watchlist was left untouched. <code>{{ alerts.chartink.message }}</code></div>
+      <div class="banner-actions"><button class="btn btn-sm btn-ghost" type="button" id="chartinkDismissBtn">Dismiss</button></div>
+      {% elif alerts.chartink and alerts.chartink.status == 'blocked' %}
+      <div class="banner-main"><b>Chartink sync skipped</b> — {{ alerts.chartink.message }} The watchlist was left untouched.</div>
+      <div class="banner-actions"><button class="btn btn-sm btn-ghost" type="button" id="chartinkDismissBtn">Dismiss</button></div>
+      {% endif %}
+    </div>
+
+    <div class="wl-chips">
+      {% for item in alerts.watchlist %}
+      <span class="wl-badge {{ '' if item.resolved else 'unresolved' }}" title="{{ item.symbol }}: {{ 'resolved' if item.resolved else 'instrument key missing' }}">
+        {{ '✓' if item.resolved else '✗' }} {{ item.symbol }}
+      </span>
+      {% else %}
+      <span class="muted">No symbols yet — add one above, or pull today’s list with ⇄ Chartink.</span>
+      {% endfor %}
+    </div>
+    {% if alerts.unresolved %}
+    <p class="hint warn">⚠️ Could not resolve: {{ alerts.unresolved|join(', ') }} — map the key in ⚙ Manage.</p>
+    {% endif %}
+
+    <div class="scan-meta">
+      {% if alerts.scan %}
+      <span class="sm-chip">🕘 Last scan {{ alerts.scan.at_display }}</span>
+      {% if settings.alerts_auto_refresh %}
+      <span class="sm-chip ok" id="nextScanChip">⚡ Auto-scan every {{ settings.alerts_refresh_minutes }} min</span>
+      {% else %}
+      <span class="sm-chip muted">⏸ Auto-scan off</span>
+      {% endif %}
+      {% else %}
+      <span class="sm-chip muted">🕘 No scan yet this session</span>
+      {% endif %}
+      <span class="sm-chip {{ 'ok' if settings.alerts_sound else 'muted' }}">{{ '🔔' if settings.alerts_sound else '🔕' }} Sound {{ 'on' if settings.alerts_sound else 'off' }}</span>
+      <span class="sm-chip muted">Tracking {{ settings.tracked_strategies|length if not settings.scan_all_engines else strategies_ctx.strategies|length }} engines</span>
+    </div>
+  </div>
+
+  <div class="settings-pop panel" id="scanSettings" hidden>
+    <div class="panel-head">
+      <div><h2 class="panel-title">⚙ Scan settings</h2><p class="panel-sub">Auto-refresh needs this page open — a sleeping laptop stops scans.</p></div>
+      <button class="icon-btn" type="button" id="scanSettingsClose" aria-label="Close">✕</button>
+    </div>
+    <div class="form-grid three">
+      <label class="switch-row"><input type="checkbox" id="setAutoRefresh" {{ 'checked' if settings.alerts_auto_refresh }}> <span>Auto-refresh</span></label>
+      <label class="switch-row"><input type="checkbox" id="setSound" {{ 'checked' if settings.alerts_sound }}> <span>Sound alert</span></label>
+      <label class="switch-row"><input type="checkbox" id="setOverrideHours" {{ 'checked' if settings.alerts_override_hours }}> <span>Run outside market hours</span></label>
+    </div>
+    <div class="inline-fields">
+      <label class="field">
+        <span class="field-label">Refresh interval (minutes)</span>
+        <input class="input" id="setRefreshMinutes" type="number" min="1" max="60" value="{{ settings.alerts_refresh_minutes }}">
+      </label>
+    </div>
+    <div class="row-actions">
+      <button class="btn btn-primary btn-sm" type="button" id="scanSettingsSave">Save settings</button>
+      <span class="hint">Scans evaluate the latest closed candle for every watchlist symbol.</span>
+    </div>
+  </div>
+
+  <div class="panel job-panel" id="scanProgress" hidden>
+    <div class="job-head"><span class="job-spinner"></span><b>Scanning watchlist…</b><span class="job-pct" id="scanPct">0%</span></div>
+    <div class="progress"><i id="scanBar" style="width:0%"></i></div>
+    <div class="job-message" id="scanMessage">Starting…</div>
+    <div class="job-log" id="scanLog"></div>
+  </div>
+
+  <div class="panel" id="scanResultsPanel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">📊 Scan results</h2>
+        <p class="panel-sub" id="scanResultsSub">
+          {% if alerts.scan %}{{ alerts.scan.counts.symbols }} stocks · {{ alerts.scan.counts.total }} evaluations · {{ alerts.scan.elapsed }}s{% else %}No live scan in this session yet{% endif %}
+        </p>
+      </div>
+      <div class="panel-actions">
+        <button class="btn btn-sm" type="button" id="scanExportBtn" {{ 'disabled' if not alerts.scan }}>⬇ Export results CSV</button>
+      </div>
+    </div>
+
+    <div class="filter-row">
+      <div class="filter-pills" id="scanFilterPills">
+        {% set c = alerts.scan.counts if alerts.scan else {'total':0,'actionable':0,'NEW':0,'ARMED':0,'MISSED':0,'none':0,'issues':0} %}
+        <button class="filter-pill active" data-scan-filter="All" type="button">All · <b>{{ c.total }}</b></button>
+        <button class="filter-pill" data-scan-filter="Actionable" type="button">Actionable · <b>{{ c.actionable }}</b></button>
+        <button class="filter-pill" data-scan-filter="NEW" type="button">New · <b>{{ c.get('NEW', 0) }}</b></button>
+        <button class="filter-pill" data-scan-filter="ARMED" type="button">Armed · <b>{{ c.get('ARMED', 0) }}</b></button>
+        <button class="filter-pill" data-scan-filter="MISSED" type="button">Missed · <b>{{ c.get('MISSED', 0) }}</b></button>
+        <button class="filter-pill" data-scan-filter="No signal" type="button">No signal · <b>{{ c.get('none', 0) }}</b></button>
+        <button class="filter-pill" data-scan-filter="Issues" type="button">Issues · <b>{{ c.issues }}</b></button>
+      </div>
+      <input class="input search" id="scanSearch" placeholder="🔎 Search symbol" autocomplete="off">
+    </div>
+
+    {% if alerts.scan %}
+    <div class="table-wrap">
+      <table class="data-table" id="scanResultsTable">
+        <thead>
+          <tr>
+            <th>Symbol</th><th>Strategy</th><th>Signal</th><th class="num">Entry</th><th class="num">Stop</th>
+            <th class="num">TP1</th><th class="num">TP2</th><th>R:R</th><th class="num">Current</th>
+            <th>Candle time</th><th>Status</th>
+          </tr>
+        </thead>
+        <tbody id="scanResultsBody">
+          {% for r in alerts.scan.results %}
+          <tr data-status="{{ r.status }}" data-symbol="{{ r.symbol }}">
+            <td><b>{{ r.symbol }}</b></td>
+            <td class="muted">{{ r.strategy_name }}</td>
+            <td>{% if r.side_meta %}{{ chip(r.side_meta.label, r.side_meta.css) }}{% else %}—{% endif %}</td>
+            <td class="num">{{ r.entry_price|price }}</td>
+            <td class="num neg">{{ r.stop_loss|price }}</td>
+            <td class="num pos">{{ r.tp1|price }}</td>
+            <td class="num">{{ r.tp2|price }}</td>
+            <td class="mono">{{ r.rr or '—' }}</td>
+            <td class="num">{{ r.price|price }}</td>
+            <td class="mono muted">{{ (r.candle_time|string)[:19] if r.candle_time else '—' }}</td>
+            <td>{{ chip(r.status_label, r.tier) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="panel-foot" id="scanResultsFoot">Data as of {{ alerts.scan.at_display }} · {{ alerts.scan.counts.total }} rows</div>
+    {% else %}
+    <div id="scanEmpty">
+      {{ empty('🔍', 'No live scan in this session yet', 'Add symbols above, then press Scan now. The cached market pulse below needs no API calls.', '<button class="btn btn-primary" type="button" data-trigger-scan>Scan now</button>') }}
+    </div>
+    <div class="table-wrap hidden" id="scanResultsWrap">
+      <table class="data-table" id="scanResultsTableLive">
+        <thead><tr><th>Symbol</th><th>Strategy</th><th>Signal</th><th class="num">Entry</th><th class="num">Stop</th><th class="num">TP1</th><th class="num">TP2</th><th>R:R</th><th class="num">Current</th><th>Candle time</th><th>Status</th></tr></thead>
+        <tbody id="scanResultsBody2"></tbody>
+      </table>
+      <div class="panel-foot" id="scanResultsFoot2"></div>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">📈 Setup chart · <span class="accent" id="alertChartSymbol">{{ alerts.watchlist[0].symbol if alerts.watchlist else 'RELIANCE' }}</span></h2>
+        <p class="panel-sub">Signal levels · zones on by default · toggle VWAP/EMA from the chart toolbar</p>
+      </div>
+      <div class="panel-actions">
+        <select class="input select" id="alertChartPicker" aria-label="Choose chart symbol">
+          {% if alerts.scan %}
+            {% for symbol in alerts.scan.results|map(attribute='symbol')|unique %}
+            <option value="{{ symbol }}">{{ symbol }}</option>
+            {% endfor %}
+          {% else %}
+            {% for item in alerts.watchlist %}
+            <option value="{{ item.symbol }}">{{ item.symbol }}</option>
+            {% endfor %}
+          {% endif %}
+        </select>
+        <button class="btn btn-sm" type="button" data-chart-reload="alertChart">↻ Reload</button>
+      </div>
+    </div>
+    <div class="chart-panel" id="alertChart"
+         data-chart-symbol="{{ alerts.watchlist[0].symbol if alerts.watchlist else 'RELIANCE' }}"
+         data-chart-unit="{{ settings.unit }}"
+         data-chart-interval="{{ settings.interval }}"
+         data-chart-strategy="{{ settings.engine }}"></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">📓 Today’s session journal</h2>
+        <p class="panel-sub">Role = one-setup-per-stock book · first trigger ACTIVE, same-candle DUPLICATE, later CONFIRM</p>
+      </div>
+      <span class="chip chip-{{ 'profit' if alerts.today.count else 'open' }}">{{ alerts.today.count }} rows today</span>
+    </div>
+    {% if alerts.today.rows %}
+    <div class="table-wrap">
+      <table class="data-table compact-table">
+        <thead><tr><th>Time</th><th>Symbol</th><th>Strategy</th><th>Signal</th><th class="num">Entry</th><th>Outcome</th><th class="num">Net P&amp;L</th><th>Role</th></tr></thead>
+        <tbody>
+          {% for row in alerts.today.rows %}
+          <tr>
+            <td class="mono">{{ row.time }}</td>
+            <td><b>{{ row.symbol }}</b></td>
+            <td class="muted">{{ row.strategy }}</td>
+            <td>{{ chip(row.side_chip.label, row.side_chip.css) }}</td>
+            <td class="num">{{ row.entry|price }}</td>
+            <td>{{ chip(row.outcome_chip.label, row.outcome_chip.css) }}</td>
+            <td class="num {{ row.net|tone }}">{{ row.net|money(0, true) if row.net is not none else '—' }}</td>
+            <td>{{ chip(row.role_label, row.role_css) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="role-summary">
+      {{ chip('ACTIVE · ' ~ alerts.today.active, 'new') }}
+      {{ chip('DUPLICATE · ' ~ alerts.today.duplicate, 'missed') }}
+      {{ chip('CONFIRM · ' ~ alerts.today.confirmation, 'armed') }}
+      <span class="muted">Counts include every row — the P&amp;L comparison lives in Today’s P&amp;L.</span>
+    </div>
+    {% else %}
+    <p class="muted">No setups logged for today yet. A live scan logs new triggers automatically; use Sync today on Today’s P&amp;L after the session.</p>
+    {% endif %}
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h2 class="panel-title">🗂️ Alert history</h2>
+        <p class="panel-sub">{{ alerts.history_count }} saved · persists across restarts · newest first</p>
+      </div>
+      <div class="panel-actions">
+        <a class="btn btn-sm" href="/api/alerts/history.csv">⬇ Export CSV</a>
+        <button class="btn btn-sm btn-danger" type="button" id="clearHistoryBtn" {{ 'disabled' if not alerts.history }}>🗑 Clear history</button>
+      </div>
+    </div>
+    {% if alerts.history %}
+    <div class="table-wrap">
+      <table class="data-table compact-table">
+        <thead><tr><th>Time</th><th>Symbol</th><th>Strategy</th><th>Signal</th><th class="num">Entry</th><th class="num">SL</th><th class="num">TP1</th><th class="num">TP2</th><th>R:R</th><th class="num">Price</th><th>Candle</th><th>Status</th></tr></thead>
+        <tbody>
+          {% for row in alerts.history[:120] %}
+          <tr>
+            <td class="mono">{{ row.time_display }}</td>
+            <td><b>{{ row.symbol }}</b></td>
+            <td class="muted">{{ row.strategy_name }}</td>
+            <td>{{ chip(row.side_meta.label, row.side_meta.css) }}</td>
+            <td class="num">{{ row.entry_price|price }}</td>
+            <td class="num neg">{{ row.stop_loss|price }}</td>
+            <td class="num pos">{{ row.tp1|price }}</td>
+            <td class="num">{{ row.tp2|price }}</td>
+            <td class="mono">{{ row.rr or '—' }}</td>
+            <td class="num">{{ row.price|price }}</td>
+            <td class="mono muted">{{ (row.candle_time|string)[:19] if row.candle_time else '—' }}</td>
+            <td>{{ chip(row.status_label, row.tier) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if alerts.history_count > 120 %}<p class="panel-foot">Showing the latest 120 of {{ alerts.history_count }} alerts — export the CSV for the full ledger.</p>{% endif %}
+    {% else %}
+    <p class="muted">No alerts yet — NEW signals will appear here and survive restarts.</p>
+    {% endif %}
+  </div>
+</section>

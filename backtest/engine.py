@@ -1,7 +1,7 @@
 """
 Backtest Engine
 ===============
-Pure logic — no Streamlit imports.
+Pure logic — no web/UI imports.
 Long-only backtester with stop-loss, take-profit, and transaction costs.
 
 Costs: COST_PER_SIDE = 0.001 (0.1% per side) — this is an ESTIMATE.

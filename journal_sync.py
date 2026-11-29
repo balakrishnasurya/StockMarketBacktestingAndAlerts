@@ -14,7 +14,7 @@ Examples
     python journal_sync.py --strategies three_candle_bullish,vwap_bullish
 
 Schedule it with Windows Task Scheduler at ~15:35 IST to keep a full week
-of logs even when the Streamlit app is closed.
+of logs even when the dashboard is closed.
 """
 from __future__ import annotations
 

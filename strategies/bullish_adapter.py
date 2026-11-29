@@ -1,7 +1,7 @@
 """Adapter between the root-level bullish backtest engine and the app's strategy registry.
 
 The standalone strategies in ``strategy_core.py`` / ``hybrid_engine.py`` work on ``Bar`` objects and
-``Position`` state.  The Streamlit app expects a module-level interface:
+``Position`` state.  The dashboard expects a module-level interface:
 
     signal(df)                  -> "BUY" | None for the latest closed candle
     get_strategy_state(df)      -> dict for the inspector

@@ -2,6 +2,8 @@
 Fetch historical candle data from Upstox API v3.
 Handles chunking, caching, and retries.
 """
+import os
+import threading
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -35,6 +37,49 @@ def _headers() -> dict:
 
 def _cache_path(symbol: str, unit: str, interval: int) -> Path:
     return DATA_DIR / f"{symbol}_{unit}{interval}.csv"
+
+
+_CACHE_WRITE_LOCK = threading.RLock()
+
+_CACHE_COLUMNS = ["timestamp", "open", "high", "low", "close", "volume"]
+
+
+def _read_cache_file(path: Path) -> Optional[pd.DataFrame]:
+    """Read one cache CSV with IST timestamps; ``None`` when unusable."""
+    if not path.exists():
+        return None
+    try:
+        df = pd.read_csv(path, parse_dates=["timestamp"])
+        if df.empty or "timestamp" not in df.columns:
+            return None
+        df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True).dt.tz_convert(IST)
+        return df
+    except Exception:
+        return None
+
+
+def _write_cache_file(df: pd.DataFrame, path: Path) -> None:
+    """Atomically replace a cache CSV so readers never see a partial file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        df.to_csv(tmp, index=False)
+        for attempt in range(3):
+            try:
+                os.replace(tmp, path)
+                break
+            except OSError as exc:
+                # Windows may briefly refuse the replace while another reader
+                # has the cache open; retry the sharing violation.
+                if getattr(exc, "winerror", None) not in (5, 32) or attempt == 2:
+                    raise
+                time.sleep(0.05)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def _load_cache(symbol: str, unit: str, interval: int,
@@ -76,16 +121,121 @@ def _load_cache(symbol: str, unit: str, interval: int,
 
 
 def _save_cache(df: pd.DataFrame, symbol: str, unit: str, interval: int) -> None:
-    """Append to cache file, dedup on timestamp, save."""
+    """Merge fetched candles into the cache; newest value per timestamp wins."""
     path = _cache_path(symbol, unit, interval)
-    if path.exists():
-        try:
-            existing = pd.read_csv(path, parse_dates=["timestamp"])
-            existing["timestamp"] = pd.to_datetime(existing["timestamp"], utc=True).dt.tz_convert(IST)
-            df = pd.concat([existing, df]).drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
-        except Exception:
-            pass
-    df.to_csv(path, index=False)
+    with _CACHE_WRITE_LOCK:
+        existing = _read_cache_file(path)
+        if existing is not None and not existing.empty:
+            df = pd.concat([existing, df], ignore_index=True)
+        df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True).dt.tz_convert(IST)
+        df = (
+            df.sort_values("timestamp")
+            .drop_duplicates(subset=["timestamp"], keep="last")
+            .reset_index(drop=True)
+        )
+        columns = [column for column in _CACHE_COLUMNS if column in df.columns]
+        _write_cache_file(df.loc[:, columns], path)
+
+
+def save_intraday_cache(
+    df: pd.DataFrame,
+    symbol: str,
+    unit: str = "minutes",
+    interval: int = 5,
+    *,
+    closed_only: bool = True,
+    now: Optional[datetime] = None,
+) -> int:
+    """Append fetched intraday candles to the symbol's local CSV cache.
+
+    The desk fetches the current session from the intraday endpoint on every
+    poll. Saving it keeps the CSV cache (and every chart, replay or backtest
+    that reads it) in sync across restarts instead of losing the session with
+    the process memory.
+
+    Rows are merged on ``timestamp`` with the newest values winning, so a
+    previously cached bar is corrected by a later poll. By default only bars
+    whose interval has already finished are written, so a still-forming candle
+    never leaks into the historical file. The write is atomic and skipped when
+    the file would not change.
+
+    Returns the number of rows in the cache after the merge (0 when nothing
+    was written).
+    """
+    if df is None or len(df) == 0 or "timestamp" not in df.columns:
+        return 0
+
+    frame = df.copy()
+    frame["timestamp"] = pd.to_datetime(frame["timestamp"], errors="coerce")
+    if getattr(frame["timestamp"].dt, "tz", None) is None:
+        frame["timestamp"] = frame["timestamp"].dt.tz_localize(IST)
+    else:
+        frame["timestamp"] = frame["timestamp"].dt.tz_convert(IST)
+    frame = frame.dropna(subset=["timestamp"])
+    if frame.empty:
+        return 0
+
+    if closed_only:
+        if unit == "minutes":
+            bar_delta = pd.Timedelta(minutes=max(1, int(interval)))
+        elif unit == "hours":
+            bar_delta = pd.Timedelta(hours=max(1, int(interval)))
+        else:
+            bar_delta = None
+        if bar_delta is not None:
+            clock = pd.Timestamp(now) if now is not None else pd.Timestamp.now(tz=IST)
+            if clock.tzinfo is None:
+                clock = clock.tz_localize(IST)
+            else:
+                clock = clock.tz_convert(IST)
+            cutoff = frame["timestamp"] + bar_delta
+            frame = frame.loc[cutoff <= clock]
+            if frame.empty:
+                return 0
+
+    for column in ("open", "high", "low", "close"):
+        if column not in frame.columns:
+            return 0
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    if "volume" in frame.columns:
+        frame["volume"] = pd.to_numeric(frame["volume"], errors="coerce").fillna(0.0)
+    else:
+        frame["volume"] = 0.0
+    frame = frame.dropna(subset=["open", "high", "low", "close"])
+    if frame.empty:
+        return 0
+    frame = frame.loc[:, _CACHE_COLUMNS]
+
+    path = _cache_path(symbol, unit, interval)
+    with _CACHE_WRITE_LOCK:
+        existing = _read_cache_file(path)
+        if existing is not None and not existing.empty:
+            merged = pd.concat([existing, frame], ignore_index=True)
+        else:
+            merged = frame.copy()
+        merged["timestamp"] = pd.to_datetime(
+            merged["timestamp"], utc=True
+        ).dt.tz_convert(IST)
+        merged = (
+            merged.sort_values("timestamp")
+            .drop_duplicates(subset=["timestamp"], keep="last")
+            .reset_index(drop=True)
+        )
+        columns = [column for column in _CACHE_COLUMNS if column in merged.columns]
+        merged = merged.loc[:, columns]
+
+        if existing is not None and not existing.empty:
+            aligned = existing.reindex(columns=columns).reset_index(drop=True)
+            for column in ("open", "high", "low", "close", "volume"):
+                if column in aligned.columns:
+                    aligned[column] = pd.to_numeric(
+                        aligned[column], errors="coerce"
+                    ).astype(float)
+            if aligned.equals(merged):
+                return int(len(merged))
+
+        _write_cache_file(merged, path)
+        return int(len(merged))
 
 
 def _fetch_chunk(instrument_key: str, symbol: str, unit: str, interval: int,

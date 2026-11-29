@@ -1,0 +1,110 @@
+{# Sidebar: brand, workspace navigation, engine/timeframe, scanner coverage #}
+{% from 'partials/_macros.html' import pill %}
+<aside class="sidebar" id="sidebar" aria-label="Main navigation">
+  <button class="rail-toggle" id="railToggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar (Ctrl+B)">
+    <span class="rail-toggle-arrow" aria-hidden="true">‹</span>
+  </button>
+  <div class="sidebar-top">
+    <div class="brand">
+      <span class="brand-logo">
+        📈
+        <span class="brand-status {{ 'on' if market.open else 'off' }}"></span>
+      </span>
+      <div class="brand-copy">
+        <div class="brand-title">NSE Strategy Desk</div>
+        <div class="brand-sub">Read-only · Upstox v3</div>
+      </div>
+      <button class="icon-btn sidebar-close" id="sidebarClose" type="button" aria-label="Close navigation">✕</button>
+    </div>
+
+    <div class="token-badge {{ 'ok' if token == 'found' else 'missing' }}" title="{{ 'UPSTOX_ACCESS_TOKEN loaded' if token == 'found' else 'Set UPSTOX_ACCESS_TOKEN in .env' }}">
+      {{ '🔑 Upstox connected' if token == 'found' else '⚠️ Upstox token needed' }}
+    </div>
+
+    <div class="side-label">Workspace</div>
+    <nav class="nav-list" aria-label="Workspace">
+      {% for item in nav %}
+      <a class="nav-link {{ 'active' if item.id == active else '' }}" href="#/{{ item.id }}" data-page="{{ item.id }}" data-tooltip="{{ item.label }}" title="{{ item.label }}"{% if item.id == active %} aria-current="page"{% endif %}>
+        <span class="nav-icon">{{ item.icon }}</span>
+        <span class="nav-label">{{ item.label }}</span>
+        {% if item.id == 'alerts' and scan_view and scan_view.counts %}
+        <span class="nav-badge">{{ scan_view.counts.get('actionable', 0) }}</span>
+        {% endif %}
+      </a>
+      {% endfor %}
+    </nav>
+  </div>
+
+  <div class="sidebar-scroll">
+    <details class="engine-card" open>
+      <summary><span>⚙️ Engine &amp; Timeframe</span><span class="chevron"></span></summary>
+      <div class="engine-body">
+        <label class="side-label" for="engineSelect">Engine</label>
+        <select class="input select" id="engineSelect">
+          {% for s in strategies_ctx.strategies %}
+          <option value="{{ s.id }}" {{ 'selected' if s.id == settings.engine else '' }}>{{ s.name }}</option>
+          {% endfor %}
+        </select>
+
+        <div class="side-label">Timeframe</div>
+        <div class="tf-pills" id="tfPills">
+          {% for tf in ['5m', '15m', '1h', '1D', 'Custom'] %}
+          <button type="button" class="tf-pill {{ 'active' if settings.tf_choice == tf else '' }}" data-tf="{{ tf }}">{{ tf }}</button>
+          {% endfor %}
+        </div>
+        <div class="custom-tf {{ '' if settings.tf_choice == 'Custom' else 'hidden' }}" id="customTf">
+          <select class="input select" id="unitSelect">
+            {% for unit in ['minutes', 'hours', 'days', 'weeks', 'months'] %}
+            <option value="{{ unit }}" {{ 'selected' if settings.unit == unit else '' }}>{{ unit }}</option>
+            {% endfor %}
+          </select>
+          <input class="input" id="intervalInput" type="number" min="1" max="300" value="{{ settings.interval }}" aria-label="Interval">
+        </div>
+
+        <label class="switch-row">
+          <input type="checkbox" id="scanAllEngines" {{ 'checked' if settings.scan_all_engines else '' }}>
+          <span>Scan all {{ strategies_ctx.strategies|length }} engines</span>
+        </label>
+        <div class="engine-picker {{ '' if not settings.scan_all_engines else 'hidden' }}" id="enginePicker">
+          <select class="input select" id="trackedEngines" multiple size="{{ [strategies_ctx.strategies|length, 8]|min }}">
+            {% for s in strategies_ctx.strategies %}
+            <option value="{{ s.id }}" {{ 'selected' if s.id in settings.tracked_strategies else '' }}>{{ s.name }}</option>
+            {% endfor %}
+          </select>
+          <p class="hint">Ctrl/Cmd-click to pick the engines the scanner evaluates.</p>
+        </div>
+
+        <div class="engine-foot">
+          <span>⏱ <b id="tfLabel">{{ settings.interval }}{{ {'minutes':'m','hours':'h','days':'D','weeks':'W','months':'M'}.get(settings.unit, settings.unit) }}</b></span>
+          <span>🧠 <b id="engineCount">{{ strategies_ctx.strategies|length }}</b> engines</span>
+        </div>
+      </div>
+    </details>
+
+    <a class="theme-mini" href="#/theme" data-page="theme">
+      <span class="theme-mini-swatches">
+        <i style="background:{{ theme.bg }}"></i>
+        <i style="background:{{ theme.surface }}"></i>
+        <i style="background:{{ theme.accent }}"></i>
+        <i style="background:{{ theme.glow }}"></i>
+      </span>
+      <span>
+        <b>{{ theme.preset }}</b>
+        <small>🎨 Appearance · open the studio</small>
+      </span>
+    </a>
+
+    <div class="sidebar-note">
+      <span class="chip chip-new">ALERT ONLY</span>
+      <p>No order is ever placed. Every signal must be reviewed manually.</p>
+    </div>
+  </div>
+
+  <div class="sidebar-foot">
+    <button class="icon-btn collapse-btn" id="sidebarCollapse" type="button" aria-label="Collapse navigation" title="Collapse navigation (Ctrl+B)">
+      <span id="footerCollapseGlyph" aria-hidden="true">‹</span>
+    </button>
+    <span>v2.0 · Flask edition</span>
+    <span class="sidebar-foot-hint">Ctrl+B</span>
+  </div>
+</aside>

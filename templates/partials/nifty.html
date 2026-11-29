@@ -1,0 +1,544 @@
+{% from 'partials/_macros.html' import chip %}
+<section class="page nifty-terminal {{ 'is-active' if active == 'nifty' else '' }}" id="page-nifty" data-page="nifty">
+  <div class="terminal-page">
+
+    <!-- 1 · TOP HEADER -->
+    <header class="desk-card nifty-header">
+      <div class="nifty-brand">
+        <button type="button" class="icon-btn nifty-menu-btn" id="niftyMenuBtn" aria-label="Open navigation"><i class="fa-solid fa-bars"></i></button>
+        <div class="nifty-brand-icon"><i class="fa-solid fa-chart-line"></i></div>
+        <div>
+          <div class="nifty-title-row">
+            <h1>NIFTY 50 <span class="dot-sep">•</span> Live Desk</h1>
+            <span class="nifty-ready"><span class="pulse-dot"></span> Terminal Ready</span>
+          </div>
+          <p class="nifty-sub">Three-phase levels · CE/PE trigger state · OI gate · paper simulation · replay</p>
+        </div>
+      </div>
+
+      <div class="nifty-header-actions">
+        <div class="atmo-switch" role="group" aria-label="Atmosphere">
+          <span class="atmo-label">Atmosphere:</span>
+          <button type="button" class="atmo-btn {{ 'active' if theme.atmosphere == 'midnight' else '' }}" data-atmosphere="midnight">Midnight</button>
+          <button type="button" class="atmo-btn {{ 'active' if theme.atmosphere == 'cyber' else '' }}" data-atmosphere="cyber">Cyber</button>
+          <button type="button" class="atmo-btn {{ 'active' if theme.atmosphere == 'daylight' else '' }}" data-atmosphere="daylight">Daylight</button>
+        </div>
+
+        <div class="nifty-actions">
+          <button type="button" class="btn btn-sm" id="niftyRefreshBtn"><i class="fa-solid fa-arrows-rotate accent-icon"></i> Refresh now</button>
+          <label class="control-toggle"><input type="checkbox" id="niftyAutoPoll" checked> <span>Auto-poll</span></label>
+          <select class="input select compact-select" id="niftyPollInterval" aria-label="Poll interval">
+            <option value="10">10s</option>
+            <option value="30" selected>30s</option>
+            <option value="60">60s</option>
+            <option value="120">120s</option>
+          </select>
+        </div>
+      </div>
+    </header>
+
+    <!-- 2 · READ-ONLY BANNER -->
+    <div class="desk-card readonly-banner" id="niftyNotice">
+      <div>
+        <i class="fa-solid fa-circle-info"></i>
+        <span><strong>Read-only:</strong> NIFTY candles are real market data; OI is a live snapshot. Historical strike-level OI is unavailable, so Replay mode builds scenario-shaped OI synthetically. No order is ever placed.</span>
+      </div>
+      <button type="button" class="banner-x" id="niftyNoticeClose" aria-label="Dismiss notice"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+
+    <!-- 2b · TELEGRAM TRIGGER NOTIFICATIONS -->
+    <div class="desk-card telegram-strip" id="niftyTelegramStrip">
+      <div class="telegram-strip-left">
+        <span class="telegram-strip-title"><i class="fa-brands fa-telegram"></i> Telegram alerts</span>
+        <label class="control-toggle">
+          <input type="checkbox" id="niftyTelegram" {{ 'checked' if settings.nifty_telegram_enabled }}>
+          <span>CE/PE triggers</span>
+        </label>
+        <label class="control-toggle telegram-field">
+          <span>Basis</span>
+          <select class="input select compact-select" id="niftyNotifyBasis" aria-label="Notification trigger basis">
+            <option value="intrabar" {{ 'selected' if settings.nifty_notify_basis == 'intrabar' }}>Intrabar</option>
+            <option value="close" {{ 'selected' if settings.nifty_notify_basis == 'close' }}>Bar close</option>
+          </select>
+        </label>
+        <label class="control-toggle telegram-field">
+          <span>Check every</span>
+          <select class="input select compact-select" id="niftyNotifyInterval" aria-label="Notification check interval">
+            {% for minutes in [1, 2, 5, 10, 15] %}
+            <option value="{{ minutes }}" {{ 'selected' if settings.nifty_notify_interval_minutes == minutes }}>{{ minutes }}m</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="button" class="btn btn-sm" id="niftyTelegramTest"><i class="fa-solid fa-paper-plane"></i> Send test</button>
+      </div>
+      <span class="soft-pill {{ 'pos' if telegram.configured else 'warn' }}" id="niftyTelegramState">
+        {{ 'Ready' if telegram.configured else 'Add Telegram keys to .env' }}
+      </span>
+    </div>
+
+    <!-- 3 · HERO TICKER -->
+    <div class="desk-card hero-ticker">
+      <div class="hero-spot">
+        <div class="hero-spot-head"><span class="hero-name">NIFTY 50</span><span class="hero-tag">NSE • INDEX</span></div>
+        <div class="hero-price-row">
+          <span class="hero-price num" id="heroSpotPrice">—</span>
+          <span class="hero-change num" id="heroChange">—</span>
+        </div>
+      </div>
+
+      <div class="hero-stats">
+        <div class="hero-stat hero-stat-range">
+          <span class="hero-stat-label">Day Range</span>
+          <span class="hero-stat-value num" id="heroDayRange">—</span>
+          <div class="range-bar"><i id="heroRangeBar" style="width:0%"></i></div>
+        </div>
+        <div class="hero-stat">
+          <span class="hero-stat-label">India VIX</span>
+          <span class="hero-stat-value num warn" id="heroVix">—</span>
+        </div>
+        <div class="hero-stat">
+          <span class="hero-stat-label">PCR (OI)</span>
+          <span class="hero-stat-line"><b class="num pos" id="heroPcr">—</b><span class="mini-tag" id="heroPcrTag">—</span></span>
+        </div>
+        <div class="hero-stat">
+          <span class="hero-stat-label">Max Pain</span>
+          <span class="hero-stat-value num violet" id="heroMaxPain">—</span>
+        </div>
+        <div class="hero-stat">
+          <span class="hero-stat-label">Current Expiry</span>
+          <span class="hero-stat-value num" id="heroExpiry">—</span>
+        </div>
+      </div>
+
+      <div class="hero-status">
+        <span class="hero-asof num" id="heroAsOf">—</span>
+        <span class="market-flag" id="heroMarketStatus">—</span>
+      </div>
+    </div>
+
+    <!-- 4 · CHART + OPTION CHAIN -->
+    <div class="nifty-main-grid">
+      <div class="desk-card nifty-chart-card">
+        <div class="nifty-card-head">
+          <div class="nifty-card-title">
+            <h2>NIFTY 50 · 5-minute</h2>
+            <span class="soft-pill" id="niftyLevelCount">{{ (0)|num }} Levels Active</span>
+          </div>
+          <div class="chart-style-controls">
+            <div class="segmented small">
+              <button type="button" class="seg-btn active" data-chart-style="candles">Candles</button>
+              <button type="button" class="seg-btn" data-chart-style="hollow">Hollow</button>
+              <button type="button" class="seg-btn" data-chart-style="area">Area Glow</button>
+            </div>
+            <div class="segmented small">
+              <button type="button" class="seg-btn overlay-sky" data-overlay="vwap">VWAP</button>
+              <button type="button" class="seg-btn overlay-sky" data-overlay="ema20">EMA20</button>
+              <button type="button" class="seg-btn overlay-violet" data-overlay="ema50">EMA50</button>
+              <button type="button" class="seg-btn active overlay-pos" data-overlay="zones">Zones</button>
+              <button type="button" class="seg-btn overlay-info" data-overlay="volume">Vol</button>
+            </div>
+            <button type="button" class="btn btn-sm" id="niftyChartReset"><i class="fa-solid fa-maximize"></i> Reset</button>
+          </div>
+        </div>
+
+        <div class="chart-toolrow">
+          <span class="toolrow-label">Tools:</span>
+          <button type="button" class="tool-btn active" data-draw-tool="cursor"><i class="fa-solid fa-mouse-pointer"></i> Select</button>
+          <button type="button" class="tool-btn" data-draw-tool="trend"><i class="fa-solid fa-slash"></i> Trend</button>
+          <button type="button" class="tool-btn" data-draw-tool="hline"><i class="fa-solid fa-grip-lines"></i> H-Line</button>
+          <button type="button" class="tool-btn" data-draw-tool="rect"><i class="fa-regular fa-square"></i> Zone Box</button>
+          <button type="button" class="tool-btn pos" data-draw-tool="long"><i class="fa-solid fa-arrow-trend-up"></i> Long setup</button>
+          <button type="button" class="tool-btn neg" data-draw-tool="short"><i class="fa-solid fa-arrow-trend-down"></i> Short setup</button>
+          <span class="tool-sep"></span>
+          <button type="button" class="icon-btn" id="niftyDrawUndo" title="Undo drawing"><i class="fa-solid fa-rotate-left"></i></button>
+          <button type="button" class="tool-btn neg" id="niftyDrawClear"><i class="fa-solid fa-trash-can"></i> Clear</button>
+
+          <div class="range-pills">
+            <button type="button" class="range-pill active" data-range="today">Today</button>
+            <button type="button" class="range-pill" data-range="2d">2D</button>
+            <button type="button" class="range-pill" data-range="4d">4D</button>
+            <button type="button" class="range-pill" data-range="8d">8D</button>
+            <button type="button" class="range-pill" data-range="all">All</button>
+          </div>
+        </div>
+
+        <div class="chart-viewport-box nifty-chart-box">
+          <div class="chart-hud" id="chartHud">
+            <span>O: <b id="hudO">—</b></span>
+            <span>H: <b class="pos" id="hudH">—</b></span>
+            <span>L: <b class="neg" id="hudL">—</b></span>
+            <span>C: <b class="pos" id="hudC">—</b></span>
+            <span>Vol: <b class="info" id="hudV">—</b></span>
+            <span>Chg: <b class="pos" id="hudChg">—</b></span>
+          </div>
+          <div class="nifty-chart-host" id="niftyChart"></div>
+        </div>
+      </div>
+
+      <div class="desk-card nifty-chain-card">
+        <div class="nifty-card-head">
+          <div>
+            <h2>Live Option Chain</h2>
+            <p class="nifty-card-sub" id="chainExpirySub">— · OI in lakh contracts · Click strike to highlight</p>
+          </div>
+          <span class="soft-pill violet" id="chainMaxPainChip">Max Pain: —</span>
+        </div>
+
+        <div class="chain-scroll">
+          <table class="reference-chain">
+            <thead>
+              <tr>
+                <th class="left">CALL OI (Δ)</th>
+                <th>CALL LTP</th>
+                <th class="strike-col">STRIKE</th>
+                <th class="left">PUT LTP</th>
+                <th class="right">PUT OI (Δ)</th>
+              </tr>
+            </thead>
+            <tbody id="optionChainTbody">
+              <tr><td colspan="5" class="chain-empty">Loading the option chain…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="chain-footer">
+          <div class="chain-totals">
+            <span class="neg">Total Call OI: <b id="chainCallTotal">—</b></span>
+            <span class="muted">PCR: <b class="pos" id="chainPcr">—</b></span>
+            <span class="pos">Total Put OI: <b id="chainPutTotal">—</b></span>
+          </div>
+          <div class="call-put-bar">
+            <i class="call-bar" id="chainRatioCall" style="width:50%"></i>
+            <i class="put-bar" id="chainRatioPut" style="width:50%"></i>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5 · THREE PHASE PIPELINE -->
+    <div class="nifty-phase-grid">
+      <div class="desk-card phase-card">
+        <div class="phase-card-head">
+          <span><i class="phase-dot sky"></i> 01 Levels</span>
+          <span class="phase-meta" id="phaseBuild">Build: —</span>
+        </div>
+        <div class="phase-body">
+          <div class="phase-line"><span>Nearest Support:</span><b class="pos num" id="phaseSupport">—</b><small id="phaseSupportTag"></small></div>
+          <div class="phase-line"><span>Nearest Resistance:</span><b class="neg num" id="phaseResistance">—</b><small id="phaseResistanceTag"></small></div>
+          <div class="phase-line"><span>Total Phase-1 Levels:</span><b class="num" id="phaseLevelCount">—</b></div>
+          <div class="phase-proximity">
+            <div class="phase-proximity-labels"><span id="phaseSupportLabel">Support</span><span id="phaseResistanceLabel">Resistance</span></div>
+            <div class="proximity-track"><i id="phaseProximityFill"></i><b id="phaseProximityDot"></b></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="desk-card phase-card">
+        <div class="phase-card-head">
+          <span><i class="phase-dot violet"></i> 02 Pattern Trigger</span>
+          <div class="phase-card-head-right">
+            <select class="input select compact-select phase-trigger-select" id="phase2Trigger" aria-label="Trigger basis" title="Intrabar fires when the wick breaks the pullback level. Bar close waits for the 5-minute candle to close beyond it.">
+              <option value="intrabar" selected>Intrabar</option>
+              <option value="close">Bar close</option>
+            </select>
+            <span class="soft-pill" id="phase2Status">Scanning</span>
+          </div>
+        </div>
+        <div class="phase-body">
+          <div class="phase-tile-grid">
+            <div class="phase-tile">
+              <div class="phase-tile-head"><span>CE Setup</span><i class="phase-flag" id="patternCEFlag"></i></div>
+              <b id="patternCEState">Idle</b>
+              <small id="patternCEDetail">No active breakout</small>
+            </div>
+            <div class="phase-tile">
+              <div class="phase-tile-head"><span>PE Setup</span><i class="phase-flag" id="patternPEFlag"></i></div>
+              <b id="patternPEState">Idle</b>
+              <small id="patternPEDetail">No active breakout</small>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="desk-card phase-card">
+        <div class="phase-card-head">
+          <span><i class="phase-dot amber"></i> 03 OI Gate Validation</span>
+          <div class="phase-card-head-right">
+            <select class="input select compact-select phase-trigger-select" id="phase3Threshold" aria-label="OI gate threshold" title="Minimum OI difference in lakh contracts for the gate to pass. Default 12L; alternative 15L.">
+              <option value="12" selected>12L</option>
+              <option value="15">15L</option>
+            </select>
+            <span class="phase-meta accent" id="phasePcrChip">PCR: —</span>
+          </div>
+        </div>
+        <div class="phase-body">
+          <div class="phase-tile-grid">
+            <div class="phase-tile">
+              <div class="phase-tile-head"><span>CE Gate State</span><i class="phase-flag" id="gateCEFlag"></i></div>
+              <b id="gateCEState">WAITING</b>
+              <small id="gateCEDetail">—</small>
+            </div>
+            <div class="phase-tile">
+              <div class="phase-tile-head"><span>PE Gate State</span><i class="phase-flag" id="gatePEFlag"></i></div>
+              <b id="gatePEState">WAITING</b>
+              <small id="gatePEDetail">—</small>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 6 · EVENT LOG + PAPER SIMULATION -->
+    <div class="nifty-bottom-grid">
+      <div class="desk-card event-card">
+        <div class="phase-card-head">
+          <h2>Phase Event Log</h2>
+          <div class="event-filters">
+            <button type="button" class="event-filter active" data-event-filter="all">All</button>
+            <button type="button" class="event-filter" data-event-filter="breakout">Breakouts</button>
+            <button type="button" class="event-filter" data-event-filter="armed">Armed</button>
+            <button type="button" class="event-filter" data-event-filter="trigger">Triggers</button>
+            <button type="button" class="event-filter" data-event-filter="gate">Gates</button>
+          </div>
+        </div>
+        <div class="phase-log-stack" id="eventLogContainer">
+          <details class="phase-log" data-phase="1">
+            <summary>
+              <span class="phase-log-title"><i class="phase-dot sky"></i> 01 Levels</span>
+              <span class="phase-log-right"><span class="phase-log-meta" id="phaseLogMeta1">No events</span><i class="fa-solid fa-chevron-right phase-log-caret"></i></span>
+            </summary>
+            <div class="event-log" id="phaseLog1"><div class="event-empty">Waiting for the desk feed…</div></div>
+          </details>
+          <details class="phase-log" data-phase="2">
+            <summary>
+              <span class="phase-log-title"><i class="phase-dot violet"></i> 02 Pattern Trigger</span>
+              <span class="phase-log-right"><span class="phase-log-meta" id="phaseLogMeta2">No events</span><i class="fa-solid fa-chevron-right phase-log-caret"></i></span>
+            </summary>
+            <div class="event-log" id="phaseLog2"><div class="event-empty">Waiting for the desk feed…</div></div>
+          </details>
+          <details class="phase-log" data-phase="3">
+            <summary>
+              <span class="phase-log-title"><i class="phase-dot amber"></i> 03 OI Gate</span>
+              <span class="phase-log-right"><span class="phase-log-meta" id="phaseLogMeta3">No events</span><i class="fa-solid fa-chevron-right phase-log-caret"></i></span>
+            </summary>
+            <div class="event-log" id="phaseLog3"><div class="event-empty">Waiting for the desk feed…</div></div>
+          </details>
+        </div>
+      </div>
+
+      <div class="desk-card paper-card">
+        <div class="phase-card-head">
+          <h2>Paper Simulation</h2>
+          <span class="soft-pill" id="paperPnlChip">P&amp;L: —</span>
+        </div>
+        <div class="paper-kpis">
+          <div class="paper-kpi"><span>Open Trade</span><b id="paperOpen">—</b></div>
+          <div class="paper-kpi"><span>Realised R</span><b id="paperRealized">—</b></div>
+          <div class="paper-kpi"><span>Closed Trades</span><b id="paperClosed">—</b></div>
+        </div>
+        <div id="paperRecent"></div>
+        <div class="paper-equity">
+          <span>Equity Curve (R-Multiples)</span>
+          <div class="paper-equity-box" id="paperEquity"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 7 · SETUP TRACE LOG -->
+    <div class="desk-card setup-trace-card">
+      <div class="phase-card-head setup-trace-head">
+        <div>
+          <div class="nifty-title-row">
+            <h2>Setup Trace Log</h2>
+            <span class="soft-pill" id="traceBasisChip">—</span>
+          </div>
+          <p class="nifty-card-sub">One row per setup: Phase 1 level → Phase 2 trigger → Phase 3 gate → paper outcome. Session order; persisted for end-of-day review. <span class="trace-footnote">View zooms the live chart to the setup and draws its phase levels, trigger markers and gate strike. Late snapshot = Phase 3 first captured after the trigger; live OI is not historical.</span></p>
+        </div>
+        <div class="setup-trace-actions">
+          <span class="soft-pill" id="traceSummary">—</span>
+          <span class="soft-pill violet trace-focus-chip" id="traceFocusChip" hidden>—</span>
+          <button type="button" class="btn btn-sm" id="traceClearBtn" hidden><i class="fa-solid fa-xmark"></i> Clear view</button>
+          <select class="input select compact-select" id="traceFilter" aria-label="Trace filter">
+            <option value="all">All results</option>
+            <option value="pass">Passed</option>
+            <option value="block">Blocked</option>
+            <option value="not_triggered">Not triggered</option>
+            <option value="pending">Pending</option>
+          </select>
+          <button type="button" class="btn btn-sm" id="traceCsvBtn"><i class="fa-solid fa-download"></i> CSV</button>
+        </div>
+      </div>
+      <div class="setup-trace-list" id="setupTraceList">
+        <div class="event-empty">No setups traced yet for this session.</div>
+      </div>
+    </div>
+
+    <!-- 8 · REPLAY STUDIO -->
+    <div class="desk-card replay-card">
+      <div class="phase-card-head replay-head">
+        <div>
+          <div class="nifty-title-row">
+            <h2>Replay Mode Studio</h2>
+            <span class="soft-pill violet">Synthetic OI Simulator</span>
+          </div>
+          <p class="nifty-card-sub">Backtest candle-by-candle price action &amp; synthetic OI gate triggers</p>
+        </div>
+        <div class="replay-actions">
+          <select class="input select compact-select" id="replayScenarioSelect" aria-label="Replay scenario">
+            <option value="">Loading sessions…</option>
+          </select>
+          <button type="button" class="btn btn-primary btn-sm" id="replayLoadBtn"><i class="fa-solid fa-play"></i> Load Replay</button>
+        </div>
+      </div>
+
+      <div class="replay-grid">
+        <div class="replay-left">
+          <div class="chart-viewport-box replay-viewport">
+            <div class="chart-hud replay-hud">
+              <span class="violet">REPLAY</span>
+              <span>Bar: <b id="replayBarNum">—</b></span>
+              <span>Price: <b class="pos" id="replayPriceNum">—</b></span>
+            </div>
+            <div class="nifty-chart-host" id="replayChart"></div>
+          </div>
+
+          <div class="replay-controls">
+            <div class="replay-buttons">
+              <button type="button" class="replay-btn primary" id="replayPlayBtn" aria-label="Play replay"><i class="fa-solid fa-play"></i></button>
+              <button type="button" class="replay-btn" id="replayStepBtn" aria-label="Step replay"><i class="fa-solid fa-forward-step"></i></button>
+              <button type="button" class="replay-btn" id="replayResetBtn" aria-label="Reset replay"><i class="fa-solid fa-rotate-left"></i></button>
+            </div>
+            <div class="replay-scrubber">
+              <span class="num" id="replayStartLabel">09:15</span>
+              <input type="range" id="replayScrubber" min="0" max="1" value="0" step="1">
+              <span class="num" id="replayEndLabel">15:30</span>
+            </div>
+            <div class="replay-speed">
+              <span>Speed:</span>
+              <button type="button" class="speed-btn active" data-speed="1">1×</button>
+              <button type="button" class="speed-btn" data-speed="2">2×</button>
+              <button type="button" class="speed-btn" data-speed="5">5×</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="replay-telemetry">
+          <h3>Replay Telemetry</h3>
+          <div class="telemetry-rows">
+            <div><span>Session Scenario:</span><b class="violet" id="telemetryScenario">—</b></div>
+            <div><span>Simulated Time:</span><b class="num" id="telemetryTime">—</b></div>
+            <div><span>Current Price:</span><b class="num pos" id="telemetryPrice">—</b></div>
+            <div><span>CE Gate State:</span><b class="pos" id="telemetryCeGate">—</b></div>
+            <div><span>PE Gate State:</span><b class="warn" id="telemetryPeGate">—</b></div>
+            <div><span>Active Replay Trade:</span><b class="pos" id="telemetryTrade">—</b></div>
+          </div>
+          <div class="telemetry-pnl">
+            <span>Simulated Session P&amp;L:</span>
+            <b class="num" id="telemetryPnl">—</b>
+          </div>
+        </div>
+      </div>
+
+      <!-- Replay three-phase mirror: the same Phase 1/2/3 readouts as the live desk. -->
+      <div class="nifty-phase-grid replay-phase-grid">
+        <div class="desk-card phase-card">
+          <div class="phase-card-head">
+            <span><i class="phase-dot sky"></i> 01 Levels</span>
+            <span class="phase-meta" id="replayPhaseBuild">Build: —</span>
+          </div>
+          <div class="phase-body">
+            <div class="phase-line"><span>Nearest Support:</span><b class="pos num" id="replayPhaseSupport">—</b><small id="replayPhaseSupportTag"></small></div>
+            <div class="phase-line"><span>Nearest Resistance:</span><b class="neg num" id="replayPhaseResistance">—</b><small id="replayPhaseResistanceTag"></small></div>
+            <div class="phase-line"><span>Total Phase-1 Levels:</span><b class="num" id="replayPhaseLevelCount">—</b></div>
+            <div class="phase-proximity">
+              <div class="phase-proximity-labels"><span id="replayPhaseSupportLabel">Support</span><span id="replayPhaseResistanceLabel">Resistance</span></div>
+              <div class="proximity-track"><i id="replayPhaseProximityFill"></i><b id="replayPhaseProximityDot"></b></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="desk-card phase-card">
+          <div class="phase-card-head">
+            <span><i class="phase-dot violet"></i> 02 Pattern Trigger</span>
+            <div class="phase-card-head-right">
+              <span class="soft-pill" id="replayPhase2Basis">Bar close</span>
+              <span class="soft-pill" id="replayPhase2Status">Waiting</span>
+            </div>
+          </div>
+          <div class="phase-body">
+            <div class="phase-tile-grid">
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>CE Setup</span><i class="phase-flag" id="replayPatternCEFlag"></i></div>
+                <b id="replayPatternCEState">Idle</b>
+                <small id="replayPatternCEDetail">No active breakout</small>
+              </div>
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>PE Setup</span><i class="phase-flag" id="replayPatternPEFlag"></i></div>
+                <b id="replayPatternPEState">Idle</b>
+                <small id="replayPatternPEDetail">No active breakout</small>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="desk-card phase-card">
+          <div class="phase-card-head">
+            <span><i class="phase-dot amber"></i> 03 OI Gate Validation</span>
+            <div class="phase-card-head-right">
+              <span class="soft-pill warn" id="replayPhase3Threshold">—</span>
+              <span class="phase-meta accent" id="replayPhasePcr">PCR: —</span>
+            </div>
+          </div>
+          <div class="phase-body">
+            <div class="phase-tile-grid">
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>CE Gate State</span><i class="phase-flag" id="replayGateCEFlag"></i></div>
+                <b id="replayGateCEState">WAITING</b>
+                <small id="replayGateCEDetail">—</small>
+              </div>
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>PE Gate State</span><i class="phase-flag" id="replayGatePEFlag"></i></div>
+                <b id="replayGatePEState">WAITING</b>
+                <small id="replayGatePEDetail">—</small>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Replay setup trace log: the same Phase 1 → 2 → 3 rows, with View. -->
+      <div class="desk-card setup-trace-card replay-trace-card">
+        <div class="phase-card-head setup-trace-head">
+          <div>
+            <div class="nifty-title-row">
+              <h2>Replay Setup Trace Log</h2>
+              <span class="soft-pill" id="replayTraceSummary">—</span>
+            </div>
+            <p class="nifty-card-sub">Every setup in this replay session, rebuilt from the Phase-1 level, Phase-2 lifecycle and Phase-3 gate. <span class="trace-footnote">View jumps the replay to the setup's completion bar and highlights the Phase-1 level, pullback trigger and gate strike on the chart.</span></p>
+          </div>
+          <div class="setup-trace-actions">
+            <span class="soft-pill violet trace-focus-chip" id="replayTraceFocusChip" hidden>—</span>
+            <button type="button" class="btn btn-sm" id="replayTraceClearBtn" hidden><i class="fa-solid fa-xmark"></i> Clear view</button>
+            <select class="input select compact-select" id="replayTraceFilter" aria-label="Replay trace filter">
+              <option value="all">All results</option>
+              <option value="pass">Passed</option>
+              <option value="block">Blocked</option>
+              <option value="not_triggered">Not triggered</option>
+              <option value="pending">Pending</option>
+            </select>
+            <button type="button" class="btn btn-sm" id="replayTraceCsvBtn"><i class="fa-solid fa-download"></i> CSV</button>
+          </div>
+        </div>
+        <div class="setup-trace-list replay-trace-list" id="replayTraceList">
+          <div class="event-empty">Load a replay session to see its setups.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 9 · TERMINAL FOOTER -->
+    <footer class="terminal-footer">
+      <div>Read-only research terminal. Candle data from Upstox v3 · P&amp;L is hypothetical. No order is ever placed, modified or cancelled.</div>
+      <div class="num">NIFTY 50 · Three-phase desk · {{ now_ist.strftime('%d %b %Y') }}</div>
+    </footer>
+  </div>
+</section>
