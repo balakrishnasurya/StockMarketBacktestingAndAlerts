@@ -42,11 +42,31 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "pnl_book": "all",
     "pnl_include_charges": False,
     "journal_preset": "This week",
+    # NIFTY Phase-1 tracks (auto ladder / curated ladder)
+    "nifty_level_tracks": ["auto"],
     # NIFTY Live Desk → Telegram
     "nifty_telegram_enabled": True,
     "nifty_notify_interval_minutes": 1,
     "nifty_notify_basis": "intrabar",
 }
+
+VALID_LEVEL_TRACKS = ("auto", "curated")
+
+
+def clean_level_tracks(value) -> list[str]:
+    """Sanitise the enabled Phase-1 tracks (never empty)."""
+    if isinstance(value, str):
+        raw = value.replace(";", ",").split(",")
+    elif isinstance(value, (list, tuple, set)):
+        raw = list(value)
+    else:
+        raw = []
+    tracks: list[str] = []
+    for item in raw:
+        key = str(item or "").strip().lower()
+        if key in VALID_LEVEL_TRACKS and key not in tracks:
+            tracks.append(key)
+    return tracks or ["auto"]
 
 _SETTINGS_LOCK = threading.Lock()
 
@@ -190,6 +210,9 @@ def load_settings() -> dict:
         merged["nifty_notify_interval_minutes"] = 1
     if merged.get("nifty_notify_basis") not in {"intrabar", "close"}:
         merged["nifty_notify_basis"] = "intrabar"
+    merged["nifty_level_tracks"] = clean_level_tracks(
+        merged.get("nifty_level_tracks")
+    )
     for flag in (
         "scan_all_engines",
         "alerts_auto_refresh",
@@ -213,6 +236,9 @@ def save_settings(patch: dict) -> dict:
         for key, value in (patch or {}).items():
             if key in DEFAULT_SETTINGS:
                 current[key] = value
+        current["nifty_level_tracks"] = clean_level_tracks(
+            current.get("nifty_level_tracks")
+        )
         write_json(SETTINGS_FILE, current)
         return load_settings()
 
@@ -283,6 +309,8 @@ def last_chartink_sync_label() -> str:
 __all__ = [
     "ALERT_HISTORY_LIMIT",
     "DEFAULT_SETTINGS",
+    "VALID_LEVEL_TRACKS",
+    "clean_level_tracks",
     "load_watchlist",
     "save_watchlist",
     "add_watchlist_symbols",

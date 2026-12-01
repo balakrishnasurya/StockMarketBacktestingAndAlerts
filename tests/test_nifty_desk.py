@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 if sys.platform == "win32":
@@ -21,6 +22,7 @@ import pandas as pd
 import pytest
 
 import services.nifty_desk as desk
+import services.nifty_levels as levels_mod
 import services.nifty_trace as trace_mod
 from config import IST
 from nifty_oi import parse_option_chain
@@ -86,12 +88,23 @@ def _assert_json_safe(payload) -> str:
     return text
 
 
+def test_frame_signature_changes_when_existing_candle_is_corrected():
+    frame = _synthetic_days(days=1)
+    before = desk._frame_signature(frame)
+    corrected = frame.copy()
+    corrected.loc[corrected.index[-1], "close"] += 0.5
+    assert desk._frame_signature(corrected) != before
+
+
 @pytest.fixture(autouse=True)
 def offline(monkeypatch, tmp_path):
     """No HTTP, no real cache file, deterministic market clock."""
     desk.reload_caches()
     monkeypatch.setattr(
         trace_mod, "TRACE_STORE_FILE", tmp_path / "nifty_setup_traces.json"
+    )
+    monkeypatch.setattr(
+        levels_mod, "LEVELS_STORE_FILE", tmp_path / "nifty_levels.json"
     )
     monkeypatch.setattr(desk, "token_status", lambda: "missing")
     monkeypatch.setattr(desk, "_market_open", lambda now=None: False)
@@ -168,6 +181,12 @@ def test_live_payload_with_candles_and_chain(monkeypatch):
     assert chain["totals"]["put_oi"] > 0
     assert chain["pcr"] is not None
     assert "Live chain" in chain["note"]
+    assert chain["source"] == "live"
+    assert chain["as_of"] is not None
+    assert payload["ticker"]["candle_as_of"] is not None
+    assert payload["ticker"]["oi_as_of"] == chain["as_of"]
+    assert payload["oi_gate"]["usable"] is False
+    assert "sessions differ" in payload["phases"]["phase3"]["ce"]["detail"]
 
     phases = payload["phases"]
     assert set(phases) == {"phase1", "phase2", "phase3"}
@@ -261,6 +280,105 @@ def test_live_payload_with_candles_and_chain(monkeypatch):
     _assert_json_safe(cached)
 
 
+def _load_live(monkeypatch, tracks=None):
+    frame = _synthetic_days(days=6, seed=7)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    monkeypatch.setattr(desk, "token_status", lambda: "found")
+    monkeypatch.setattr(
+        desk,
+        "fetch_option_chain",
+        lambda expiry="current_month": parse_option_chain(fixture_payload()),
+    )
+    monkeypatch.setattr(
+        desk,
+        "fetch_expiries",
+        lambda *args, **kwargs: ["2026-11-26", "2026-12-31"],
+    )
+    return desk.live_payload(force=True, tracks=tracks)
+
+
+def test_live_payload_runs_two_tracks(monkeypatch):
+    payload = _load_live(monkeypatch, tracks=["auto", "curated"])
+    assert payload["ok"] is True, payload.get("error")
+    _assert_json_safe(payload)
+
+    tracks = payload["tracks"]
+    assert tracks["enabled"] == ["auto", "curated"]
+    assert tracks["order"] == ["auto", "curated"]
+    auto = tracks["auto"]
+    curated = tracks["curated"]
+    assert auto["variant"] == "auto"
+    assert curated["variant"] == "curated"
+    assert auto["levels"]["count"] == curated["levels"]["count"]
+    assert (
+        payload["levels_state"]["counts"]["curated"]
+        == payload["levels_state"]["counts"]["auto"]
+    )
+    assert payload["phases"] == auto["phases"]
+    assert payload["paper"] == auto["paper"]
+    assert set(payload["traces"]["by_variant"]) == {"auto", "curated"}
+    assert all(
+        event["variant"] in {"auto", "curated"} for event in payload["events"]
+    )
+    assert all(
+        item["variant"] in {"auto", "curated"}
+        for item in payload["traces"]["items"]
+    )
+    assert all(
+        level["variant"] in {"auto", "curated"}
+        for level in payload["chart"]["levels"]
+    )
+    assert all(
+        marker["variant"] in {"auto", "curated"}
+        for marker in payload["chart"]["markers"]
+    )
+
+
+def test_curated_edit_rebuilds_only_curated_track(monkeypatch):
+    first = _load_live(monkeypatch, tracks=["auto", "curated"])
+    state = first["levels_state"]
+    session = state["session"]
+    spot = first["ticker"]["spot"]
+    assert session and state["seeded"] is True
+
+    used = {item["price"] for item in state["auto"]["items"]}
+    price = round(float(spot) + 200.0, 2)
+    while any(abs(price - item) < 1.5 for item in used):
+        price += 5.0
+    added = levels_mod.add_level(
+        session, price, tag="MY", note="test level", spot=spot
+    )
+    assert added["ok"] is True, added
+
+    second = _load_live(monkeypatch, tracks=["auto", "curated"])
+    assert second["levels_state"]["revision"] > state["revision"]
+    assert (
+        second["tracks"]["auto"]["levels"]["count"]
+        == first["tracks"]["auto"]["levels"]["count"]
+    )
+    assert (
+        second["tracks"]["curated"]["levels"]["count"]
+        == first["tracks"]["curated"]["levels"]["count"] + 1
+    )
+    assert second["tracks"]["auto"]["phases"] == first["tracks"]["auto"]["phases"]
+    assert (
+        second["tracks"]["curated"]["phases"]["phase1"]["level_count"]
+        == first["tracks"]["curated"]["phases"]["phase1"]["level_count"] + 1
+    )
+
+
+def test_live_payload_single_curated_track(monkeypatch):
+    payload = _load_live(monkeypatch, tracks=["curated"])
+    assert payload["tracks"]["enabled"] == ["curated"]
+    assert "auto" not in payload["tracks"]
+    assert payload["phases"] == payload["tracks"]["curated"]["phases"]
+    assert payload["paper"] == payload["tracks"]["curated"]["paper"]
+    assert all(event["variant"] == "curated" for event in payload["events"])
+    assert all(
+        level["variant"] == "curated" for level in payload["chart"]["levels"]
+    )
+
+
 def test_live_payload_synthetic_oi_fallback(monkeypatch):
     frame = _synthetic_days(days=6, seed=11)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
@@ -274,6 +392,14 @@ def test_live_payload_synthetic_oi_fallback(monkeypatch):
     chain = payload["chain"]
     assert len(chain["rows"]) == 13
     assert "Synthetic OI" in chain["note"]
+    assert chain["source"] == "synthetic"
+    assert payload["ticker"]["oi_source"] == "synthetic"
+    assert payload["oi_gate"]["usable"] is False
+    assert all(
+        payload["phases"]["phase3"][side]["gate"] == "WAITING"
+        and "illustrative" in payload["phases"]["phase3"][side]["detail"]
+        for side in ("ce", "pe")
+    )
     assert chain["expiry"] is None
     assert chain["pcr"] is not None and chain["pcr"] > 0
     assert chain["max_pain"] is not None
@@ -283,6 +409,28 @@ def test_live_payload_synthetic_oi_fallback(monkeypatch):
     assert payload["ticker"]["pcr"] == pytest.approx(chain["pcr"])
     assert payload["ticker"]["max_pain"] == pytest.approx(chain["max_pain"])
     _assert_json_safe(payload)
+
+
+def test_old_chain_during_market_hours_does_not_validate_phase3(monkeypatch):
+    frame = _synthetic_days(days=1)
+    today = datetime.now(IST).date()
+    frame["timestamp"] += pd.Timedelta(days=(today - frame["timestamp"].iloc[-1].date()).days)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    monkeypatch.setattr(desk, "_market_open", lambda now=None: True)
+    monkeypatch.setattr(desk, "token_status", lambda: "found")
+    old_chain = parse_option_chain(fixture_payload())
+    old_chain.fetched_at = datetime.now(IST) - timedelta(minutes=11)
+    monkeypatch.setattr(desk, "fetch_option_chain", lambda *args, **kwargs: old_chain)
+
+    payload = desk.live_payload(force=True)
+    assert payload["ok"] is True, payload.get("error")
+    assert payload["chain"]["source"] == "stale"
+    assert payload["oi_gate"]["usable"] is False
+    assert all(
+        payload["phases"]["phase3"][side]["gate"] == "WAITING"
+        and "stale" in payload["phases"]["phase3"][side]["detail"]
+        for side in ("ce", "pe")
+    )
 
 
 def test_replay_options_lists_choices(monkeypatch):

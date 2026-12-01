@@ -154,6 +154,11 @@ def _level_meta(ladder: Ladder | None, price: float | None) -> dict:
                 "depth": int(level.depth),
                 "touches": int(level.touches),
                 "major": bool(level.major),
+                "id": str(getattr(level, "id", "") or ""),
+                "source": str(getattr(level, "source", "auto") or "auto"),
+                "origin": str(getattr(level, "origin", "auto") or "auto"),
+                "locked": bool(getattr(level, "locked", False)),
+                "note": str(getattr(level, "note", "") or ""),
             }
     return {}
 
@@ -278,9 +283,12 @@ def build_setup_traces(
     latest_local: int | None = None,
     trig_buf: float = 1.0,
     max_traces: int = MAX_TRACES_PER_SESSION,
+    variant: str = "auto",
 ) -> dict:
     """Group the Phase-2 event stream into per-setup Phase 1/2/3 traces."""
     date_key = _date_key(session_date)
+    variant_key = str(variant or "auto").strip().lower() or "auto"
+    id_prefix = "" if variant_key == "auto" else f"{variant_key[:3].upper()}-"
     threshold = float(
         getattr(gate_cfg, "oi_threshold", 7.0) if gate_cfg is not None else 7.0
     )
@@ -343,7 +351,7 @@ def build_setup_traces(
         seq = len(setup_items) + 1
         breakout_time = str(event.get("time") or "")
         trace_id = (
-            f"{date_key}-{side}-{breakout_time.replace(':', '')}-"
+            f"{id_prefix}{date_key}-{side}-{breakout_time.replace(':', '')}-"
             f"{seq:02d}-{int(round(level or 0))}"
         )
         setup = {
@@ -351,6 +359,7 @@ def build_setup_traces(
             "seq": seq,
             "date": date_key,
             "side": side,
+            "variant": variant_key,
             "result": "PENDING",
             "result_label": RESULT_LABELS["PENDING"],
             "result_tone": _result_tone("PENDING"),
@@ -362,6 +371,10 @@ def build_setup_traces(
                 "depth": meta.get("depth"),
                 "touches": meta.get("touches"),
                 "major": bool(meta.get("major", False)),
+                "source": str(meta.get("source", "auto") or "auto"),
+                "origin": str(meta.get("origin", "auto") or "auto"),
+                "locked": bool(meta.get("locked", False)),
+                "note": str(meta.get("note", "") or ""),
                 "support": _round(support),
                 "resistance": _round(resistance),
                 "level_count": int(len(ladder.levels)) if ladder else 0,
@@ -600,6 +613,7 @@ def build_setup_traces(
         "date": date_key,
         "session_date": date_key,
         "trigger_basis": str(trigger_basis),
+        "variant": variant_key,
         "generated_at": iso(datetime.now(IST)),
         "counts": trace_counts(setup_items),
         "items": setup_items,
@@ -613,6 +627,7 @@ def empty_trace_payload(
     trigger_basis: str = "close",
     basis_label: str = "",
     oi_threshold: float | None = None,
+    variant: str = "auto",
 ) -> dict:
     date_key = _date_key(session_date)
     return {
@@ -625,6 +640,7 @@ def empty_trace_payload(
             if _finite(oi_threshold) is not None
             else None
         ),
+        "variant": str(variant or "auto"),
         "generated_at": iso(datetime.now(IST)),
         "counts": trace_counts([]),
         "items": [],
@@ -708,15 +724,18 @@ def _sort_key(trace: dict) -> tuple:
     )
 
 
-def merge_live_traces(payload: dict, *, persist: bool) -> dict:
+def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") -> dict:
     """Merge freshly built traces with the session store.
 
     The first captured Phase-3 gate for a setup is kept: live OI cannot be
     replayed, and a snapshot captured at 12:35 is more useful than one
     recomputed at 18:40. Paper outcomes and Phase-2 state are always refreshed.
+    Traces are stored per variant so the Auto and Curated tracks never
+    overwrite each other.
     """
     date_key = str(payload.get("date") or "")
     basis = str(payload.get("trigger_basis") or "")
+    variant_key = str(variant or payload.get("variant") or "auto").strip().lower() or "auto"
     threshold = _finite(payload.get("oi_threshold"))
     if not date_key or not basis:
         return payload
@@ -729,15 +748,29 @@ def merge_live_traces(payload: dict, *, persist: bool) -> dict:
             day = {}
             sessions[date_key] = day
         slot_key = (
-            f"{basis}|th={threshold:g}"
+            f"{basis}|th={threshold:g}|lv={variant_key}"
             if threshold is not None
-            else basis
+            else f"{basis}|lv={variant_key}"
         )
         slot = day.get(slot_key)
+        if variant_key == "auto" and not isinstance(slot, dict):
+            # Adopt a pre-variant auto slot (state written by an older build)
+            # so today's frozen live-OI snapshots survive the upgrade.
+            legacy_key = (
+                f"{basis}|th={threshold:g}"
+                if threshold is not None
+                else basis
+            )
+            legacy = day.get(legacy_key)
+            if isinstance(legacy, dict):
+                slot = legacy
+                day.pop(legacy_key, None)
+                day[slot_key] = slot
         if not isinstance(slot, dict):
             slot = {"traces": []}
             day[slot_key] = slot
         slot["oi_threshold"] = threshold
+        slot["variant"] = variant_key
         traces_raw = slot.get("traces")
         stored = [
             trace

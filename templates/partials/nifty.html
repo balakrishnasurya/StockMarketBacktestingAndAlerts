@@ -10,7 +10,7 @@
         <div>
           <div class="nifty-title-row">
             <h1>NIFTY 50 <span class="dot-sep">•</span> Live Desk</h1>
-            <span class="nifty-ready"><span class="pulse-dot"></span> Terminal Ready</span>
+            <span class="nifty-ready" id="niftyDataStatus" role="status" aria-live="polite"><span class="pulse-dot"></span><span id="niftyDataStatusText">Loading data</span></span>
           </div>
           <p class="nifty-sub">Three-phase levels · CE/PE trigger state · OI gate · paper simulation · replay</p>
         </div>
@@ -97,11 +97,11 @@
           <span class="hero-stat-value num warn" id="heroVix">—</span>
         </div>
         <div class="hero-stat">
-          <span class="hero-stat-label">PCR (OI)</span>
+          <span class="hero-stat-label" id="heroPcrLabel">PCR (OI)</span>
           <span class="hero-stat-line"><b class="num pos" id="heroPcr">—</b><span class="mini-tag" id="heroPcrTag">—</span></span>
         </div>
         <div class="hero-stat">
-          <span class="hero-stat-label">Max Pain</span>
+          <span class="hero-stat-label" id="heroMaxPainLabel">Max Pain</span>
           <span class="hero-stat-value num violet" id="heroMaxPain">—</span>
         </div>
         <div class="hero-stat">
@@ -111,7 +111,10 @@
       </div>
 
       <div class="hero-status">
-        <span class="hero-asof num" id="heroAsOf">—</span>
+        <div class="hero-feed-times">
+          <span class="hero-asof num" id="heroCandleAsOf">Candle —</span>
+          <span class="hero-asof num" id="heroOiAsOf">OI —</span>
+        </div>
         <span class="market-flag" id="heroMarketStatus">—</span>
       </div>
     </div>
@@ -178,7 +181,7 @@
       <div class="desk-card nifty-chain-card">
         <div class="nifty-card-head">
           <div>
-            <h2>Live Option Chain</h2>
+            <h2 id="chainTitle">Option Chain</h2>
             <p class="nifty-card-sub" id="chainExpirySub">— · OI in lakh contracts · Click strike to highlight</p>
           </div>
           <span class="soft-pill violet" id="chainMaxPainChip">Max Pain: —</span>
@@ -215,25 +218,44 @@
       </div>
     </div>
 
-    <!-- 5 · THREE PHASE PIPELINE -->
+    <!-- 5 · THREE PHASE PIPELINE (Auto | Curated tracks side by side) -->
     <div class="nifty-phase-grid">
-      <div class="desk-card phase-card">
+      <div class="desk-card phase-card phase-card-tracks">
         <div class="phase-card-head">
           <span><i class="phase-dot sky"></i> 01 Levels</span>
-          <span class="phase-meta" id="phaseBuild">Build: —</span>
+          <div class="phase-card-head-right">
+            <div class="track-switch" role="group" aria-label="Phase-1 level tracks">
+              <button type="button" class="track-btn active" id="trackAutoBtn" data-track="auto" aria-pressed="true" title="Use the automatic ladder">AUTO</button>
+              <button type="button" class="track-btn" id="trackCuratedBtn" data-track="curated" aria-pressed="false" title="Use the editable curated ladder">CURATED</button>
+            </div>
+            <button type="button" class="icon-btn track-edit-btn" id="levelEditorBtn" title="Edit curated levels" aria-label="Edit curated levels"><i class="fa-solid fa-pen-to-square"></i></button>
+          </div>
         </div>
-        <div class="phase-body">
-          <div class="phase-line"><span>Nearest Support:</span><b class="pos num" id="phaseSupport">—</b><small id="phaseSupportTag"></small></div>
-          <div class="phase-line"><span>Nearest Resistance:</span><b class="neg num" id="phaseResistance">—</b><small id="phaseResistanceTag"></small></div>
-          <div class="phase-line"><span>Total Phase-1 Levels:</span><b class="num" id="phaseLevelCount">—</b></div>
-          <div class="phase-proximity">
-            <div class="phase-proximity-labels"><span id="phaseSupportLabel">Support</span><span id="phaseResistanceLabel">Resistance</span></div>
-            <div class="proximity-track"><i id="phaseProximityFill"></i><b id="phaseProximityDot"></b></div>
+        <div class="phase-bodies">
+          <div class="phase-body track-panel" data-track-panel="auto">
+            <div class="track-panel-head"><span class="track-badge auto">AUTO</span><span class="phase-meta" id="phaseBuild">Build: —</span></div>
+            <div class="phase-line"><span>Nearest Support:</span><b class="pos num" id="phaseSupport">—</b><small id="phaseSupportTag"></small></div>
+            <div class="phase-line"><span>Nearest Resistance:</span><b class="neg num" id="phaseResistance">—</b><small id="phaseResistanceTag"></small></div>
+            <div class="phase-line"><span>Total Phase-1 Levels:</span><b class="num" id="phaseLevelCount">—</b></div>
+            <div class="phase-proximity">
+              <div class="phase-proximity-labels"><span id="phaseSupportLabel">Support</span><span id="phaseResistanceLabel">Resistance</span></div>
+              <div class="proximity-track"><i id="phaseProximityFill"></i><b id="phaseProximityDot"></b></div>
+            </div>
+          </div>
+          <div class="phase-body track-panel" data-track-panel="curated" hidden>
+            <div class="track-panel-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="curatedPhaseBuild">Build: —</span></div>
+            <div class="phase-line"><span>Nearest Support:</span><b class="pos num" id="curatedPhaseSupport">—</b><small id="curatedPhaseSupportTag"></small></div>
+            <div class="phase-line"><span>Nearest Resistance:</span><b class="neg num" id="curatedPhaseResistance">—</b><small id="curatedPhaseResistanceTag"></small></div>
+            <div class="phase-line"><span>Total Phase-1 Levels:</span><b class="num" id="curatedPhaseLevelCount">—</b></div>
+            <div class="phase-proximity">
+              <div class="phase-proximity-labels"><span id="curatedPhaseSupportLabel">Support</span><span id="curatedPhaseResistanceLabel">Resistance</span></div>
+              <div class="proximity-track"><i id="curatedPhaseProximityFill"></i><b id="curatedPhaseProximityDot"></b></div>
+            </div>
           </div>
         </div>
       </div>
 
-      <div class="desk-card phase-card">
+      <div class="desk-card phase-card phase-card-tracks">
         <div class="phase-card-head">
           <span><i class="phase-dot violet"></i> 02 Pattern Trigger</span>
           <div class="phase-card-head-right">
@@ -241,26 +263,43 @@
               <option value="intrabar" selected>Intrabar</option>
               <option value="close">Bar close</option>
             </select>
-            <span class="soft-pill" id="phase2Status">Scanning</span>
           </div>
         </div>
-        <div class="phase-body">
-          <div class="phase-tile-grid">
-            <div class="phase-tile">
-              <div class="phase-tile-head"><span>CE Setup</span><i class="phase-flag" id="patternCEFlag"></i></div>
-              <b id="patternCEState">Idle</b>
-              <small id="patternCEDetail">No active breakout</small>
+        <div class="phase-bodies">
+          <div class="phase-body track-panel" data-track-panel="auto">
+            <div class="track-panel-head"><span class="track-badge auto">AUTO</span><span class="soft-pill" id="phase2Status">Scanning</span></div>
+            <div class="phase-tile-grid">
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>CE Setup</span><i class="phase-flag" id="patternCEFlag"></i></div>
+                <b id="patternCEState">Idle</b>
+                <small id="patternCEDetail">No active breakout</small>
+              </div>
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>PE Setup</span><i class="phase-flag" id="patternPEFlag"></i></div>
+                <b id="patternPEState">Idle</b>
+                <small id="patternPEDetail">No active breakout</small>
+              </div>
             </div>
-            <div class="phase-tile">
-              <div class="phase-tile-head"><span>PE Setup</span><i class="phase-flag" id="patternPEFlag"></i></div>
-              <b id="patternPEState">Idle</b>
-              <small id="patternPEDetail">No active breakout</small>
+          </div>
+          <div class="phase-body track-panel" data-track-panel="curated" hidden>
+            <div class="track-panel-head"><span class="track-badge curated">CURATED</span><span class="soft-pill" id="curatedPhase2Status">Scanning</span></div>
+            <div class="phase-tile-grid">
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>CE Setup</span><i class="phase-flag" id="curatedPatternCEFlag"></i></div>
+                <b id="curatedPatternCEState">Idle</b>
+                <small id="curatedPatternCEDetail">No active breakout</small>
+              </div>
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>PE Setup</span><i class="phase-flag" id="curatedPatternPEFlag"></i></div>
+                <b id="curatedPatternPEState">Idle</b>
+                <small id="curatedPatternPEDetail">No active breakout</small>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      <div class="desk-card phase-card">
+      <div class="desk-card phase-card phase-card-tracks">
         <div class="phase-card-head">
           <span><i class="phase-dot amber"></i> 03 OI Gate Validation</span>
           <div class="phase-card-head-right">
@@ -271,19 +310,71 @@
             <span class="phase-meta accent" id="phasePcrChip">PCR: —</span>
           </div>
         </div>
-        <div class="phase-body">
-          <div class="phase-tile-grid">
-            <div class="phase-tile">
-              <div class="phase-tile-head"><span>CE Gate State</span><i class="phase-flag" id="gateCEFlag"></i></div>
-              <b id="gateCEState">WAITING</b>
-              <small id="gateCEDetail">—</small>
-            </div>
-            <div class="phase-tile">
-              <div class="phase-tile-head"><span>PE Gate State</span><i class="phase-flag" id="gatePEFlag"></i></div>
-              <b id="gatePEState">WAITING</b>
-              <small id="gatePEDetail">—</small>
+        <div class="phase-bodies">
+          <div class="phase-body track-panel" data-track-panel="auto">
+            <div class="track-panel-head"><span class="track-badge auto">AUTO</span><span class="phase-meta" id="phaseGateScope">—</span></div>
+            <div class="phase-tile-grid">
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>CE Gate State</span><i class="phase-flag" id="gateCEFlag"></i></div>
+                <b id="gateCEState">WAITING</b>
+                <small id="gateCEDetail">—</small>
+              </div>
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>PE Gate State</span><i class="phase-flag" id="gatePEFlag"></i></div>
+                <b id="gatePEState">WAITING</b>
+                <small id="gatePEDetail">—</small>
+              </div>
             </div>
           </div>
+          <div class="phase-body track-panel" data-track-panel="curated" hidden>
+            <div class="track-panel-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="curatedPhaseGateScope">—</span></div>
+            <div class="phase-tile-grid">
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>CE Gate State</span><i class="phase-flag" id="curatedGateCEFlag"></i></div>
+                <b id="curatedGateCEState">WAITING</b>
+                <small id="curatedGateCEDetail">—</small>
+              </div>
+              <div class="phase-tile">
+                <div class="phase-tile-head"><span>PE Gate State</span><i class="phase-flag" id="curatedGatePEFlag"></i></div>
+                <b id="curatedGatePEState">WAITING</b>
+                <small id="curatedGatePEDetail">—</small>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5b · PHASE-1 LEVEL EDITOR (curated track) -->
+    <div class="desk-card level-editor-card" id="levelEditorCard" hidden>
+      <div class="phase-card-head level-editor-head">
+        <div>
+          <div class="nifty-title-row">
+            <h2>Phase 1 · Level Editor</h2>
+            <span class="soft-pill" id="levelEditorRevision">rev 0</span>
+            <span class="soft-pill violet" id="levelEditorSeeded">Not seeded</span>
+          </div>
+          <p class="nifty-card-sub">The curated track starts as a copy of today's Auto ladder. Lock a level to protect it from edits, sync and resets.</p>
+        </div>
+        <div class="setup-trace-actions">
+          <button type="button" class="btn btn-sm" id="levelSyncBtn"><i class="fa-solid fa-arrows-rotate"></i> Sync from auto</button>
+          <button type="button" class="btn btn-sm" id="levelResetBtn"><i class="fa-solid fa-rotate-left"></i> Reset</button>
+          <button type="button" class="icon-btn" id="levelEditorClose" aria-label="Close level editor"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+      </div>
+      <div class="level-editor-grid">
+        <div class="level-column level-column-auto">
+          <div class="level-column-head"><span class="track-badge auto">AUTO</span><span class="phase-meta" id="autoLevelMeta">—</span></div>
+          <div class="level-list" id="autoLevelList"><div class="event-empty">Loading levels…</div></div>
+        </div>
+        <div class="level-column level-column-curated">
+          <div class="level-column-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="curatedLevelMeta">—</span></div>
+          <div class="level-list" id="curatedLevelList"><div class="event-empty">Curated levels are not seeded yet.</div></div>
+          <form class="level-add-row" id="levelAddForm">
+            <input class="input level-price-input" id="levelAddPrice" type="number" step="0.05" min="1" placeholder="Add price" aria-label="New level price">
+            <input class="input level-tag-input" id="levelAddTag" type="text" maxlength="8" placeholder="TAG" aria-label="New level tag">
+            <button class="btn btn-sm" type="submit"><i class="fa-solid fa-plus"></i> Add</button>
+          </form>
         </div>
       </div>
     </div>
@@ -294,6 +385,11 @@
         <div class="phase-card-head">
           <h2>Phase Event Log</h2>
           <div class="event-filters">
+            <select class="input select compact-select track-filter" id="eventTrackFilter" aria-label="Event track filter">
+              <option value="all">All tracks</option>
+              <option value="auto">Auto</option>
+              <option value="curated">Curated</option>
+            </select>
             <button type="button" class="event-filter active" data-event-filter="all">All</button>
             <button type="button" class="event-filter" data-event-filter="breakout">Breakouts</button>
             <button type="button" class="event-filter" data-event-filter="armed">Armed</button>
@@ -331,15 +427,33 @@
           <h2>Paper Simulation</h2>
           <span class="soft-pill" id="paperPnlChip">P&amp;L: —</span>
         </div>
-        <div class="paper-kpis">
-          <div class="paper-kpi"><span>Open Trade</span><b id="paperOpen">—</b></div>
-          <div class="paper-kpi"><span>Realised R</span><b id="paperRealized">—</b></div>
-          <div class="paper-kpi"><span>Closed Trades</span><b id="paperClosed">—</b></div>
-        </div>
-        <div id="paperRecent"></div>
-        <div class="paper-equity">
-          <span>Equity Curve (R-Multiples)</span>
-          <div class="paper-equity-box" id="paperEquity"></div>
+        <div class="paper-tracks">
+          <div class="paper-track" data-paper-track="auto">
+            <div class="track-panel-head"><span class="track-badge auto">AUTO</span><span class="phase-meta" id="paperAutoR">—</span></div>
+            <div class="paper-kpis">
+              <div class="paper-kpi"><span>Open Trade</span><b id="paperOpen">—</b></div>
+              <div class="paper-kpi"><span>Realised R</span><b id="paperRealized">—</b></div>
+              <div class="paper-kpi"><span>Closed Trades</span><b id="paperClosed">—</b></div>
+            </div>
+            <div id="paperRecent"></div>
+            <div class="paper-equity">
+              <span>Equity Curve (R-Multiples)</span>
+              <div class="paper-equity-box" id="paperEquity"></div>
+            </div>
+          </div>
+          <div class="paper-track" data-paper-track="curated" hidden>
+            <div class="track-panel-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="curatedPaperR">—</span></div>
+            <div class="paper-kpis">
+              <div class="paper-kpi"><span>Open Trade</span><b id="curatedPaperOpen">—</b></div>
+              <div class="paper-kpi"><span>Realised R</span><b id="curatedPaperRealized">—</b></div>
+              <div class="paper-kpi"><span>Closed Trades</span><b id="curatedPaperClosed">—</b></div>
+            </div>
+            <div id="curatedPaperRecent"></div>
+            <div class="paper-equity">
+              <span>Equity Curve (R-Multiples)</span>
+              <div class="paper-equity-box" id="curatedPaperEquity"></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -358,6 +472,11 @@
           <span class="soft-pill" id="traceSummary">—</span>
           <span class="soft-pill violet trace-focus-chip" id="traceFocusChip" hidden>—</span>
           <button type="button" class="btn btn-sm" id="traceClearBtn" hidden><i class="fa-solid fa-xmark"></i> Clear view</button>
+          <select class="input select compact-select" id="traceTrackFilter" aria-label="Trace track filter">
+            <option value="all">All tracks</option>
+            <option value="auto">Auto</option>
+            <option value="curated">Curated</option>
+          </select>
           <select class="input select compact-select" id="traceFilter" aria-label="Trace filter">
             <option value="all">All results</option>
             <option value="pass">Passed</option>

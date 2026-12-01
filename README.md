@@ -275,12 +275,14 @@ live/synthetic data in `services/nifty_desk.py`.
 
 - Header with **Atmosphere** switch (Midnight / Cyber / Daylight), refresh, auto-poll and interval
 - Hero ticker: NIFTY spot, change, day range bar, India VIX, PCR with sentiment tag, max pain and
-  expiry, plus snapshot time and market state
+  expiry, plus separate candle/OI timestamps and market state
 - **Recessed chart**: Candles / Hollow / Area Glow, VWAP / EMA20 / EMA50 / Zones / Vol overlays,
   Reset, drawing tools (Select, Trend, H-Line, Zone Box, Long setup, Short setup, undo, clear)
   and Today / 2D / 4D / 8D / All ranges. A floating OHLCV HUD follows the crosshair.
-- **Live option chain**: CALL OI (Δ), CALL LTP, STRIKE, PUT LTP, PUT OI (Δ); ATM and max-pain
-  markers, click a strike to pin it on the chart, totals and a call/put ratio bar
+- **Option chain**: CALL OI (Δ), CALL LTP, STRIKE, PUT LTP, PUT OI (Δ); ATM and max-pain
+  markers, click a strike to pin it on the chart, totals and a call/put ratio bar. The heading
+  identifies live, cached, stale and synthetic OI. Synthetic OI is illustrative; Phase 3 stays
+  WAITING when live OI is unavailable, stale during market hours, or from a different candle session.
 - **Three-phase pipeline**: 01 Levels (nearest support/resistance, level count, spot proximity),
   02 Pattern Trigger (CE/PE state, active setup and its last lifecycle event, **Intrabar / Bar close
   trigger-basis selector**), 03 OI Gate (PASS / BLOCK / WAITING with details, **12L / 15L threshold
@@ -305,14 +307,35 @@ live/synthetic data in `services/nifty_desk.py`.
 - Optional 10–120s auto-poll; one-shot **Refresh now**
 - **Telegram alerts for CE/PE triggers**: a server-side scheduler polls the desk during market hours
   (default every minute, even with the browser closed) and sends one message per new trigger —
-  side, entry, level, OI-gate verdict, paper levels/R and spot context. Toggle it, choose the
-  notification trigger basis and interval, and send a test message from the strip under the
-  read-only banner. Setup is in [Telegram alerts](#telegram-alerts) below.
+  side, entry, level, OI-gate verdict, paper levels/R and spot context. Each message names its
+  Phase-1 track (`AUTO` / `CURATED`), and the two tracks are de-duplicated independently. Toggle it,
+  choose the notification trigger basis and interval, and send a test message from the strip under
+  the read-only banner. Setup is in [Telegram alerts](#telegram-alerts) below.
 - Starts after the close? The first poll still pulls the current session's intraday candles once, so the
   desk shows today's setup instead of the last cached day. Fetched intraday bars are appended to
   `data/NIFTY50_minutes5.csv` (closed bars only, newest values win on a timestamp), so the session
   survives a restart and Replay sees the same candles.
 - Read-only; no orders
+
+#### Phase-1 level tracks (Auto / Curated)
+
+Phase 1 runs as **two independent tracks** over the same candles:
+
+- **Auto** — the geometric weekly/daily/micro ladder, unchanged.
+- **Curated** — a per-session snapshot of the Auto ladder that you can **lock**, re-price, add to
+  and remove from. Open the editor from the 01 Levels card: *Sync from auto* pulls in new Auto
+  levels without touching locked/edited ones, *Reset* discards the session and re-seeds it, and a
+  lock protects a level from edits, sync and resets.
+- Toggle **AUTO** / **CURATED** in the 01 Levels header (at least one stays on). With both on,
+  every phase card, paper account, event, setup trace, chart level/marker and Telegram alert is
+  tagged with its track. Both tracks use the same trigger basis and OI threshold, so the
+  comparison is like-for-like; each track has its own paper R account.
+- Curated edits re-simulate the current session from its open, so the desk shows what the new
+  ladder would have caught. Telegram only sends triggers for the latest closed bar, so a
+  retroactive signal never becomes a burst of old alerts.
+- The curated snapshot and its revision live in `state/nifty_levels.json`; the enabled tracks are
+  `nifty_level_tracks` in `state/settings.json`. Zones ribbons draw the primary track (Auto when
+  enabled); price lines and markers carry both tracks.
 
 #### Telegram alerts
 
@@ -400,7 +423,9 @@ poll `/api/jobs/<id>` for `progress`, `message`, `logs`, `result` and `error`.
 | GET | `/api/strategies` | study context |
 | POST | `/api/strategies`, `/inspect` | create/register a strategy, inspect live state |
 | GET/POST | `/api/theme`, `/apply`, `/save`, `/delete`, `/reset` | theme engine |
-| GET | `/api/nifty/live`, `/replay/options`, `/replay` | NIFTY desk payloads |
+| GET | `/api/nifty/live`, `/replay/options`, `/replay` | NIFTY desk payloads (`live?tracks=auto,curated` previews tracks) |
+| GET | `/api/nifty/levels` | Phase-1 Auto/Curated ladders for the level editor |
+| POST | `/api/nifty/levels/seed`, `/lock`, `/update`, `/add`, `/remove`, `/restore`, `/sync`, `/reset` | curated level editing |
 | POST | `/api/nifty/reload` | refresh caches and live snapshot |
 | GET | `/api/telegram/status` | Telegram config, scheduler state, notifier state, recent sends |
 | POST | `/api/telegram/test` | send one test message (ignores the on/off switch) |
@@ -636,7 +661,7 @@ python -m pytest tests -q
 The suite is offline (no Upstox token needed). It covers engines, scanner, journal and settlement,
 selection books, P&L arithmetic, instruments, Chartink parsing, NIFTY phases/OI/research/scenarios,
 the ported NIFTY desk, the Flask page shell and every JSON API, theme persistence and background
-jobs. The current suite: **185 passed, 1 skipped** (the opt-in live OI test).
+jobs. The current suite: **267 passed, 1 skipped** (the opt-in live OI test).
 
 Opt-in read-only live OI smoke test (PowerShell):
 
@@ -703,6 +728,11 @@ de-duplicates by session + side + bar). Send history is capped in `state/telegra
   is synthetic and Phase 3 can only be previewed live.
 - **NIFTY replay is bar-close**: OHLC bars cannot prove intrabar order; exits are documented
   assumptions.
+- **Curated levels are per session**: the snapshot is seeded from that session's Auto ladder and
+  locked levels do not carry to the next day; the Zones overlay draws the primary track only.
+- **Curated edits re-simulate the session**: Phase-2/3 history is rebuilt from the session open
+  with the current ladder. Telegram suppresses triggers older than the latest closed bar, but the
+  desk's trace log (append-only) remains the record of what was actually alerted.
 - **Index OI units**: Upstox OI is divided by 100,000 to get lakh contracts; keep the same unit when
   pasting an NSE ladder.
 - **NIFTY 50 index has no traded volume**; volume-based indicators are not meaningful on it.

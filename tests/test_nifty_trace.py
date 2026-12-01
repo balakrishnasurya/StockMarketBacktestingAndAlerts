@@ -286,7 +286,7 @@ def test_merge_live_traces_keeps_first_gate(tmp_path, monkeypatch):
         (tmp_path / "nifty_setup_traces.json").read_text(encoding="utf-8")
     )
     assert (
-        stored["sessions"]["2026-11-25"]["intrabar"]["traces"][0]["phase3"][
+        stored["sessions"]["2026-11-25"]["intrabar|lv=auto"]["traces"][0]["phase3"][
             "gate"
         ]
         == "PASS"

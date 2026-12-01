@@ -1429,7 +1429,7 @@
       if (payload.vwap) ctx.vwapSeries.setData(payload.vwap);
       if (payload.ema20) ctx.ema20Series.setData(payload.ema20);
       if (payload.ema50) ctx.ema50Series.setData(payload.ema50);
-      ctx.zoneLevels = payload.levels || [];
+      ctx.zoneLevels = payload.zoneLevels || payload.levels || [];
       removeFocusLines(ctx);
       (ctx.priceLines || []).forEach((line) => { try { ctx.candleSeries.removePriceLine(line); } catch (_) { /* ignore */ } });
       ctx.priceLines = ctx.config.priceLines === false ? [] : (payload.levels || []).map((level) => ctx.candleSeries.createPriceLine({
@@ -3088,12 +3088,14 @@
   };
 
   function niftyNumber(value, digits = 2) {
+    if (value == null || value === '') return '—';
     const n = Number(value);
     if (!isFinite(n)) return '—';
     return n.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
   }
 
   function niftySigned(value, digits = 2) {
+    if (value == null || value === '') return '—';
     const n = Number(value);
     if (!isFinite(n)) return '—';
     return `${n > 0 ? '+' : ''}${niftyNumber(n, digits)}`;
@@ -3106,6 +3108,16 @@
     if (n >= 100000) return `${(n / 100000).toFixed(1)}L`;
     if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
     return n.toFixed(0);
+  }
+
+  function niftyStamp(value) {
+    if (!value) return '—';
+    const date = new Date(value);
+    if (!isFinite(date.getTime())) return '—';
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short',
+      hour: '2-digit', minute: '2-digit', hour12: false,
+    }).format(date) + ' IST';
   }
 
   function setTonedText(id, text, tone) {
@@ -3195,10 +3207,17 @@
     pollTimer: null,
     playTimer: null,
     eventFilter: 'all',
+    eventTrackFilter: 'all',
     triggerBasis: 'intrabar',
     oiThreshold: 12,
     traces: null,
     traceFilter: 'all',
+    traceTrackFilter: 'all',
+    tracks: ['auto'],
+    trackLockUntil: 0,
+    levelsState: null,
+    levelEditorOpen: false,
+    levelBusy: false,
     selectedTraceId: null,
     replayTraceFilter: 'all',
     selectedReplayTraceId: null,
@@ -3245,6 +3264,46 @@
           this.loadLive({ force: true });
         });
       }
+
+      const configured = Array.isArray(BOOT.settings?.nifty_level_tracks)
+        ? BOOT.settings.nifty_level_tracks
+        : ['auto'];
+      this.tracks = configured.filter((track) => track === 'auto' || track === 'curated');
+      if (!this.tracks.length) this.tracks = ['auto'];
+      this.syncTrackControls();
+
+      $$('.track-btn[data-track]').forEach((button) => {
+        on(button, 'click', () => this.toggleTrack(button.dataset.track));
+      });
+      on($('#levelEditorBtn'), 'click', () => this.toggleLevelEditor());
+      on($('#levelEditorClose'), 'click', () => this.closeLevelEditor());
+      on($('#levelSyncBtn'), 'click', () => this.syncLevels());
+      on($('#levelResetBtn'), 'click', () => this.resetLevels());
+      on($('#levelAddForm'), 'submit', (event) => {
+        event.preventDefault();
+        this.addLevel();
+      });
+      on($('#curatedLevelList'), 'click', (event) => this.handleLevelListClick(event));
+      on($('#curatedLevelList'), 'change', (event) => this.handleLevelPriceChange(event));
+      on($('#curatedLevelList'), 'keydown', (event) => {
+        if (!event.target.matches('input[data-level-price]')) return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          this.handleLevelPriceChange(event);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          event.target.blur();
+          this.renderLevelsState(true);
+        }
+      });
+      on($('#eventTrackFilter'), 'change', (event) => {
+        this.eventTrackFilter = String(event.target.value || 'all');
+        this.renderEvents();
+      });
+      on($('#traceTrackFilter'), 'change', (event) => {
+        this.traceTrackFilter = String(event.target.value || 'all');
+        this.renderTraces();
+      });
       on($('#niftyTelegram'), 'change', () => {
         this.saveNotifySettings({ nifty_telegram_enabled: $('#niftyTelegram').checked });
       });
@@ -3473,11 +3532,13 @@
         if (force) params.set('force', '1');
         params.set('trigger', this.triggerBasis || 'intrabar');
         params.set('oi_threshold', String(this.oiThreshold || 12));
+        params.set('tracks', this.tracks.join(','));
         const data = await api(`/api/nifty/live?${params.toString()}`);
         if (!data.ok) throw new Error(data.error || 'Nifty desk unavailable.');
         this.live = data;
         this.renderLive(data);
       } catch (err) {
+        this.setDataStatus(this.live ? 'Refresh failed · previous snapshot' : 'Data unavailable', true);
         if (!silent) toast(`Nifty desk: ${err.message}`, 'error', 7000);
       } finally {
         this.loading = false;
@@ -3490,6 +3551,10 @@
     },
 
     renderLive(payload) {
+      const chainSource = payload.chain?.source || payload.ticker?.oi_source || '';
+      const candleSource = payload.ticker?.candle_source || payload.source || '';
+      const degraded = payload.oi_gate?.usable === false || chainSource === 'synthetic' || chainSource === 'stale' || chainSource === 'none' || candleSource === 'none' || (candleSource === 'cache' && payload.market_open);
+      this.setDataStatus(degraded ? 'Limited data' : 'Data ready', degraded);
       if (!this.pendingLive) {
         const basis = String(payload.trigger?.basis || '').toLowerCase();
         if (basis) {
@@ -3506,50 +3571,384 @@
       }
       this.renderTicker(payload.ticker || {}, payload);
       this.renderChain(payload.chain || {});
-      this.renderPhases(payload.phases || {});
+      this.renderTracks(payload);
       this.events = payload.events || [];
       this.renderEvents();
       this.traces = payload.traces || null;
       this.renderTraces();
-      this.renderPaper(payload.paper || {});
       this.chartFull = this.normalizeChart(payload.chart, 'NIFTY 50');
       this.renderChart();
     },
 
+    renderTracks(payload) {
+      const trackMap = payload.tracks && typeof payload.tracks === 'object' ? payload.tracks : null;
+      const enabled = trackMap && Array.isArray(trackMap.enabled) && trackMap.enabled.length
+        ? trackMap.enabled.filter((track) => track === 'auto' || track === 'curated')
+        : this.tracks;
+      const sameSet = enabled.length === this.tracks.length
+        && enabled.every((track) => this.tracks.includes(track));
+      if (sameSet) this.trackLockUntil = 0;
+      // A toggle click owns the state for a few seconds while its settings
+      // round-trip and the next live poll arrive; don't let a stale payload
+      // re-enable a track the user just switched off.
+      if (enabled.length && Date.now() >= (this.trackLockUntil || 0)) {
+        this.tracks = enabled;
+      }
+      this.levelsState = payload.levels_state || null;
+      this.syncTrackControls();
+
+      const spot = Number(payload.ticker?.spot);
+      if (trackMap && (trackMap.auto || trackMap.curated)) {
+        const autoPayload = trackMap.auto || null;
+        const curatedPayload = trackMap.curated || null;
+        this.renderPhasePanels(autoPayload ? autoPayload.phases || {} : {}, {
+          prefix: '',
+          spot,
+          levels: autoPayload?.levels?.items || [],
+        });
+        this.renderPhasePanels(curatedPayload ? curatedPayload.phases || {} : {}, {
+          prefix: 'curated',
+          spot,
+          levels: curatedPayload?.levels?.items || [],
+        });
+        this.renderPaperTracks(trackMap);
+      } else {
+        // Older desk payloads still carry the single-track keys.
+        this.renderPhasePanels(payload.phases || {}, { spot });
+        this.renderPaper(payload.paper || {});
+      }
+
+      const counts = payload.levels_state?.counts || {};
+      const levelText = this.tracks.length > 1
+        ? `${counts.auto ?? 0} A + ${counts.curated ?? 0} C levels`
+        : `${this.tracks[0] === 'curated' ? (counts.curated ?? 0) : (counts.auto ?? 0)} Levels Active`;
+      setTonedText('niftyLevelCount', levelText);
+      this.renderLevelsState();
+    },
+
+    syncTrackControls() {
+      const active = Array.isArray(this.tracks) ? this.tracks : ['auto'];
+      $$('.track-btn[data-track]').forEach((button) => {
+        const isOn = active.includes(button.dataset.track);
+        button.classList.toggle('active', isOn);
+        button.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+      });
+      $$('.track-panel[data-track-panel]').forEach((panel) => {
+        panel.hidden = !active.includes(panel.dataset.trackPanel);
+      });
+      $$('.paper-track[data-paper-track]').forEach((panel) => {
+        panel.hidden = !active.includes(panel.dataset.paperTrack);
+      });
+      $$('.phase-bodies').forEach((body) => {
+        body.classList.toggle('single-track', active.length === 1);
+      });
+      const autoOption = $('#eventTrackFilter')?.querySelector('option[value="auto"]');
+      const curatedOption = $('#eventTrackFilter')?.querySelector('option[value="curated"]');
+      if (autoOption) autoOption.disabled = !active.includes('auto');
+      if (curatedOption) curatedOption.disabled = !active.includes('curated');
+      const traceAuto = $('#traceTrackFilter')?.querySelector('option[value="auto"]');
+      const traceCurated = $('#traceTrackFilter')?.querySelector('option[value="curated"]');
+      if (traceAuto) traceAuto.disabled = !active.includes('auto');
+      if (traceCurated) traceCurated.disabled = !active.includes('curated');
+      if (this.eventTrackFilter !== 'all' && !active.includes(this.eventTrackFilter)) {
+        this.eventTrackFilter = 'all';
+        const select = $('#eventTrackFilter');
+        if (select) select.value = 'all';
+        this.renderEvents();
+      }
+      if (this.traceTrackFilter !== 'all' && !active.includes(this.traceTrackFilter)) {
+        this.traceTrackFilter = 'all';
+        const select = $('#traceTrackFilter');
+        if (select) select.value = 'all';
+        this.renderTraces();
+      }
+    },
+
+    async toggleTrack(track) {
+      if (track !== 'auto' && track !== 'curated') return;
+      const next = this.tracks.includes(track)
+        ? this.tracks.filter((item) => item !== track)
+        : [...this.tracks, track];
+      const ordered = ['auto', 'curated'].filter((item) => next.includes(item));
+      if (!ordered.length) {
+        toast('Keep at least one Phase-1 track enabled.', 'warn');
+        return;
+      }
+      this.tracks = ordered;
+      this.trackLockUntil = Date.now() + 5000;
+      this.syncTrackControls();
+      const data = await saveSettings({ nifty_level_tracks: ordered }, { reload: false });
+      if (!data) {
+        return;
+      }
+      toast(`Phase-1 tracks: ${ordered.map((item) => item.toUpperCase()).join(' + ')}`, 'success', 1800);
+      this.loadLive({ force: false });
+    },
+
+    /* ── Phase-1 level editor ─────────────────────────────────────────── */
+    toggleLevelEditor() {
+      if (this.levelEditorOpen) this.closeLevelEditor();
+      else this.openLevelEditor();
+    },
+
+    openLevelEditor() {
+      const card = $('#levelEditorCard');
+      if (!card) return;
+      if (!this.levelsState) {
+        toast('Levels are not loaded yet — refresh the desk first.', 'warn', 2600);
+        return;
+      }
+      this.levelEditorOpen = true;
+      card.hidden = false;
+      this.renderLevelsState(true);
+      try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (err) { /* older browsers */ }
+    },
+
+    closeLevelEditor() {
+      this.levelEditorOpen = false;
+      const card = $('#levelEditorCard');
+      if (card) card.hidden = true;
+    },
+
+    renderLevelsState(force = false) {
+      const card = $('#levelEditorCard');
+      if (!card || card.hidden) return;
+      const focused = document.activeElement;
+      if (!force && focused && card.contains(focused) && focused.tagName === 'INPUT') return;
+      const state = this.levelsState;
+      if (!state) {
+        const host = $('#curatedLevelList');
+        if (host) host.innerHTML = '<div class="event-empty">Levels unavailable.</div>';
+        return;
+      }
+      const counts = state.counts || {};
+      setTonedText('levelEditorRevision', `rev ${state.revision ?? 0}`);
+      const seededAt = String(state.seeded_at || '').slice(11, 16);
+      setTonedText(
+        'levelEditorSeeded',
+        state.seeded ? `Seeded${seededAt ? ` ${seededAt}` : ''}` : 'Not seeded',
+        state.seeded ? 'pos' : 'warn',
+      );
+      setTonedText(
+        'autoLevelMeta',
+        `${state.auto?.count || 0} levels${state.spot != null ? ` · spot ${niftyNumber(state.spot, 2)}` : ''}`,
+      );
+      setTonedText(
+        'curatedLevelMeta',
+        `${state.curated?.count || 0} levels · ${counts.locked || 0} locked · ${counts.manual || 0} manual`,
+      );
+
+      const autoHost = $('#autoLevelList');
+      if (autoHost) {
+        const rows = state.auto?.items || [];
+        autoHost.innerHTML = rows.length
+          ? rows.map((row) => this.autoLevelRow(row)).join('')
+          : '<div class="event-empty">No Auto levels for this session.</div>';
+      }
+
+      const curatedHost = $('#curatedLevelList');
+      if (curatedHost) {
+        const items = state.curated?.items || [];
+        const removed = state.curated?.removed || [];
+        if (!state.curated?.seeded) {
+          curatedHost.innerHTML = '<div class="event-empty">Curated levels are not seeded yet.</div>';
+        } else if (!items.length && !removed.length) {
+          curatedHost.innerHTML = '<div class="event-empty">No curated levels. Add one below.</div>';
+        } else {
+          curatedHost.innerHTML = [
+            ...items.map((row) => this.curatedLevelRow(row)),
+            ...removed.map((row) => this.removedLevelRow(row)),
+          ].join('');
+        }
+      }
+    },
+
+    autoLevelRow(row) {
+      const bits = [];
+      if (row.touches) bits.push(`${row.touches} touches`);
+      if (row.major) bits.push('MAJOR');
+      return `<div class="level-row auto">
+        <span class="level-tag">${fmt.esc(row.tag || '—')}</span>
+        <b class="level-price num">${niftyNumber(row.price, 2)}</b>
+        <span class="level-meta">${fmt.esc(bits.join(' · '))}</span>
+      </div>`;
+    },
+
+    curatedLevelRow(row) {
+      const locked = Boolean(row.locked);
+      const edited = Boolean(row.edited);
+      const originPrice = row.origin_price != null ? Number(row.origin_price) : null;
+      const delta = edited && originPrice != null ? Number(row.price) - originPrice : null;
+      return `<div class="level-row curated${locked ? ' is-locked' : ''}" data-level-row="${fmt.esc(row.id)}">
+        <button type="button" class="level-lock-btn${locked ? ' is-locked' : ''}" data-level-lock="${fmt.esc(row.id)}" data-locked="${locked}" title="${locked ? 'Unlock level' : 'Lock level'}" aria-label="${locked ? 'Unlock level' : 'Lock level'}"><i class="fa-solid ${locked ? 'fa-lock' : 'fa-lock-open'}"></i></button>
+        <input class="input level-price-input" type="number" step="0.05" inputmode="decimal" value="${fmt.esc(row.price)}" data-level-price="${fmt.esc(row.id)}" ${locked ? 'disabled' : ''} aria-label="Level price">
+        <span class="level-tag">${fmt.esc(row.tag || '—')}</span>
+        <span class="level-source ${row.origin === 'manual' ? 'manual' : 'auto'}">${row.origin === 'manual' ? 'MANUAL' : 'AUTO'}${edited ? ' · EDITED' : ''}</span>
+        ${delta != null ? `<span class="level-delta ${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${niftyNumber(delta, 2)}</span>` : ''}
+        <button type="button" class="level-remove-btn" data-level-remove="${fmt.esc(row.id)}" title="Remove level" aria-label="Remove level"><i class="fa-solid fa-xmark"></i></button>
+      </div>`;
+    },
+
+    removedLevelRow(row) {
+      return `<div class="level-row removed">
+        <span class="level-tag">${fmt.esc(row.tag || '—')}</span>
+        <b class="level-price num">${niftyNumber(row.price, 2)}</b>
+        <span class="level-meta">REMOVED</span>
+        <button type="button" class="btn btn-sm" data-level-restore="${fmt.esc(row.id)}"><i class="fa-solid fa-rotate-left"></i> Restore</button>
+      </div>`;
+    },
+
+    handleLevelListClick(event) {
+      const lock = event.target.closest('[data-level-lock]');
+      if (lock) {
+        this.setLevelLock(lock.dataset.levelLock, lock.dataset.locked !== 'true');
+        return;
+      }
+      const remove = event.target.closest('[data-level-remove]');
+      if (remove) {
+        this.removeLevel(remove.dataset.levelRemove);
+        return;
+      }
+      const restore = event.target.closest('[data-level-restore]');
+      if (restore) this.restoreLevel(restore.dataset.levelRestore);
+    },
+
+    handleLevelPriceChange(event) {
+      const input = event.target.closest('input[data-level-price]');
+      if (!input) return;
+      const id = input.dataset.levelPrice;
+      const price = Number(input.value);
+      if (!isFinite(price) || price <= 0) {
+        toast('Enter a valid level price.', 'warn');
+        this.renderLevelsState(true);
+        return;
+      }
+      const row = (this.levelsState?.curated?.items || []).find((item) => String(item.id) === String(id));
+      if (row && Math.abs(Number(row.price) - price) < 0.001) return;
+      this.updateLevelPrice(id, price);
+    },
+
+    async postLevels(action, body = {}) {
+      if (this.levelBusy) return null;
+      this.levelBusy = true;
+      try {
+        const data = await api(`/api/nifty/levels/${action}`, {
+          method: 'POST',
+          body: { session: this.levelsState?.session, ...body },
+        });
+        if (data?.levels_state) {
+          this.levelsState = data.levels_state;
+          this.renderLevelsState(true);
+        }
+        if (data?.warning) toast(data.warning, 'warn', 3200);
+        this.loadLive({ force: false });
+        return data;
+      } catch (err) {
+        toast(`Levels: ${err.message}`, 'error', 5200);
+        this.renderLevelsState(true);
+        return null;
+      } finally {
+        this.levelBusy = false;
+      }
+    },
+
+    async setLevelLock(id, locked) {
+      const data = await this.postLevels('lock', { id, locked });
+      if (data) toast(locked ? 'Level locked.' : 'Level unlocked.', 'info', 1600);
+    },
+
+    async updateLevelPrice(id, price) {
+      const data = await this.postLevels('update', { id, price });
+      if (data) toast('Level updated.', 'success', 1600);
+    },
+
+    async removeLevel(id) {
+      const data = await this.postLevels('remove', { id });
+      if (data) toast('Level removed from the curated track.', 'info', 1800);
+    },
+
+    async restoreLevel(id) {
+      const data = await this.postLevels('restore', { id });
+      if (data) toast('Level restored.', 'success', 1800);
+    },
+
+    async addLevel() {
+      const priceInput = $('#levelAddPrice');
+      const tagInput = $('#levelAddTag');
+      const price = Number(priceInput?.value);
+      if (!isFinite(price) || price <= 0) {
+        toast('Enter a valid level price.', 'warn');
+        priceInput?.focus();
+        return;
+      }
+      const data = await this.postLevels('add', { price, tag: tagInput?.value || '' });
+      if (!data) return;
+      if (priceInput) priceInput.value = '';
+      if (tagInput) tagInput.value = '';
+      toast('Level added to the curated track.', 'success', 2000);
+    },
+
+    async syncLevels() {
+      const data = await this.postLevels('sync');
+      if (!data) return;
+      toast(`Synced · +${data.added || 0} added · ${data.updated || 0} updated · ${data.removed || 0} dropped`, 'success', 3200);
+    },
+
+    async resetLevels() {
+      if (!window.confirm('Reset the curated ladder to the Auto ladder for this session?')) return;
+      const data = await this.postLevels('reset');
+      if (data) toast('Curated levels reset to Auto.', 'success', 2200);
+    },
+
+    setDataStatus(message, warning = false) {
+      const status = $('#niftyDataStatus');
+      const label = $('#niftyDataStatusText');
+      if (label) label.textContent = message;
+      if (status) status.classList.toggle('is-warning', warning);
+    },
+
     renderTicker(ticker, payload) {
       setTonedText('heroSpotPrice', ticker.spot != null ? niftyNumber(ticker.spot, 2) : '—');
-      const change = Number(ticker.change);
-      const pct = Number(ticker.change_pct);
+      const change = ticker.change == null ? NaN : Number(ticker.change);
+      const pct = ticker.change_pct == null ? NaN : Number(ticker.change_pct);
       const changeTone = isFinite(pct) ? (pct >= 0 ? 'pos' : 'neg') : '';
       setTonedText('heroChange', `${isFinite(change) ? niftySigned(change) : '—'} (${isFinite(pct) ? fmt.pct(pct) : '—'})`, changeTone);
-      const high = Number(ticker.day_high);
-      const low = Number(ticker.day_low);
-      const spot = Number(ticker.spot);
+      const high = ticker.day_high == null ? NaN : Number(ticker.day_high);
+      const low = ticker.day_low == null ? NaN : Number(ticker.day_low);
+      const spot = ticker.spot == null ? NaN : Number(ticker.spot);
       setTonedText('heroDayRange', isFinite(high) && isFinite(low) ? `${niftyNumber(low, 1)} - ${niftyNumber(high, 1)}` : '—');
       const position = isFinite(spot) && isFinite(high) && isFinite(low) && high > low ? Math.max(0, Math.min(100, ((spot - low) / (high - low)) * 100)) : 0;
       const rangeBar = $('#heroRangeBar');
       if (rangeBar) rangeBar.style.width = `${position.toFixed(1)}%`;
       setTonedText('heroVix', ticker.vix != null ? niftyNumber(ticker.vix, 2) : '—', 'warn');
-      setTonedText('heroPcr', ticker.pcr != null ? niftyNumber(ticker.pcr, 2) : '—', (ticker.pcr || 0) >= 1 ? 'pos' : 'neg');
+      const oiSource = payload.chain?.source || ticker.oi_source || '';
+      const syntheticOi = oiSource === 'synthetic';
+      setTonedText('heroPcrLabel', syntheticOi ? 'PCR (synthetic)' : 'PCR (OI)');
+      setTonedText('heroMaxPainLabel', syntheticOi ? 'Max Pain (synthetic)' : 'Max Pain');
+      setTonedText('heroPcr', ticker.pcr != null ? niftyNumber(ticker.pcr, 2) : '—', syntheticOi ? 'warn' : ticker.pcr >= 1 ? 'pos' : 'neg');
       const pcrTag = $('#heroPcrTag');
       if (pcrTag) {
-        const pcr = Number(ticker.pcr);
+        const pcr = ticker.pcr == null ? NaN : Number(ticker.pcr);
         const bullish = isFinite(pcr) && pcr >= 1.2;
         const bearish = isFinite(pcr) && pcr <= 0.8;
-        pcrTag.textContent = bullish ? 'Bullish' : bearish ? 'Bearish' : 'Neutral';
+        pcrTag.textContent = syntheticOi ? 'Simulated' : !isFinite(pcr) ? '—' : bullish ? 'Bullish' : bearish ? 'Bearish' : 'Neutral';
         pcrTag.classList.toggle('neg', bearish);
+        pcrTag.classList.toggle('warn', syntheticOi);
       }
       setTonedText('heroMaxPain', ticker.max_pain != null ? niftyNumber(ticker.max_pain, 0) : '—', 'violet');
       setTonedText('heroExpiry', ticker.expiry || '—');
-      setTonedText('heroAsOf', `${ticker.as_of || '—'}${payload.source === 'cache' ? ' · cache' : ''}`);
+      const candleStamp = ticker.candle_as_of ? niftyStamp(ticker.candle_as_of) : (ticker.as_of || '—');
+      const oiStamp = ticker.oi_as_of ? niftyStamp(ticker.oi_as_of) : '—';
+      setTonedText('heroCandleAsOf', `Candle ${candleStamp} · ${ticker.candle_source || payload.source || 'unknown'}`);
+      setTonedText('heroOiAsOf', `OI ${oiStamp} · ${oiSource || 'unknown'}`);
       const flag = $('#heroMarketStatus');
       if (flag) {
         const open = Boolean(payload.market_open);
         flag.textContent = open ? 'MARKET OPEN' : (ticker.status || 'MARKET CLOSED');
         flag.classList.toggle('open', open);
       }
-      setTonedText('chainMaxPainChip', `Max Pain: ${ticker.max_pain != null ? niftyNumber(ticker.max_pain, 0) : '—'}`, 'violet');
-      setTonedText('phasePcrChip', `PCR: ${ticker.pcr != null ? niftyNumber(ticker.pcr, 2) : '—'}`, 'info');
+      setTonedText('chainMaxPainChip', `${syntheticOi ? 'Synthetic ' : ''}Max Pain: ${ticker.max_pain != null ? niftyNumber(ticker.max_pain, 0) : '—'}`, syntheticOi ? 'warn' : 'violet');
+      setTonedText('phasePcrChip', `${syntheticOi ? 'Synthetic ' : ''}PCR: ${ticker.pcr != null ? niftyNumber(ticker.pcr, 2) : '—'}`, syntheticOi ? 'warn' : 'info');
       const levelsCount = ((this.live?.chart || {}).levels || []).length;
       setTonedText('niftyLevelCount', `${levelsCount} Levels Active`);
     },
@@ -3610,6 +4009,13 @@
       const payload = this.normalizeChart({ candles, volume, levels: this.chartFull.levels, markers: this.chartFull.markers }, 'NIFTY 50');
       const spot = candles[candles.length - 1].close;
       payload.levels = nearestNiftyLevels(this.chartFull.levels, spot, 6);
+      // Zones draw the primary track only (Auto when enabled); markers for
+      // both tracks are still rendered above the candles.
+      const primaryTrack = this.tracks.includes('auto') ? 'auto' : 'curated';
+      const primaryLevels = this.chartFull.levels.filter(
+        (level) => String(level.variant || 'auto') === primaryTrack,
+      );
+      payload.zoneLevels = nearestNiftyLevels(primaryLevels, spot, 6);
       DeskCharts.mountWithPayload(host, payload, {
         minimal: true,
         priceLines: false,
@@ -3685,14 +4091,18 @@
     renderChain(chain) {
       const body = $('#optionChainTbody');
       if (!body) return;
-      setTonedText('chainExpirySub', `${chain.expiry || '—'} · OI in lakh contracts · Click strike to highlight`);
+      const source = String(chain.source || '');
+      const title = source === 'synthetic' ? 'Synthetic OI · illustration' : source === 'stale' ? 'Stale Option Chain' : source === 'live' ? 'Live Option Chain' : 'Option Chain';
+      setTonedText('chainTitle', title);
+      const chainDescription = chain.note || `${chain.expiry || '—'} · OI in lakh contracts`;
+      setTonedText('chainExpirySub', `${chainDescription} · Click strike to highlight`);
       const rows = (chain.rows || []).slice().sort((a, b) => Number(a.strike) - Number(b.strike));
       if (!rows.length) {
         body.innerHTML = '<tr><td colspan="5" class="chain-empty">No option-chain snapshot available.</td></tr>';
       } else {
         body.innerHTML = rows.map((row) => {
-          const callChg = Number(row.call_oi_chg);
-          const putChg = Number(row.put_oi_chg);
+          const callChg = row.call_oi_chg == null ? NaN : Number(row.call_oi_chg);
+          const putChg = row.put_oi_chg == null ? NaN : Number(row.put_oi_chg);
           const callDelta = `<span class="oi-delta ${callChg > 0 ? 'up' : callChg < 0 ? 'down' : ''}">${isFinite(callChg) ? niftySigned(callChg, 2) : '—'}</span>`;
           const putDelta = `<span class="oi-delta ${putChg > 0 ? 'up' : putChg < 0 ? 'down' : ''}">${isFinite(putChg) ? niftySigned(putChg, 2) : '—'}</span>`;
           const classes = [row.atm ? 'atm' : '', row.max_pain ? 'max-pain' : '', this.pinnedStrike === Number(row.strike) ? 'strike-selected' : ''].filter(Boolean).join(' ');
@@ -3706,8 +4116,8 @@
         }).join('');
       }
       const totals = chain.totals || {};
-      const callOi = Number(totals.call_oi);
-      const putOi = Number(totals.put_oi);
+      const callOi = totals.call_oi == null ? NaN : Number(totals.call_oi);
+      const putOi = totals.put_oi == null ? NaN : Number(totals.put_oi);
       setTonedText('chainCallTotal', isFinite(callOi) ? `${niftyNumber(callOi, 2)}L` : '—');
       setTonedText('chainPutTotal', isFinite(putOi) ? `${niftyNumber(putOi, 2)}L` : '—');
       setTonedText('chainPcr', chain.pcr != null ? niftyNumber(chain.pcr, 2) : '—', (chain.pcr || 0) >= 1 ? 'pos' : 'neg');
@@ -3851,6 +4261,10 @@
       };
       setGate('ce');
       setGate('pe');
+      const phase3 = payload.phase3 || {};
+      const scopes = [phase3.ce?.scope, phase3.pe?.scope].filter(Boolean);
+      const scope = scopes.includes('live') ? 'LIVE OI' : scopes.includes('last') ? 'LAST SETUP' : 'WAITING';
+      set('phaseGateScope', scope, scope === 'LIVE OI' ? 'pos' : scope === 'LAST SETUP' ? 'warn' : '');
     },
 
     renderReplayPhases(step) {
@@ -3868,6 +4282,9 @@
       const host = $('#eventLogContainer');
       if (!host) return;
       const query = this.eventFilter;
+      const track = this.eventTrackFilter || 'all';
+      const trackShort = (variant) => (String(variant || 'auto') === 'curated' ? 'C' : 'A');
+      const trackLabel = (variant) => (String(variant || 'auto') === 'curated' ? 'CURATED' : 'AUTO');
       const tagFor = (event) => {
         const kind = String(event.kind || 'gate').toLowerCase();
         const status = String(event.status || '').toUpperCase();
@@ -3891,6 +4308,8 @@
       const buckets = { 1: [], 2: [], 3: [] };
       (this.events || []).forEach((event) => {
         const kind = String(event.kind || '').toLowerCase();
+        const variant = String(event.variant || 'auto');
+        if (track !== 'all' && variant !== track) return;
         if (query !== 'all' && kind !== query) return;
         const fallback = kind === 'gate' ? 3 : kind === 'levels' ? 1 : 2;
         const phase = Number(event.phase) || fallback;
@@ -3912,12 +4331,15 @@
         }
         if (!listHost) return;
         if (!list.length) {
-          listHost.innerHTML = `<div class="event-empty">${query === 'all' ? 'No events for this phase yet.' : 'No events for this filter.'}</div>`;
+          const suffix = track === 'all' ? '' : ` for ${trackLabel(track)}`;
+          listHost.innerHTML = `<div class="event-empty">${query === 'all' ? `No events for this phase yet${suffix}.` : `No events for this filter${suffix}.`}</div>`;
           return;
         }
         listHost.innerHTML = list.slice().reverse().slice(0, 40).map((event) => {
           const itemTag = tagFor(event);
+          const variant = String(event.variant || 'auto');
           return `<div class="event-row">
+            <span class="track-badge ${fmt.esc(variant)}" title="${fmt.esc(trackLabel(variant))}">${trackShort(variant)}</span>
             <time>${fmt.esc(event.time || '—')} IST</time>
             <span class="event-text">${fmt.esc(event.text || '')}</span>
             <span class="event-tag ${fmt.esc(itemTag.tone)}">${itemTag.label}</span>
@@ -3946,6 +4368,7 @@
       }
       const all = payload.items;
       const counts = payload.counts || {};
+      const track = this.traceTrackFilter || 'all';
       const traceThreshold = Number(payload.oi_threshold || this.oiThreshold || 12);
       const basis = `${payload.basis_label || (this.triggerBasis === 'close' ? 'Bar close' : 'Intrabar')} · OI ${isFinite(traceThreshold) ? traceThreshold : 12}L`;
       const basisChip = $('#traceBasisChip');
@@ -3966,6 +4389,13 @@
             `${counts.blocked || 0} blocked`,
             `${noTrigger} not triggered`,
           ];
+          const byVariant = payload.by_variant || {};
+          if (byVariant.auto || byVariant.curated) {
+            const variantBits = [];
+            if (byVariant.auto) variantBits.push(`A ${byVariant.auto.total || 0}`);
+            if (byVariant.curated) variantBits.push(`C ${byVariant.curated.total || 0}`);
+            if (variantBits.length) parts.unshift(variantBits.join(' / '));
+          }
           if (counts.unknown) parts.push(`${counts.unknown} unknown`);
           if (counts.pending) parts.push(`${counts.pending} pending`);
           summary.textContent = parts.join(' · ');
@@ -3978,7 +4408,7 @@
         DeskCharts.clearFocus($('#niftyChart'));
         this.syncTraceFocusChip();
       }
-      const items = this.filterTraces(all, this.traceFilter);
+      const items = this.filterTraces(all, this.traceFilter, track);
       this.renderTraceRows(host, items, all.length, {
         viewable: true,
         selectedId: this.selectedTraceId,
@@ -3987,9 +4417,10 @@
       this.syncTraceFocusChip();
     },
 
-    filterTraces(items, filter) {
+    filterTraces(items, filter, track = 'all') {
       const query = filter || 'all';
       return (items || []).filter((trace) => {
+        if (track !== 'all' && String(trace.variant || 'auto') !== track) return false;
         if (query === 'all') return true;
         if (query === 'pass') return trace.result === 'PASS';
         if (query === 'block') return trace.result === 'BLOCK';
@@ -4025,7 +4456,8 @@
           const trigger = p2.trigger || {};
           const end = p2.end || {};
           const breakout = p2.breakout || {};
-          const bits = [`Viewing #${String(trace.seq || 0).padStart(2, '0')} ${trace.side}`];
+          const variant = String(trace.variant || 'auto') === 'curated' ? 'CURATED' : 'AUTO';
+          const bits = [`${variant} · Viewing #${String(trace.seq || 0).padStart(2, '0')} ${trace.side}`];
           if (trigger.time) bits.push(`trigger ${trigger.time}`);
           else if (end.time) bits.push(`${end.kind || 'end'} ${end.time}`);
           else if (breakout.time) bits.push(`breakout ${breakout.time}`);
@@ -4048,6 +4480,8 @@
       const p3 = trace.phase3 || {};
       const paper = trace.paper || null;
       const side = String(trace.side || '').toUpperCase();
+      const variant = String(trace.variant || 'auto');
+      const variantLabel = variant === 'curated' ? 'CURATED' : 'AUTO';
       const sideClass = side === 'CE' ? 'ce' : 'pe';
       const result = String(trace.result || 'PENDING');
       const tone = String(trace.result_tone || '').toLowerCase();
@@ -4134,6 +4568,7 @@
         <div class="trace-row-head">
           <span class="trace-seq">#${esc(seq)}</span>
           <span class="trace-side ${sideClass}">${esc(side)}</span>
+          <span class="track-badge ${esc(variant)}" title="${esc(variantLabel)} levels">${esc(variantLabel)}</span>
           <span class="trace-range">${esc(range)}</span>
           <span class="trace-result ${esc(tone)}">${esc(resultBits.join(' · '))}</span>
           ${viewButton}
@@ -4157,7 +4592,7 @@
         return;
       }
       const header = [
-        'date', 'id', 'seq', 'side', 'result',
+        'date', 'id', 'seq', 'side', 'variant', 'result',
         'phase1_level', 'phase1_tag', 'phase1_kind', 'phase1_support', 'phase1_resistance', 'phase1_levels',
         'phase2_breakout', 'phase2_breakout_epoch', 'phase2_armed', 'phase2_armed_epoch', 'phase2_trigger', 'phase2_trigger_epoch', 'phase2_trigger_level', 'phase2_trigger_basis', 'phase2_outcome', 'phase2_wick', 'phase2_end', 'phase2_end_epoch',
         'phase3_gate', 'phase3_source', 'phase3_observed_at', 'phase3_strike', 'phase3_diff', 'phase3_threshold', 'phase3_reason',
@@ -4174,7 +4609,7 @@
         const wick = p2.wick || {};
         const end = p2.end || {};
         return [
-          trace.date, trace.id, trace.seq, trace.side, trace.result,
+          trace.date, trace.id, trace.seq, trace.side, trace.variant || 'auto', trace.result,
           p1.level, p1.tag, p1.kind, p1.support, p1.resistance, p1.level_count,
           breakout.time, breakout.epoch, armed.time, armed.epoch, trigger.time, trigger.epoch, p2.trigger_level, trace.trigger_basis, p2.outcome, wick.text, end.text, end.epoch,
           p3.gate, p3.source, p3.observed_at, p3.strike, p3.diff, p3.threshold, p3.reason,
@@ -4323,13 +4758,39 @@
     },
 
     renderPaper(paper) {
+      this.renderPaperPanel('', paper || {});
+    },
+
+    renderPaperTracks(trackMap) {
+      const autoPaper = trackMap.auto?.paper || {};
+      const curatedPaper = trackMap.curated?.paper || {};
+      this.renderPaperPanel('', autoPaper);
+      this.renderPaperPanel('curated', curatedPaper);
+      const bits = [];
+      if (trackMap.auto) bits.push(`A ${isFinite(Number(autoPaper.realized_r)) ? fmt.r(Number(autoPaper.realized_r)) : '—'}`);
+      if (trackMap.curated) bits.push(`C ${isFinite(Number(curatedPaper.realized_r)) ? fmt.r(Number(curatedPaper.realized_r)) : '—'}`);
+      const chip = $('#paperPnlChip');
+      if (chip) {
+        chip.textContent = `P&L: ${bits.join(' · ') || '—'}`;
+        const a = Number(autoPaper.realized_r);
+        const c = Number(curatedPaper.realized_r);
+        chip.className = `soft-pill ${(a >= 0 && c >= 0) ? 'pos' : (a < 0 && c < 0) ? 'neg' : ''}`.trim();
+      }
+    },
+
+    renderPaperPanel(prefix, paper) {
+      const idFor = (name) => (prefix ? `${prefix}${name.charAt(0).toUpperCase()}${name.slice(1)}` : name);
       const open = paper.open_trade;
       const realized = Number(paper.realized_r);
-      setTonedText('paperOpen', open ? `${open.side} @ ${niftyNumber(open.entry, 2)}` : '—');
-      setTonedText('paperRealized', isFinite(realized) ? fmt.r(realized) : '—', isFinite(realized) ? (realized >= 0 ? 'pos' : 'neg') : '');
-      setTonedText('paperClosed', paper.closed_trades != null ? String(paper.closed_trades) : '—');
-      setTonedText('paperPnlChip', `P&L: ${isFinite(realized) ? fmt.r(realized) : '—'}`, isFinite(realized) ? (realized >= 0 ? 'pos' : 'neg') : '');
-      const host = $('#paperRecent');
+      setTonedText(idFor('paperOpen'), open ? `${open.side} @ ${niftyNumber(open.entry, 2)}` : '—');
+      setTonedText(idFor('paperRealized'), isFinite(realized) ? fmt.r(realized) : '—', isFinite(realized) ? (realized >= 0 ? 'pos' : 'neg') : '');
+      setTonedText(idFor('paperClosed'), paper.closed_trades != null ? String(paper.closed_trades) : '—');
+      setTonedText(
+        prefix ? idFor('paperR') : 'paperAutoR',
+        isFinite(realized) ? fmt.r(realized) : '—',
+        isFinite(realized) ? (realized >= 0 ? 'pos' : 'neg') : '',
+      );
+      const host = $(`#${idFor('paperRecent')}`);
       if (host) {
         if (open) {
           host.innerHTML = `<div class="paper-recent">
@@ -4349,7 +4810,7 @@
           host.innerHTML = '<div class="paper-recent"><div class="pr-rows"><span class="muted">No paper trades in this session yet.</span></div></div>';
         }
       }
-      const equityHost = $('#paperEquity');
+      const equityHost = $(`#${idFor('paperEquity')}`);
       if (equityHost) {
         const trades = paper.trades || [];
         let running = 0;

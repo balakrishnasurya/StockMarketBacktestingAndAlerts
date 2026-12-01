@@ -44,7 +44,9 @@ def live_payload(
     }
 
 
-def trigger_event(side="CE", time="10:30", price=25_432.1, level=25_400.0) -> dict:
+def trigger_event(
+    side="CE", time="10:30", price=25_432.1, level=25_400.0, variant="auto"
+) -> dict:
     return {
         "time": time,
         "kind": "trigger",
@@ -53,12 +55,21 @@ def trigger_event(side="CE", time="10:30", price=25_432.1, level=25_400.0) -> di
         "status": "trigger",
         "level": level,
         "price": price,
+        "variant": variant,
     }
 
 
-def trace_item(side="CE", time="10:30", entry=25_432.1, gate="PASS", paper=True) -> dict:
+def trace_item(
+    side="CE",
+    time="10:30",
+    entry=25_432.1,
+    gate="PASS",
+    paper=True,
+    variant="auto",
+) -> dict:
     item = {
         "side": side,
+        "variant": variant,
         "phase1": {"level": 25_400.0, "tag": "R3", "kind": "resistance"},
         "phase2": {"trigger": {"time": time, "entry": entry}},
         "phase3": {
@@ -128,6 +139,67 @@ def test_extract_triggers_only_trigger_events():
         ("PE", "11:05"),
     ]
     assert triggers[0]["trace"]["phase1"]["tag"] == "R3"
+
+
+def test_extract_triggers_tags_variants_and_keys():
+    payload = live_payload(
+        events=[
+            trigger_event("CE", "10:30", variant="auto"),
+            trigger_event("CE", "10:30", variant="curated"),
+        ],
+        traces=[
+            trace_item("CE", "10:30", variant="auto"),
+            trace_item("CE", "10:30", variant="curated"),
+        ],
+    )
+    triggers = nifty_notifier.extract_triggers(payload)
+    assert [item["variant"] for item in triggers] == ["auto", "curated"]
+    keys = [nifty_notifier.trigger_key(item) for item in triggers]
+    assert len(set(keys)) == 2
+    assert "|curated|" in keys[1]
+    assert triggers[1]["trace"] is not None
+    text = nifty_notifier.format_trigger(triggers[1], payload)
+    assert "CURATED" in text
+    assert "NIFTY CE TRIGGER" in text
+
+
+def test_two_tracks_send_two_messages(notify_env):
+    now = datetime(2026, 11, 29, 10, 36, tzinfo=IST)
+    payload = live_payload(
+        events=[
+            trigger_event("CE", "10:30", variant="auto"),
+            trigger_event("CE", "10:30", variant="curated"),
+        ],
+        traces=[
+            trace_item("CE", "10:30", variant="auto"),
+            trace_item("CE", "10:30", variant="curated"),
+        ],
+    )
+    recorder = Recorder()
+    result = nifty_notifier.check(now=now, payload=payload, send=recorder)
+    assert result["sent"] == 2
+    assert len(recorder.sent) == 2
+    assert "AUTO" in recorder.sent[0]
+    assert "CURATED" in recorder.sent[1]
+
+
+def test_old_trigger_is_marked_stale_not_sent(notify_env):
+    now = datetime(2026, 11, 29, 11, 30, tzinfo=IST)
+    first_payload = live_payload(
+        events=[trigger_event("CE", "10:30")],
+        traces=[trace_item("CE", "10:30")],
+    )
+    first = nifty_notifier.check(now=now, payload=first_payload, send=Recorder())
+    assert first["sent"] == 0
+    assert first["seeded"] == 1
+
+    old_payload = live_payload(
+        events=[trigger_event("PE", "10:40", price=25_300.0, level=25_350.0)],
+        traces=[trace_item("PE", "10:40", entry=25_300.0)],
+    )
+    result = nifty_notifier.check(now=now, payload=old_payload, send=Recorder())
+    assert result["stale"] == 1
+    assert result["sent"] == 0
 
 
 def test_format_trigger_contains_levels_and_gate():
@@ -248,6 +320,7 @@ def test_disabled_and_unconfigured_short_circuit(notify_env, monkeypatch):
 def test_real_live_payload_exposes_an_extractable_trigger(monkeypatch, tmp_path):
     """Guard the contract with services.nifty_desk: events + traces line up."""
     import services.nifty_desk as desk
+    import services.nifty_levels as levels_mod
     import services.nifty_trace as trace_mod
     from test_nifty_desk import _synthetic_days
 
@@ -256,6 +329,9 @@ def test_real_live_payload_exposes_an_extractable_trigger(monkeypatch, tmp_path)
     monkeypatch.setattr(desk, "_market_open", lambda now=None: False)
     monkeypatch.setattr(desk, "_cached_vix_close", lambda: 12.5)
     monkeypatch.setattr(trace_mod, "TRACE_STORE_FILE", tmp_path / "traces.json")
+    monkeypatch.setattr(
+        levels_mod, "LEVELS_STORE_FILE", tmp_path / "nifty_levels.json"
+    )
     frame = _synthetic_days(days=6, seed=1)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
 

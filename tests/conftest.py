@@ -41,6 +41,9 @@ def isolated_state(tmp_path, monkeypatch):
     }
     for attr, path in paths.items():
         monkeypatch.setattr(store, attr, path)
+    from services import nifty_levels
+
+    monkeypatch.setattr(nifty_levels, "LEVELS_STORE_FILE", tmp_path / "nifty_levels.json")
     monkeypatch.setattr(nifty_notifier, "STATE_FILE", tmp_path / "nifty_telegram_state.json")
     monkeypatch.setattr(telegram, "LOG_FILE", tmp_path / "telegram_log.json")
     monkeypatch.setattr(store, "DEFAULT_WATCHLIST", ["RELIANCE", "INFY"])

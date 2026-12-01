@@ -25,16 +25,21 @@ from services.common import iso, ist_now, read_json, write_json
 from services.store import load_settings
 
 STATE_FILE = STATE_DIR / "nifty_telegram_state.json"
-STATE_VERSION = 1
+STATE_VERSION = 2
 MAX_SESSIONS = 10
 MAX_SEEN_PER_SESSION = 500
 FIRST_RUN_GRACE_MINUTES = 10
+# A trigger older than this is never sent, even if it is new to the store.
+# This suppresses retroactive alerts after a Curated level edit/enable.
+STALE_TRIGGER_MINUTES = 15
 
 _CHECK_LOCK = threading.Lock()
 
 CE = "CE"
 PE = "PE"
 SIDES = {CE, PE}
+
+TRACK_LABELS = {"auto": "AUTO", "curated": "CURATED"}
 
 
 # ── Small helpers ────────────────────────────────────────────────────────
@@ -90,6 +95,9 @@ def _load_state() -> dict:
     data = read_json(STATE_FILE, None)
     if not isinstance(data, dict) or not isinstance(data.get("sessions"), dict):
         return _state_empty()
+    # Older builds wrote version-less per-track keys; keep the sessions but
+    # stamp the current version so the next save upgrades the file.
+    data["version"] = STATE_VERSION
     return data
 
 
@@ -135,13 +143,15 @@ def extract_triggers(payload: dict, now: datetime | None = None) -> list[dict]:
         side = str(event.get("side") or "").strip().upper()
         if side not in SIDES:
             continue
+        variant = str(event.get("variant") or "auto").strip().lower() or "auto"
         stamp = str(event.get("time") or "").strip()
         price = _finite(event.get("price"))
         level = _finite(event.get("level"))
-        trace = _match_trace(trace_items, side, stamp, price)
+        trace = _match_trace(trace_items, side, stamp, price, variant)
         triggers.append(
             {
                 "side": side,
+                "variant": variant,
                 "time": stamp,
                 "session": session,
                 "price": price,
@@ -154,14 +164,32 @@ def extract_triggers(payload: dict, now: datetime | None = None) -> list[dict]:
 
 
 def trigger_key(trigger: dict) -> str:
+    variant = str(trigger.get("variant") or "auto")
+    return (
+        f"{trigger.get('session')}|{variant}|"
+        f"{trigger.get('side')}|{trigger.get('time')}"
+    )
+
+
+def _legacy_trigger_key(trigger: dict) -> str:
+    """Pre-variant dedupe key, still consulted so an upgrade cannot resend."""
     return f"{trigger.get('session')}|{trigger.get('side')}|{trigger.get('time')}"
 
 
-def _match_trace(items: list[dict], side: str, stamp: str, price: float | None) -> dict | None:
-    """Find the trace item for a trigger event (same side, bar and entry)."""
+def _match_trace(
+    items: list[dict],
+    side: str,
+    stamp: str,
+    price: float | None,
+    variant: str = "auto",
+) -> dict | None:
+    """Find the trace item for a trigger event (same variant, side, bar, entry)."""
     candidates = []
     for item in items:
         if not isinstance(item, dict) or str(item.get("side") or "") != side:
+            continue
+        item_variant = str(item.get("variant") or "auto").strip().lower() or "auto"
+        if item_variant != variant:
             continue
         phase2 = item.get("phase2") or {}
         trigger = phase2.get("trigger") if isinstance(phase2, dict) else None
@@ -240,12 +268,14 @@ def format_trigger(trigger: dict, payload: dict | None = None) -> str:
     payload = payload or {}
     side = str(trigger.get("side") or "").upper()
     emoji = "🟢" if side == CE else "🔴"
+    variant = str(trigger.get("variant") or "auto").strip().lower() or "auto"
+    track_label = TRACK_LABELS.get(variant, variant.upper())
     stamp = str(trigger.get("time") or "")
     price = _num(trigger.get("price"))
     level = _num(trigger.get("level"))
     tag = _tag(trigger)
 
-    lines = [f"{emoji} <b>NIFTY {side} TRIGGER</b>"]
+    lines = [f"{emoji} <b>NIFTY {side} TRIGGER · {track_label}</b>"]
     head = []
     if price:
         head.append(f"Entry <b>{price}</b>")
@@ -313,6 +343,7 @@ def check(
         "triggers": 0,
         "sent": 0,
         "seeded": 0,
+        "stale": 0,
         "skipped": "",
         "error": None,
     }
@@ -368,7 +399,7 @@ def check(
         sender = send or telegram.send_message
         for trigger in triggers:
             key = trigger_key(trigger)
-            if key in seen:
+            if key in seen or _legacy_trigger_key(trigger) in seen:
                 continue
             # ``time`` is the bar's start label; the desk confirms on the close.
             confirmed_at = datetime.fromisoformat(trigger["event_at"]) + timedelta(
@@ -384,6 +415,16 @@ def check(
                     "price": trigger.get("price"),
                 }
                 result["seeded"] += 1
+                continue
+            if age_minutes > STALE_TRIGGER_MINUTES:
+                # A retroactive re-simulation (curated edit / track enable) can
+                # surface triggers from earlier bars. Mark them seen, never send.
+                seen[key] = {
+                    "at": iso(now),
+                    "status": "stale",
+                    "price": trigger.get("price"),
+                }
+                result["stale"] += 1
                 continue
 
             text = format_trigger(trigger, payload)
@@ -432,6 +473,7 @@ def status() -> dict:
             "enabled": bool(settings.get("nifty_telegram_enabled")),
             "interval_minutes": int(settings.get("nifty_notify_interval_minutes") or 1),
             "basis": _normalise_basis(settings.get("nifty_notify_basis")),
+            "tracks": list(settings.get("nifty_level_tracks") or ["auto"]),
             "last_check": (latest or {}).get("last_check"),
             "last_sent": (latest or {}).get("last_sent"),
             "session": max(sessions) if sessions else None,
@@ -443,6 +485,7 @@ def status() -> dict:
             "enabled": False,
             "interval_minutes": 1,
             "basis": "intrabar",
+            "tracks": ["auto"],
             "last_check": None,
             "last_sent": None,
             "session": None,
@@ -452,7 +495,9 @@ def status() -> dict:
 
 __all__ = [
     "FIRST_RUN_GRACE_MINUTES",
+    "STALE_TRIGGER_MINUTES",
     "STATE_FILE",
+    "TRACK_LABELS",
     "check",
     "extract_triggers",
     "format_trigger",

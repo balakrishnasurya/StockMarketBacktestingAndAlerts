@@ -22,6 +22,7 @@ from services import (
     charts,
     dashboard_service,
     journal_service,
+    nifty_levels,
     nifty_notifier,
     pnl_service,
     scan as scan_service,
@@ -319,6 +320,8 @@ def api_save_settings():
         patch["tracked_strategies"] = [
             str(sid) for sid in payload["tracked_strategies"] if str(sid) in ids
         ]
+    if "nifty_level_tracks" in payload:
+        patch["nifty_level_tracks"] = payload["nifty_level_tracks"]
     settings = save_settings(patch)
     return jsonify(
         {
@@ -802,6 +805,7 @@ def api_nifty_live():
         or request.args.get("threshold")
         or "12"
     )
+    tracks = request.args.get("tracks")
     try:
         return jsonify(
             json_safe(
@@ -809,6 +813,7 @@ def api_nifty_live():
                     force=force,
                     trigger_basis=trigger_basis,
                     oi_threshold=oi_threshold,
+                    tracks=tracks,
                 )
             )
         )
@@ -853,6 +858,186 @@ def api_nifty_reload():
     except Exception:
         pass
     return api_nifty_live()
+
+
+# ── NIFTY Phase-1 curated levels ──────────────────────────────────────
+
+
+def _levels_context(payload: dict | None = None):
+    module = _nifty_module()
+    if isinstance(module, Exception):
+        return None, _error("Nifty desk backend is not available yet.", 503)
+    data = payload or {}
+    spot = data.get("spot")
+    try:
+        spot_value = float(spot) if spot not in (None, "") else None
+    except (TypeError, ValueError):
+        spot_value = None
+    try:
+        context = module.levels_context(
+            session_date=data.get("session") or request.args.get("session"),
+            spot=spot_value,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return None, _error(exc, 500)
+    if not context.get("ok"):
+        return None, _error(context.get("error") or "Levels are unavailable.", 400)
+    return context, None
+
+
+def _levels_response(result: dict, context: dict):
+    if not isinstance(result, dict) or not result.get("ok"):
+        return (
+            jsonify(
+                json_safe(
+                    result
+                    or {"ok": False, "error": "The level update failed."}
+                )
+            ),
+            400,
+        )
+    state = nifty_levels.levels_state(
+        context["session"], context["ladder"], context["spot"]
+    )
+    payload = dict(result)
+    payload["levels_state"] = state
+    return jsonify(json_safe(payload))
+
+
+@app.get("/api/nifty/levels")
+def api_nifty_levels():
+    context, error = _levels_context()
+    if error is not None:
+        return error
+    state = nifty_levels.levels_state(
+        context["session"], context["ladder"], context["spot"]
+    )
+    return jsonify(
+        json_safe({"ok": True, **state, "source": context.get("source")})
+    )
+
+
+@app.post("/api/nifty/levels/seed")
+def api_nifty_levels_seed():
+    payload = _payload()
+    context, error = _levels_context(payload)
+    if error is not None:
+        return error
+    return _levels_response(
+        nifty_levels.seed_session(
+            context["session"],
+            context["ladder"],
+            force=bool(payload.get("force")),
+        ),
+        context,
+    )
+
+
+@app.post("/api/nifty/levels/lock")
+def api_nifty_levels_lock():
+    payload = _payload()
+    context, error = _levels_context(payload)
+    if error is not None:
+        return error
+    return _levels_response(
+        nifty_levels.lock_level(
+            context["session"],
+            str(payload.get("id") or ""),
+            bool(payload.get("locked")),
+        ),
+        context,
+    )
+
+
+@app.post("/api/nifty/levels/update")
+def api_nifty_levels_update():
+    payload = _payload()
+    context, error = _levels_context(payload)
+    if error is not None:
+        return error
+    return _levels_response(
+        nifty_levels.update_level(
+            context["session"],
+            str(payload.get("id") or ""),
+            price=payload.get("price"),
+            tag=payload.get("tag"),
+            note=payload.get("note"),
+            spot=context.get("spot"),
+        ),
+        context,
+    )
+
+
+@app.post("/api/nifty/levels/add")
+def api_nifty_levels_add():
+    payload = _payload()
+    context, error = _levels_context(payload)
+    if error is not None:
+        return error
+    return _levels_response(
+        nifty_levels.add_level(
+            context["session"],
+            payload.get("price"),
+            tag=payload.get("tag"),
+            note=str(payload.get("note") or ""),
+            spot=context.get("spot"),
+        ),
+        context,
+    )
+
+
+@app.post("/api/nifty/levels/remove")
+def api_nifty_levels_remove():
+    payload = _payload()
+    context, error = _levels_context(payload)
+    if error is not None:
+        return error
+    return _levels_response(
+        nifty_levels.remove_level(
+            context["session"], str(payload.get("id") or "")
+        ),
+        context,
+    )
+
+
+@app.post("/api/nifty/levels/restore")
+def api_nifty_levels_restore():
+    payload = _payload()
+    context, error = _levels_context(payload)
+    if error is not None:
+        return error
+    return _levels_response(
+        nifty_levels.restore_level(
+            context["session"],
+            str(payload.get("id") or ""),
+            context["ladder"],
+        ),
+        context,
+    )
+
+
+@app.post("/api/nifty/levels/sync")
+def api_nifty_levels_sync():
+    payload = _payload()
+    context, error = _levels_context(payload)
+    if error is not None:
+        return error
+    return _levels_response(
+        nifty_levels.sync_session(context["session"], context["ladder"]),
+        context,
+    )
+
+
+@app.post("/api/nifty/levels/reset")
+def api_nifty_levels_reset():
+    payload = _payload()
+    context, error = _levels_context(payload)
+    if error is not None:
+        return error
+    return _levels_response(
+        nifty_levels.reset_session(context["session"]),
+        context,
+    )
 
 
 # ── Telegram notifications (NIFTY Live Desk CE/PE triggers) ────────────

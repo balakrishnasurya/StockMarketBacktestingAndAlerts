@@ -45,7 +45,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from datetime import date, time as dtime
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -252,13 +252,27 @@ class Anchors:
 
 @dataclass
 class Level:
-    """One accepted Phase-1 level."""
+    """One accepted Phase-1 level.
+
+    The first five fields are the geometry produced by :class:`LadderBuilder`.
+    The optional fields are populated by the curated-level store
+    (:mod:`services.nifty_levels`) so a level can carry its identity, its
+    origin (``auto`` or ``manual``), a lock and a human note into the chart,
+    the Phase-2 stream and the setup traces.
+    """
 
     price: float
     tag: str
     depth: int
     touches: int
     major: bool
+    id: str = ""
+    source: str = "auto"
+    origin: str = "auto"
+    origin_id: str | None = None
+    origin_price: float | None = None
+    locked: bool = False
+    note: str = ""
 
 
 @dataclass
@@ -1055,6 +1069,7 @@ class Signal:
     pullback_idx: int
     entry_timing: str
     oi: OIResult | None = None
+    variant: str = "auto"
 
     def to_dict(self) -> dict:
         return {
@@ -1070,6 +1085,7 @@ class Signal:
             "pullback_idx": self.pullback_idx,
             "entry_timing": self.entry_timing,
             "oi": self.oi.to_dict() if self.oi else None,
+            "variant": self.variant,
         }
 
 
@@ -1160,10 +1176,19 @@ def simulate_patterns(
     builder: LadderBuilder | None = None,
     *,
     track_states: bool = False,
+    variant: str = "auto",
+    ladder_overrides: Mapping[date, Ladder] | None = None,
 ) -> PatternResult:
-    """Replay Phase 1 + Phase 2 (+ Phase 3) bar by bar over closed candles."""
+    """Replay Phase 1 + Phase 2 (+ Phase 3) bar by bar over closed candles.
+
+    ``variant`` tags every :class:`Signal` (``auto`` or ``curated``) so the
+    desk can run two independent tracks over the same candles. ``ladder_overrides``
+    replaces the builder's ladder for a session date, which is how the curated
+    track re-simulates a day with user-edited levels.
+    """
     cfg = config or Nifty3PConfig()
     builder = builder or LadderBuilder(df, cfg)
+    overrides = ladder_overrides or {}
     frame = builder.frame
     if frame.empty:
         return PatternResult([], 0, 0, {}, None, 0)
@@ -1216,7 +1241,12 @@ def simulate_patterns(
             ce_pb_high = ce_pb_low = float("nan")
             pe_pb_high = pe_pb_low = float("nan")
             ce_cool = pe_cool = 0
-            if build_window_start is None or times.iloc[i] >= build_window_start:
+            override = overrides.get(bar_date)
+            if override is not None:
+                ladder = override
+                ladders[bar_date] = ladder
+                last_ladder = ladder
+            elif build_window_start is None or times.iloc[i] >= build_window_start:
                 ladder = builder.build(i)
                 ladders[bar_date] = ladder
                 last_ladder = ladder
@@ -1227,7 +1257,8 @@ def simulate_patterns(
             # Pine skips the ladder build outside its "last N days" window.
             if build_window_start is not None and times.iloc[i] < build_window_start:
                 continue
-            ladder = builder.build(i)
+            override = overrides.get(bar_date)
+            ladder = override if override is not None else builder.build(i)
             ladders[bar_date] = ladder
             last_ladder = ladder
 
@@ -1304,6 +1335,7 @@ def simulate_patterns(
                                 pullback_idx=ce_pb_bar,
                                 entry_timing=str(cfg.entry_timing),
                                 oi=oi if cfg.oi_mode != OI_MODE_OFF else None,
+                                variant=variant,
                             )
                         )
                         ce_signal_this = True
@@ -1395,6 +1427,7 @@ def simulate_patterns(
                                 pullback_idx=pe_pb_bar,
                                 entry_timing=str(cfg.entry_timing),
                                 oi=oi if cfg.oi_mode != OI_MODE_OFF else None,
+                                variant=variant,
                             )
                         )
                         pe_signal_this = True
@@ -1705,6 +1738,7 @@ class Trade:
     mae_points: float
     bars_held: int
     level: float
+    variant: str = "auto"
 
     def to_dict(self) -> dict:
         return {
@@ -1724,6 +1758,7 @@ class Trade:
             "mae_points": round(self.mae_points, 2),
             "bars_held": self.bars_held,
             "level": round(self.level, 2),
+            "variant": self.variant,
         }
 
 
@@ -1847,6 +1882,7 @@ def _exit_for_signal(
         mae_points=float(mae),
         bars_held=max(0, exit_i - entry_i),
         level=signal.level,
+        variant=str(getattr(signal, "variant", "auto") or "auto"),
     )
 
 

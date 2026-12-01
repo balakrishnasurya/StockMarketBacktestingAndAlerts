@@ -20,6 +20,7 @@ of raising. Successful intraday fetches are appended to the local CSV cache
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import threading
 import time
@@ -53,6 +54,7 @@ from nifty_three_phase import (
     OI_MODE_LADDER,
     OI_MODE_OFF,
     Ladder,
+    LadderBuilder,
     Nifty3PConfig,
     OIRow,
     PhaseState,
@@ -63,11 +65,14 @@ from nifty_three_phase import (
     simulate_patterns,
     simulate_trade_outcomes,
 )
+from services import nifty_levels
 from services.nifty_trace import (
     build_setup_traces,
     empty_trace_payload,
     merge_live_traces,
+    trace_counts,
 )
+from services.store import load_settings
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Constants
@@ -84,6 +89,13 @@ DOWN = "#ef4444"
 AMBER = "#f59e0b"
 BLUE = "#38bdf8"
 PURPLE = "#a78bfa"
+MANUAL = "#f472b6"
+
+TRACK_AUTO = "auto"
+TRACK_CURATED = "curated"
+TRACK_ORDER = (TRACK_AUTO, TRACK_CURATED)
+TRACK_LABELS = {TRACK_AUTO: "Auto", TRACK_CURATED: "Curated"}
+TRACK_SHORT = {TRACK_AUTO: "A", TRACK_CURATED: "C"}
 
 DEFAULT_OI_THRESHOLD = 7.0
 DEFAULT_OI_BAND = 100.0
@@ -106,6 +118,7 @@ SYNTHETIC_STRIKES_EACH_SIDE = 8
 
 _CHAIN_ERROR_RETRY_SECONDS = 120.0
 _EXPIRY_ERROR_RETRY_SECONDS = 120.0
+_LIVE_OI_MAX_AGE_SECONDS = 600.0
 
 _SYNTHETIC_DAYS = 5
 _SYNTHETIC_SEED = 11
@@ -163,6 +176,7 @@ _PATTERN_CACHE: dict[Any, tuple[Any, float]] = {}
 _REPLAY_CACHE: dict[str, dict] = {}
 _SESSION_META_CACHE: dict[Any, list[dict]] = {}
 _SYNTHETIC_FRAME_CACHE: dict[str, pd.DataFrame] = {}
+_LADDER_CACHE: dict[Any, Ladder] = {}
 
 # Last successful intraday fetch for the live desk. Keeping it in memory lets
 # the desk show the current session after market close (and after a restart)
@@ -311,11 +325,81 @@ def _epoch(ts: Any) -> int:
 def _frame_signature(frame: pd.DataFrame | None) -> tuple:
     if frame is None or len(frame) == 0:
         return ("empty",)
+    # Upstox may revise a bar without changing its timestamp or the number of
+    # rows. Include OHLCV content so cached phases and ladders cannot survive
+    # a corrected candle.
+    columns = [key for key in ("timestamp", "open", "high", "low", "close", "volume") if key in frame]
+    row_hashes = pd.util.hash_pandas_object(frame[columns], index=False).to_numpy()
+    content_hash = hashlib.blake2b(row_hashes.tobytes(), digest_size=16).hexdigest()
     return (
         str(frame["timestamp"].iloc[0]),
         str(frame["timestamp"].iloc[-1]),
         int(len(frame)),
+        content_hash,
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Phase-1 tracks
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _normalise_tracks(value: Any = None) -> list[str]:
+    """Enabled Phase-1 tracks; read from settings when not supplied."""
+    if value is None:
+        value = load_settings().get("nifty_level_tracks")
+    return nifty_levels.normalise_tracks(value)
+
+
+def _empty_levels_state() -> dict:
+    return {
+        "session": None,
+        "revision": 0,
+        "seeded": False,
+        "seeded_at": None,
+        "spot": None,
+        "auto": {"count": 0, "items": []},
+        "curated": {
+            "count": 0,
+            "items": [],
+            "removed": [],
+            "seeded": False,
+        },
+        "counts": {
+            "auto": 0,
+            "curated": 0,
+            "manual": 0,
+            "locked": 0,
+            "edited": 0,
+            "removed": 0,
+        },
+    }
+
+
+def _auto_ladder_for(frame: pd.DataFrame | None, session_date: date | None) -> Ladder | None:
+    """Build (and cache) the Auto ladder at a session's first bar.
+
+    This mirrors what ``simulate_patterns`` builds on the date change, so the
+    curated store can seed from the exact ladder the Auto track uses.
+    """
+    if frame is None or frame.empty or session_date is None:
+        return None
+    key = (_frame_signature(frame), str(session_date))
+    with _CACHE_LOCK:
+        hit = _LADDER_CACHE.get(key)
+        if hit is not None:
+            return hit
+    positions = np.flatnonzero(
+        (frame["timestamp"].dt.date == session_date).to_numpy()
+    )
+    if not len(positions):
+        return None
+    cfg = Nifty3PConfig(oi_mode=OI_MODE_OFF)
+    builder = LadderBuilder(frame, cfg)
+    ladder = builder.build(int(positions[0]))
+    with _CACHE_LOCK:
+        _cache_put(_LADDER_CACHE, key, ladder, limit=8)
+    return ladder
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -887,6 +971,8 @@ def _chain_payload(
 
 
 def _level_color(level: Any) -> str:
+    if str(getattr(level, "origin", "auto") or "auto") == "manual":
+        return MANUAL
     if bool(getattr(level, "major", False)):
         return AMBER
     tag = str(getattr(level, "tag", ""))
@@ -897,7 +983,13 @@ def _level_color(level: Any) -> str:
     return "#14b8a6"
 
 
-def _level_dicts(ladder: Ladder | None, spot: float | None) -> list[dict]:
+def _level_dicts(
+    ladder: Ladder | None,
+    spot: float | None,
+    *,
+    variant: str = TRACK_AUTO,
+    show_variant: bool = False,
+) -> list[dict]:
     if ladder is None or not getattr(ladder, "levels", None):
         return []
     spot_num = _finite(spot)
@@ -908,26 +1000,42 @@ def _level_dicts(ladder: Ladder | None, spot: float | None) -> list[dict]:
             continue
         if spot_num is not None and abs(price - spot_num) > 500.0:
             continue
+        tag = str(getattr(level, "tag", "") or "")
+        title = f"{tag} {price:,.2f}".strip()
+        if show_variant:
+            title = f"{TRACK_SHORT.get(variant, '')}·{title}"
+        if bool(getattr(level, "locked", False)):
+            title = f"{title} 🔒"
         levels.append(
             {
                 "price": round(price, 2),
                 "color": _level_color(level),
-                "title": f"{getattr(level, 'tag', '')} {price:,.2f}".strip(),
-                "style": "solid",
+                "title": title,
+                "style": "dashed" if variant == TRACK_CURATED else "solid",
+                "variant": variant,
+                "locked": bool(getattr(level, "locked", False)),
+                "source": str(getattr(level, "source", variant) or variant),
+                "origin": str(getattr(level, "origin", "auto") or "auto"),
             }
         )
     levels.sort(key=lambda item: item["price"])
     return levels
 
 
-def _trade_levels(open_trade: Trade | None) -> list[dict]:
+def _trade_levels(
+    open_trade: Trade | None,
+    *,
+    variant: str = TRACK_AUTO,
+    show_variant: bool = False,
+) -> list[dict]:
     if open_trade is None:
         return []
+    prefix = f"{TRACK_SHORT.get(variant, '')}·" if show_variant else ""
     levels: list[dict] = []
     for value, color, title in (
-        (open_trade.entry, BLUE, f"{open_trade.side} entry"),
-        (open_trade.stop, DOWN, "SL"),
-        (open_trade.target, UP, "Target"),
+        (open_trade.entry, BLUE, f"{prefix}{open_trade.side} entry"),
+        (open_trade.stop, DOWN, f"{prefix}SL"),
+        (open_trade.target, UP, f"{prefix}Target"),
     ):
         price = _finite(value)
         if price is None:
@@ -938,15 +1046,21 @@ def _trade_levels(open_trade: Trade | None) -> list[dict]:
                 "color": color,
                 "title": title,
                 "style": "dashed",
+                "variant": variant,
             }
         )
     return levels
 
 
 def _markers_for_signals(
-    signals: Sequence[Signal], times: set[int]
+    signals: Sequence[Signal],
+    times: set[int],
+    *,
+    variant: str = TRACK_AUTO,
+    show_variant: bool = False,
 ) -> list[dict]:
     markers: list[dict] = []
+    label = TRACK_SHORT.get(variant, "")
     for signal in signals or []:
         try:
             stamp = _epoch(signal.signal_time)
@@ -954,13 +1068,20 @@ def _markers_for_signals(
             continue
         if stamp not in times:
             continue
+        if variant == TRACK_CURATED:
+            shape = "circle" if signal.side == CE else "square"
+        else:
+            shape = "arrowUp" if signal.side == CE else "arrowDown"
         markers.append(
             {
                 "time": int(stamp),
                 "position": "belowBar" if signal.side == CE else "aboveBar",
                 "color": UP if signal.side == CE else DOWN,
-                "shape": "arrowUp" if signal.side == CE else "arrowDown",
-                "text": str(signal.side),
+                "shape": shape,
+                "text": (
+                    f"{signal.side}·{label}" if show_variant and label else str(signal.side)
+                ),
+                "variant": variant,
             }
         )
     markers.sort(key=lambda item: item["time"])
@@ -969,13 +1090,17 @@ def _markers_for_signals(
 
 def _chart_payload(
     candles: pd.DataFrame,
-    ladder: Ladder | None,
-    signals: Sequence[Signal],
+    tracks: Sequence[dict],
     *,
     spot: float | None = None,
-    open_trade: Trade | None = None,
+    multi: bool = False,
 ) -> dict:
-    """Lightweight chart payload: candles, volume, level lines and markers."""
+    """Lightweight chart payload shared by the enabled Phase-1 tracks.
+
+    ``tracks`` is a sequence of ``{variant, ladder, signals, open_trade}``
+    dictionaries; every level and marker is tagged with its track so the UI
+    can style or filter them.
+    """
     empty = {
         "candles": [],
         "volume": [],
@@ -1021,9 +1146,36 @@ def _chart_payload(
     candle_rows.sort(key=lambda item: item["time"])
     volume_rows.sort(key=lambda item: item["time"])
 
-    levels = _level_dicts(ladder, spot)
-    levels.extend(_trade_levels(open_trade))
-    markers = _markers_for_signals(signals, {item["time"] for item in candle_rows})
+    times = {item["time"] for item in candle_rows}
+    levels: list[dict] = []
+    markers: list[dict] = []
+    for spec in tracks or []:
+        variant = str(spec.get("variant") or TRACK_AUTO)
+        levels.extend(
+            _level_dicts(
+                spec.get("ladder"),
+                spot,
+                variant=variant,
+                show_variant=multi,
+            )
+        )
+        levels.extend(
+            _trade_levels(
+                spec.get("open_trade"),
+                variant=variant,
+                show_variant=multi,
+            )
+        )
+        markers.extend(
+            _markers_for_signals(
+                spec.get("signals") or [],
+                times,
+                variant=variant,
+                show_variant=multi,
+            )
+        )
+    levels.sort(key=lambda item: (item["variant"], item["price"]))
+    markers.sort(key=lambda item: (item["time"], item["variant"]))
 
     return {
         "candles": candle_rows,
@@ -1441,6 +1593,7 @@ def _event(
     status: str = "",
     level: Any = None,
     price: Any = None,
+    variant: str = TRACK_AUTO,
 ) -> dict:
     return {
         "i": int(index),
@@ -1452,6 +1605,7 @@ def _event(
         "status": str(status or kind),
         "level": _round_or_none(level),
         "price": _round_or_none(price),
+        "variant": str(variant or TRACK_AUTO),
     }
 
 
@@ -1463,6 +1617,7 @@ def _events_for_states(
     *,
     start_local: int = 0,
     ladder: Ladder | None = None,
+    variant: str = TRACK_AUTO,
 ) -> list[dict]:
     """Turn state snapshots into a phase-tagged event stream.
 
@@ -1503,6 +1658,7 @@ def _events_for_states(
                 "Levels built · " + " · ".join(bits),
                 phase=1,
                 status="built",
+                variant=variant,
             )
         )
 
@@ -1528,6 +1684,7 @@ def _events_for_states(
                     status=kind,
                     level=lifecycle.get("level"),
                     price=lifecycle.get("price"),
+                    variant=variant,
                 )
             )
 
@@ -1552,9 +1709,10 @@ def _events_for_states(
                     + (f" · {reason}" if reason else ""),
                     phase=3,
                     status=verdict,
+                    variant=variant,
                 )
             )
-    events.sort(key=lambda item: (item["i"], item["time"]))
+    events.sort(key=lambda item: (item["i"], item["time"], item.get("variant", "")))
     return events
 
 
@@ -1569,6 +1727,7 @@ def _wire_events(events: Sequence[dict], limit: int = MAX_EVENTS) -> list[dict]:
             "status": str(event.get("status") or event["kind"]),
             "level": _round_or_none(event.get("level")),
             "price": _round_or_none(event.get("price")),
+            "variant": str(event.get("variant") or TRACK_AUTO),
         }
         for event in list(events)[-int(limit):]
     ]
@@ -1829,6 +1988,10 @@ def _pattern_for(
     frame: pd.DataFrame,
     purpose: str,
     trigger_basis: str = TRIGGER_BASIS_CLOSE,
+    *,
+    variant: str = TRACK_AUTO,
+    revision: int = 0,
+    ladder_overrides: Any = None,
 ) -> tuple[Any, float]:
     """Cached Phase-1/2 pattern run; returns (pattern, elapsed milliseconds).
 
@@ -1838,6 +2001,11 @@ def _pattern_for(
     the latest session's Phase-2 states are identical to a full-history run
     while the refresh is several times cheaper.
 
+    ``variant``/``revision`` keep the Auto and Curated runs in separate cache
+    entries; the curated revision bumps on every level edit, so the next poll
+    re-runs that track with the new ladder. ``ladder_overrides`` supplies the
+    curated ladder for the session being replayed.
+
     ``trigger_basis`` selects how a Phase-2 trigger is confirmed:
     ``intrabar`` uses a wick through the pullback level, ``close`` waits for
     the 5-minute close to clear it. Research/replay keep ``close``; the live
@@ -1845,7 +2013,14 @@ def _pattern_for(
     alert behaviour.
     """
     basis = _normalise_trigger_basis(trigger_basis)
-    key = (str(purpose), basis, _frame_signature(frame))
+    track = str(variant or TRACK_AUTO).strip().lower()
+    key = (
+        str(purpose),
+        basis,
+        track,
+        int(revision or 0),
+        _frame_signature(frame),
+    )
     with _CACHE_LOCK:
         hit = _PATTERN_CACHE.get(key)
         if hit is not None:
@@ -1862,7 +2037,13 @@ def _pattern_for(
     else:
         cfg = Nifty3PConfig(oi_mode=OI_MODE_OFF)
     started = time.perf_counter()
-    pattern = simulate_patterns(frame, cfg, track_states=True)
+    pattern = simulate_patterns(
+        frame,
+        cfg,
+        track_states=True,
+        variant=track,
+        ladder_overrides=ladder_overrides,
+    )
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     result = (pattern, float(elapsed_ms))
     with _CACHE_LOCK:
@@ -1940,6 +2121,7 @@ def _empty_live_payload(
             "options": [float(item) for item in LIVE_OI_THRESHOLD_OPTIONS],
             "default": DEFAULT_LIVE_OI_THRESHOLD,
             "label": "OI diff threshold (L)",
+            "usable": False,
         },
         "ticker": {
             "spot": None,
@@ -1996,6 +2178,7 @@ def live_payload(
     force: bool = False,
     trigger_basis: str = TRIGGER_BASIS_CLOSE,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
+    tracks: Any = None,
 ) -> dict:
     """Current live-desk snapshot: ticker, chart, chain, phases, paper, events.
 
@@ -2004,6 +2187,8 @@ def live_payload(
         trigger_basis: ``intrabar`` (wick break) or ``close`` (5-minute close).
         oi_threshold: live Phase-3 OI diff threshold in lakh contracts
             (12 or 15; default 12).
+        tracks: enabled Phase-1 tracks (``auto`` / ``curated``); defaults to
+            ``settings.nifty_level_tracks``.
 
     Never raises; failures are reported as ``{"ok": False, "error": ...}`` with
     the rest of the shape intact.
@@ -2011,12 +2196,15 @@ def live_payload(
     basis = _normalise_trigger_basis(trigger_basis)
     threshold = _normalise_live_oi_threshold(oi_threshold)
     try:
-        return _json_safe(_live_payload(bool(force), basis, threshold))
+        return _json_safe(
+            _live_payload(bool(force), basis, threshold, tracks=tracks)
+        )
     except Exception as exc:  # noqa: BLE001 - the API must never 500 on data
         payload = _empty_live_payload(
             f"{type(exc).__name__}: {exc}",
             trigger_basis=basis,
             oi_threshold=threshold,
+            tracks=tracks,
         )
         return _json_safe(payload)
 
@@ -2025,6 +2213,8 @@ def _live_payload(
     force: bool,
     trigger_basis: str = TRIGGER_BASIS_CLOSE,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
+    *,
+    tracks: Any = None,
 ) -> dict:
     basis = _normalise_trigger_basis(trigger_basis)
     threshold = _normalise_live_oi_threshold(oi_threshold)
@@ -2102,116 +2292,167 @@ def _live_payload(
         if len(prior):
             prev_close = _finite(prior["close"].iloc[-1])
 
-    pattern = None
-    build_ms = 0.0
-    if closed_frame is not None and len(closed_frame):
-        pattern, build_ms = _pattern_for(closed_frame, "live", basis)
+    enabled_tracks = _normalise_tracks(tracks)
+    multi_track = len(enabled_tracks) > 1
+    auto_ladder = _auto_ladder_for(closed_frame, last_date)
 
-    state = pattern.states[-1] if pattern is not None and pattern.states else None
-    ladder = (
-        pattern.ladders.get(last_date)
-        if pattern is not None and last_date is not None
-        else None
-    )
-    signals_today: list[Signal] = []
-    if pattern is not None and last_date is not None:
-        signals_today = [
-            signal
-            for signal in pattern.signals
-            if signal.signal_time.date() == last_date
-        ]
-
-    trades_today: list[Trade] = []
-    if signals_today:
-        try:
-            trades_today = simulate_trade_outcomes(
-                signals_today,
+    track_data: dict[str, dict] = {}
+    if closed_frame is not None and len(closed_frame) and last_date is not None:
+        for variant in enabled_tracks:
+            overrides = None
+            revision = 0
+            if variant == TRACK_CURATED:
+                curated = nifty_levels.curated_ladder(last_date, auto_ladder)
+                if curated is None:
+                    continue
+                # Read the revision *after* a possible seed so the cached run
+                # matches the ladder the UI receives.
+                revision = nifty_levels.current_revision()
+                overrides = {last_date: curated}
+            pattern, build_ms = _pattern_for(
                 closed_frame,
-                Nifty3PConfig(
-                    oi_mode=OI_MODE_OFF,
-                    entry_timing=(
-                        "Intrabar"
-                        if basis == TRIGGER_BASIS_INTRABAR
-                        else "Bar close"
-                    ),
-                ),
+                "live",
+                basis,
+                variant=variant,
+                revision=revision,
+                ladder_overrides=overrides,
             )
-        except Exception:  # noqa: BLE001
-            trades_today = []
-
-    realized = 0.0
-    open_trade: Trade | None = None
-    closed_trades: list[Trade] = []
-    last_global = (len(closed_frame) - 1) if closed_frame is not None else -1
-    for trade in trades_today:
-        if trade.exit_idx <= last_global:
-            realized += trade.r_multiple
-            closed_trades.append(trade)
-        elif open_trade is None:
-            open_trade = trade
-
-    events: list[dict] = []
-    bars_session = _empty_frame()
-    session_start = 0
-    if pattern is not None and closed_frame is not None and last_date is not None:
-        positions = np.flatnonzero(
-            (closed_frame["timestamp"].dt.date == last_date).to_numpy()
-        )
-        if len(positions):
-            session_start = int(positions[0])
-            # The pattern cache may hold only the latest build windows, so
-            # select states by their global bar index rather than by position.
-            states_session = [
-                item for item in pattern.states if int(item.idx) >= session_start
+            state = pattern.states[-1] if pattern.states else None
+            ladder = pattern.ladders.get(last_date)
+            signals_today: list[Signal] = [
+                signal
+                for signal in pattern.signals
+                if signal.signal_time.date() == last_date
             ]
-            bars_session = closed_frame.iloc[session_start:].reset_index(drop=True)
-            if len(states_session) > len(bars_session):
-                states_session = states_session[: len(bars_session)]
-            events = _events_for_states(
-                states_session,
-                bars_session,
-                signals_today,
-                start_local=session_start,
-                ladder=ladder,
-            )
 
-    last_phase2_events: dict[str, dict] = {}
-    for event in events:
-        if int(event.get("phase") or 0) != 2:
-            continue
-        side = str(event.get("side") or "")
-        if side in (CE, PE):
-            last_phase2_events[side] = event
+            trades_today: list[Trade] = []
+            if signals_today:
+                try:
+                    trades_today = simulate_trade_outcomes(
+                        signals_today,
+                        closed_frame,
+                        Nifty3PConfig(
+                            oi_mode=OI_MODE_OFF,
+                            entry_timing=(
+                                "Intrabar"
+                                if basis == TRIGGER_BASIS_INTRABAR
+                                else "Bar close"
+                            ),
+                        ),
+                    )
+                except Exception:  # noqa: BLE001
+                    trades_today = []
+
+            realized = 0.0
+            open_trade: Trade | None = None
+            closed_trades: list[Trade] = []
+            last_global = len(closed_frame) - 1
+            for trade in trades_today:
+                if trade.exit_idx <= last_global:
+                    realized += trade.r_multiple
+                    closed_trades.append(trade)
+                elif open_trade is None:
+                    open_trade = trade
+
+            events: list[dict] = []
+            bars_session = _empty_frame()
+            session_start = 0
+            positions = np.flatnonzero(
+                (closed_frame["timestamp"].dt.date == last_date).to_numpy()
+            )
+            if len(positions):
+                session_start = int(positions[0])
+                # The pattern cache may hold only the latest build windows, so
+                # select states by their global bar index rather than position.
+                states_session = [
+                    item for item in pattern.states if int(item.idx) >= session_start
+                ]
+                bars_session = closed_frame.iloc[session_start:].reset_index(drop=True)
+                if len(states_session) > len(bars_session):
+                    states_session = states_session[: len(bars_session)]
+                events = _events_for_states(
+                    states_session,
+                    bars_session,
+                    signals_today,
+                    start_local=session_start,
+                    ladder=ladder,
+                    variant=variant,
+                )
+
+            last_phase2_events: dict[str, dict] = {}
+            for event in events:
+                if int(event.get("phase") or 0) != 2:
+                    continue
+                side = str(event.get("side") or "")
+                if side in (CE, PE):
+                    last_phase2_events[side] = event
+
+            track_data[variant] = {
+                "variant": variant,
+                "pattern": pattern,
+                "build_ms": float(build_ms),
+                "state": state,
+                "ladder": ladder,
+                "signals": signals_today,
+                "trades": trades_today,
+                "open_trade": open_trade,
+                "realized": realized,
+                "closed_trades": closed_trades,
+                "events": events,
+                "bars_session": bars_session,
+                "session_start": session_start,
+                "last_phase2_events": last_phase2_events,
+            }
 
     chart_session = frame.tail(MAX_CHART_BARS) if frame is not None else _empty_frame()
     chart = _chart_payload(
         chart_session,
-        ladder,
-        signals_today,
+        [
+            {
+                "variant": variant,
+                "ladder": data["ladder"],
+                "signals": data["signals"],
+                "open_trade": data["open_trade"],
+            }
+            for variant, data in track_data.items()
+        ],
         spot=spot,
-        open_trade=open_trade,
+        multi=multi_track,
     )
 
     chain_frame = _live_chain_view(chain)
     chain_note = ""
     chain_expiry = chain.expiry if chain is not None else expiry
-    gate_frame = chain_frame
+    chain_at = chain.fetched_at if chain is not None else None
+    chain_age = (now - chain_at).total_seconds() if chain_at is not None else None
+    chain_stale = bool(market_open and chain_age is not None and chain_age > _LIVE_OI_MAX_AGE_SECONDS)
+    chain_session_mismatch = bool(
+        chain_at is not None and last_date is not None and chain_at.date() != last_date
+    )
+    chain_source = "none"
+    gate_frame = _empty_frame()
     if chain is not None and not chain_frame.empty:
+        chain_source = "stale" if chain_stale else ("live" if chain_live else "cache")
+        if not chain_stale and not chain_session_mismatch:
+            gate_frame = chain_frame
         chain_note = (
-            ("Live chain" if chain_live else "Cached chain")
+            ("Stale chain" if chain_stale else "Live chain" if chain_live else "Cached chain")
             + f" · {chain.expiry} · OI in lakh contracts"
         )
+        if chain_session_mismatch:
+            chain_note += " · candle session differs"
     elif spot is not None:
         step_now = 37
         if len(session):
             step_now = max(0, min(74, len(session) - 1))
-        gate_frame = _synthetic_oi_table(
+        synthetic_frame = _synthetic_oi_table(
             spot,
             base_oi=50.0,
             base_iv=0.15,
             scenario="mixed",
             step=step_now,
         )
+        chain_source = "synthetic"
         chain_expiry = expiry
         chain_note = "Synthetic OI · Mixed (live chain unavailable)"
     else:
@@ -2228,9 +2469,9 @@ def _live_payload(
             pcr=chain.pcr,
             max_pain=chain.max_pain,
         )
-    elif spot is not None and gate_frame is not None and not gate_frame.empty:
+    elif spot is not None and chain_source == "synthetic":
         chain_payload = _chain_payload(
-            gate_frame,
+            synthetic_frame,
             spot=spot,
             expiry=None,
             note=chain_note,
@@ -2239,107 +2480,177 @@ def _live_payload(
     else:
         chain_payload = _empty_chain(spot=None, expiry=expiry, note=chain_note)
 
+    chain_payload["source"] = chain_source
+    chain_payload["as_of"] = _iso(chain_at)
+
     gate_rows = _rows_from_frame(gate_frame)
     gate_cfg = Nifty3PConfig(
         oi_mode=OI_MODE_LADDER,
         oi_threshold=threshold,
         oi_strike_band=DEFAULT_OI_BAND,
     )
-    ce_gate, pe_gate = _gate_for_state(state, gate_rows, gate_cfg, spot)
-    # After a setup expires / invalidates / triggers, the state machine is
-    # idle but the desk still wants to know what Phase 3 thinks about that
-    # last level. Evaluate the same live ladder against it and mark the
-    # payload as a "last setup" reading.
-    if ce_gate is None:
-        ce_level = _finite(last_phase2_events.get(CE, {}).get("level"))
-        if ce_level is not None and gate_rows:
-            ce_gate = evaluate_oi_gate(CE, ce_level, gate_cfg, gate_rows)
-    if pe_gate is None:
-        pe_level = _finite(last_phase2_events.get(PE, {}).get("level"))
-        if pe_level is not None and gate_rows:
-            pe_gate = evaluate_oi_gate(PE, pe_level, gate_cfg, gate_rows)
+    for variant, data in track_data.items():
+        state = data["state"]
+        ladder = data["ladder"]
+        pattern = data["pattern"]
+        last_phase2_events = data["last_phase2_events"]
+        ce_gate, pe_gate = _gate_for_state(state, gate_rows, gate_cfg, spot)
+        # After a setup expires / invalidates / triggers, the state machine is
+        # idle but the desk still wants to know what Phase 3 thinks about that
+        # last level. Evaluate the same live ladder against it and mark the
+        # payload as a "last setup" reading.
+        if ce_gate is None:
+            ce_level = _finite(last_phase2_events.get(CE, {}).get("level"))
+            if ce_level is not None and gate_rows:
+                ce_gate = evaluate_oi_gate(CE, ce_level, gate_cfg, gate_rows)
+        if pe_gate is None:
+            pe_level = _finite(last_phase2_events.get(PE, {}).get("level"))
+            if pe_level is not None and gate_rows:
+                pe_gate = evaluate_oi_gate(PE, pe_level, gate_cfg, gate_rows)
 
-    # ``build_ms`` is reported per session so the figure does not grow with
-    # the length of the local cache.
-    session_count = len(getattr(pattern, "ladders", {}) or {}) if pattern is not None else 0
-    build_ms_per_session = build_ms / float(session_count or 1)
-    phases = _phases_payload(
-        ladder,
-        state,
-        gate_rows,
-        spot,
-        gate_cfg,
-        build_ms_per_session,
-        ce_gate,
-        pe_gate,
-        last_events=last_phase2_events,
-    )
+        # ``build_ms`` is reported per session so the figure does not grow with
+        # the length of the local cache.
+        session_count = len(getattr(pattern, "ladders", {}) or {})
+        build_ms_per_session = data["build_ms"] / float(session_count or 1)
+        data["build_ms_per_session"] = build_ms_per_session
+        phases = _phases_payload(
+            ladder,
+            state,
+            gate_rows,
+            spot,
+            gate_cfg,
+            build_ms_per_session,
+            ce_gate,
+            pe_gate,
+            last_events=last_phase2_events,
+        )
+        if chain_source in {"synthetic", "stale", "none"} or chain_session_mismatch:
+            if chain_session_mismatch:
+                reason = "OI and candle sessions differ; Phase-3 validation paused."
+            elif chain_source == "stale":
+                reason = "OI snapshot is stale; Phase-3 validation paused."
+            elif chain_source == "synthetic":
+                reason = "Live OI unavailable; synthetic chain is illustrative."
+            else:
+                reason = "OI snapshot unavailable."
+            for side in (CE, PE):
+                phases["phase3"][side.lower()]["detail"] = reason
+        data["phases"] = phases
 
-    # A compact live-gate snapshot gives Phase 3 its own log section even
-    # when no signal fired today (live OI is only available as a snapshot).
-    if len(bars_session):
-        latest_local = len(bars_session) - 1
-        try:
-            latest_stamp = bars_session["timestamp"].iloc[-1].strftime("%H:%M")
-        except Exception:  # noqa: BLE001
-            latest_stamp = ""
-        for side in (CE, PE):
-            gate_payload = phases["phase3"][side.lower()]
-            if gate_payload.get("scope") == "none" and side not in last_phase2_events:
-                continue
-            text = (
-                f"{side} live OI gate {gate_payload['gate']}"
-                f" · {gate_payload['detail']}"
-            )
-            events.append(
-                _event(
-                    latest_local,
-                    latest_stamp,
-                    "gate",
-                    side,
-                    text,
-                    phase=3,
-                    status=str(gate_payload["gate"]),
+        # A compact live-gate snapshot gives Phase 3 its own log section even
+        # when no signal fired today (live OI is only available as a snapshot).
+        events = data["events"]
+        bars_session = data["bars_session"]
+        if len(bars_session):
+            latest_local = len(bars_session) - 1
+            try:
+                latest_stamp = bars_session["timestamp"].iloc[-1].strftime("%H:%M")
+            except Exception:  # noqa: BLE001
+                latest_stamp = ""
+            for side in (CE, PE):
+                gate_payload = phases["phase3"][side.lower()]
+                if (
+                    gate_payload.get("scope") == "none"
+                    and side not in last_phase2_events
+                ):
+                    continue
+                text = (
+                    f"{side} live OI gate {gate_payload['gate']}"
+                    f" · {gate_payload['detail']}"
                 )
+                events.append(
+                    _event(
+                        latest_local,
+                        latest_stamp,
+                        "gate",
+                        side,
+                        text,
+                        phase=3,
+                        status=str(gate_payload["gate"]),
+                        variant=variant,
+                    )
+                )
+            events.sort(
+                key=lambda item: (item["i"], item["time"], item.get("variant", ""))
             )
-        events.sort(key=lambda item: (item["i"], item["time"]))
 
-    # Correlated Phase 1 → 2 → 3 traces. The trace store keeps the first
-    # live gate snapshot captured for each trigger; live OI is a snapshot
-    # endpoint, so a later recomputation would not be the trigger-time gate.
-    trace_payload = empty_trace_payload(
+    # Correlated Phase 1 → 2 → 3 traces, per track. The trace store keeps the
+    # first live gate snapshot captured for each trigger; live OI is a
+    # snapshot endpoint, so a later recomputation would not be the trigger-time
+    # gate. Auto and Curated persist in separate slots.
+    for variant, data in track_data.items():
+        events = data["events"]
+        bars_session = data["bars_session"]
+        trace_payload = empty_trace_payload(
+            session_date=last_date,
+            trigger_basis=basis,
+            basis_label=TRIGGER_BASIS_LABELS.get(basis, basis),
+            oi_threshold=threshold,
+            variant=variant,
+        )
+        if len(bars_session) and last_date is not None:
+            trace_payload = build_setup_traces(
+                events,
+                bars_session,
+                data["ladder"],
+                session_date=last_date,
+                trigger_basis=basis,
+                gate_rows=gate_rows,
+                gate_cfg=gate_cfg,
+                signals=data["signals"],
+                trades=data["trades"],
+                start_local=data["session_start"],
+                latest_local=len(bars_session) - 1,
+                trig_buf=float(getattr(gate_cfg, "trig_buf", 1.0)),
+                variant=variant,
+            )
+            trace_payload["basis_label"] = TRIGGER_BASIS_LABELS.get(basis, basis)
+            trace_payload["oi_threshold"] = threshold
+            trace_payload["data_source"] = frame_source
+            persist_traces = frame_source == "live" or (
+                last_date is not None
+                and last_date == now.date()
+                and bool(len(bars_session))
+            )
+            trace_payload = merge_live_traces(
+                trace_payload,
+                persist=persist_traces,
+                variant=variant,
+            )
+        data["traces"] = trace_payload
+
+    combined_items: list[dict] = []
+    by_variant: dict[str, dict] = {}
+    updated_at: str | None = None
+    for variant, data in track_data.items():
+        trace_payload = data["traces"]
+        combined_items.extend(trace_payload.get("items") or [])
+        by_variant[variant] = trace_payload.get("counts") or trace_counts([])
+        if trace_payload.get("updated_at"):
+            updated_at = str(trace_payload["updated_at"])
+    combined_items.sort(
+        key=lambda item: (
+            str(((item.get("phase2") or {}).get("breakout") or {}).get("time") or ""),
+            int(item.get("seq") or 0),
+            str(item.get("id") or ""),
+        )
+    )
+    traces_payload = empty_trace_payload(
         session_date=last_date,
         trigger_basis=basis,
         basis_label=TRIGGER_BASIS_LABELS.get(basis, basis),
         oi_threshold=threshold,
+        variant="combined",
     )
-    if len(bars_session) and last_date is not None:
-        trace_payload = build_setup_traces(
-            events,
-            bars_session,
-            ladder,
-            session_date=last_date,
-            trigger_basis=basis,
-            gate_rows=gate_rows,
-            gate_cfg=gate_cfg,
-            signals=signals_today,
-            trades=trades_today,
-            start_local=session_start,
-            latest_local=len(bars_session) - 1,
-            trig_buf=float(getattr(gate_cfg, "trig_buf", 1.0)),
-        )
-        trace_payload["basis_label"] = TRIGGER_BASIS_LABELS.get(basis, basis)
-        trace_payload["oi_threshold"] = threshold
-        trace_payload["data_source"] = frame_source
-        persist_traces = frame_source == "live" or (
-            last_date is not None
-            and last_date == now.date()
-            and bool(len(bars_session))
-        )
-        trace_payload = merge_live_traces(
-            trace_payload,
-            persist=persist_traces,
-        )
+    traces_payload.update(
+        {
+            "items": combined_items,
+            "counts": trace_counts(combined_items),
+            "by_variant": by_variant,
+            "updated_at": updated_at or _iso(now),
+            "data_source": frame_source,
+        }
+    )
 
     # The ticker mirrors the chain ladder (live snapshot or synthetic fallback).
     pcr = chain_payload.get("pcr")
@@ -2369,6 +2680,103 @@ def _live_payload(
     except Exception:  # noqa: BLE001
         as_of = now.strftime("%H:%M:%S") + " IST"
 
+    levels_state = (
+        nifty_levels.levels_state(last_date, auto_ladder, spot)
+        if last_date is not None and auto_ladder is not None
+        else _empty_levels_state()
+    )
+
+    combined_events: list[dict] = []
+    for data in track_data.values():
+        combined_events.extend(list(data["events"])[-MAX_EVENTS:])
+    combined_events.sort(
+        key=lambda item: (item["i"], item["time"], item.get("variant", ""))
+    )
+
+    primary_variant = next(
+        (item for item in TRACK_ORDER if item in track_data),
+        next(iter(track_data), None),
+    )
+    primary = track_data.get(primary_variant) if primary_variant else None
+    empty_gate_cfg = Nifty3PConfig(
+        oi_mode=OI_MODE_LADDER,
+        oi_threshold=threshold,
+        oi_strike_band=DEFAULT_OI_BAND,
+    )
+    phases = (
+        primary["phases"]
+        if primary is not None
+        else _phases_payload(None, None, [], spot, empty_gate_cfg, 0.0)
+    )
+    paper = (
+        _paper_payload(
+            primary["open_trade"],
+            primary["realized"],
+            primary["closed_trades"],
+            spot,
+        )
+        if primary is not None
+        else _paper_payload(None, 0.0, [], spot)
+    )
+
+    tracks_payload: dict[str, Any] = {
+        "enabled": [item for item in TRACK_ORDER if item in track_data],
+        "order": [item for item in TRACK_ORDER if item in track_data],
+    }
+    for variant, data in track_data.items():
+        ladder = data["ladder"]
+        tracks_payload[variant] = {
+            "variant": variant,
+            "label": TRACK_LABELS.get(variant, variant),
+            "enabled": True,
+            "build_ms": round(float(data.get("build_ms_per_session") or 0.0), 2),
+            "levels": {
+                "count": len(getattr(ladder, "levels", []) or []),
+                "items": [
+                    {
+                        "price": round(float(level.price), 2),
+                        "tag": str(level.tag or ""),
+                        "title": (
+                            f"{str(level.tag or '').strip()} "
+                            f"{float(level.price):,.2f}"
+                        ).strip(),
+                        "touches": int(level.touches),
+                        "major": bool(level.major),
+                        "locked": bool(getattr(level, "locked", False)),
+                        "source": str(
+                            getattr(level, "source", variant) or variant
+                        ),
+                        "origin": str(
+                            getattr(level, "origin", "auto") or "auto"
+                        ),
+                    }
+                    for level in (getattr(ladder, "levels", []) or [])
+                ],
+            },
+            "signals": [
+                {
+                    "side": signal.side,
+                    "time": signal.signal_time.strftime("%H:%M"),
+                    "idx": int(signal.signal_idx),
+                    "level": round(float(signal.level), 2),
+                    "entry": round(float(signal.entry), 2),
+                    "stop": round(float(signal.stop), 2),
+                    "target": round(float(signal.target), 2),
+                    "risk": round(float(signal.risk), 2),
+                    "variant": variant,
+                }
+                for signal in data["signals"]
+            ],
+            "phases": data["phases"],
+            "paper": _paper_payload(
+                data["open_trade"],
+                data["realized"],
+                data["closed_trades"],
+                spot,
+            ),
+            "trace_counts": data["traces"].get("counts") or trace_counts([]),
+        }
+
     return {
         "ok": True,
         "generated_at": _iso(now),
@@ -2384,6 +2792,7 @@ def _live_payload(
             "options": [float(item) for item in LIVE_OI_THRESHOLD_OPTIONS],
             "default": DEFAULT_LIVE_OI_THRESHOLD,
             "label": "OI diff threshold (L)",
+            "usable": bool(gate_rows),
         },
         "ticker": {
             "spot": _round_or_none(spot),
@@ -2397,15 +2806,88 @@ def _live_payload(
             "expiry": None if chain_expiry is None else str(chain_expiry),
             "expiries": [str(item) for item in expiry_candidates],
             "as_of": as_of,
+            "candle_as_of": _iso(frame["timestamp"].iloc[-1]) if frame is not None and len(frame) else None,
+            "candle_source": frame_source,
+            "oi_as_of": _iso(chain_at),
+            "oi_source": chain_source,
             "status": status,
         },
         "chart": chart,
         "chain": chain_payload,
         "phases": phases,
-        "paper": _paper_payload(open_trade, realized, closed_trades, spot),
-        "events": _wire_events(events),
-        "traces": trace_payload,
+        "paper": paper,
+        "events": _wire_events(combined_events, limit=MAX_EVENTS * 2),
+        "traces": traces_payload,
+        "tracks": tracks_payload,
+        "levels_state": levels_state,
         "sessions": _session_meta(frame),
+    }
+
+
+def levels_context(
+    session_date: Any = None,
+    spot: float | None = None,
+    force: bool = False,
+) -> dict:
+    """Auto ladder + spot for the Phase-1 level editor API.
+
+    Returns the ``Ladder`` object (not JSON) under ``ladder``; the routes hand
+    it to :mod:`services.nifty_levels` and serialise the resulting state.
+    """
+    try:
+        frame, source = _live_frame(bool(force))
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "ladder": None,
+            "session": None,
+            "spot": spot,
+            "source": "cache",
+        }
+    if frame is None or frame.empty:
+        return {
+            "ok": False,
+            "error": "No NIFTY candles are available.",
+            "ladder": None,
+            "session": None,
+            "spot": spot,
+            "source": "cache",
+        }
+    last_date = frame["timestamp"].iloc[-1].date()
+    session = (
+        nifty_levels.normalise_session(session_date)
+        if session_date
+        else last_date.isoformat()
+    )
+    try:
+        day = date.fromisoformat(session)
+    except ValueError:
+        return {
+            "ok": False,
+            "error": "Session must be YYYY-MM-DD.",
+            "ladder": None,
+            "session": session,
+            "spot": spot,
+            "source": source,
+        }
+    ladder = _auto_ladder_for(frame, day)
+    if ladder is None:
+        return {
+            "ok": False,
+            "error": "No auto ladder is available for that session.",
+            "ladder": None,
+            "session": session,
+            "spot": spot,
+            "source": source,
+        }
+    last_close = _finite(frame["close"].iloc[-1])
+    return {
+        "ok": True,
+        "session": session,
+        "ladder": ladder,
+        "spot": spot if spot is not None else last_close,
+        "source": source,
     }
 
 
@@ -2793,6 +3275,7 @@ def reload_caches() -> None:
         _REPLAY_CACHE.clear()
         _SESSION_META_CACHE.clear()
         _SYNTHETIC_FRAME_CACHE.clear()
+        _LADDER_CACHE.clear()
         _INTRADAY_STATE["date"] = None
         _INTRADAY_STATE["frame"] = None
         _EXPIRY_CACHE = []
@@ -2811,6 +3294,10 @@ def reload_caches() -> None:
 
 
 __all__ = [
+    "TRACK_AUTO",
+    "TRACK_CURATED",
+    "TRACK_LABELS",
+    "levels_context",
     "live_payload",
     "replay_options",
     "replay_payload",
