@@ -323,6 +323,12 @@ def at_money_strike(spot: float, step: int = 50) -> float:
     return round(float(spot) / step) * step
 
 
+def _oi_value(value: Any) -> float:
+    """Non-negative finite OI; NaN / Inf / negative legs read as 0."""
+    number = _to_float(value, default=0.0)
+    return number if number > 0.0 else 0.0
+
+
 def compute_max_pain(rows: pd.DataFrame) -> float | None:
     """Classic max-pain strike: minimises option writers' aggregate loss.
 
@@ -332,6 +338,9 @@ def compute_max_pain(rows: pd.DataFrame) -> float | None:
                 + Σ putOI_i  * max(0, strike_i - K)
 
     Uses OI in lakh or contracts — the scale does not affect the argmin.
+    Missing (NaN / non-finite) or non-positive OI legs are ignored instead of
+    poisoning every candidate total; ``None`` is returned when no strike has
+    any usable OI at all.
     """
     if rows is None or len(rows) == 0:
         return None
@@ -341,8 +350,13 @@ def compute_max_pain(rows: pd.DataFrame) -> float | None:
     if frame.empty:
         return None
     strikes = frame["strike"].to_numpy(dtype=float)
-    call_oi = frame["call_oi"].to_numpy(dtype=float)
-    put_oi = frame["put_oi"].to_numpy(dtype=float)
+    call_oi = pd.to_numeric(frame["call_oi"], errors="coerce").to_numpy(dtype=float)
+    put_oi = pd.to_numeric(frame["put_oi"], errors="coerce").to_numpy(dtype=float)
+    call_oi = np.where(np.isfinite(call_oi) & (call_oi > 0.0), call_oi, 0.0)
+    put_oi = np.where(np.isfinite(put_oi) & (put_oi > 0.0), put_oi, 0.0)
+    if not np.any(call_oi) and not np.any(put_oi):
+        # Every candidate would score 0: there is no defensible argmin.
+        return None
     best_strike = float(strikes[0])
     best_loss = float("inf")
     for candidate in strikes:
@@ -373,8 +387,11 @@ def chain_to_pine_ladder(
     selected = selected.head(max(1, int(strikes_each_side) * 2 + 1)).sort_values("strike")
     parts: list[str] = []
     for _, row in selected.iterrows():
-        put_oi = float(row.get("put_oi", 0.0) or 0.0)
-        call_oi = float(row.get("call_oi", 0.0) or 0.0)
+        # A missing leg must not render as ``nan``: the ladder parser would
+        # drop the whole strike and the Phase-3 gate would block with
+        # "nearest strike not found" instead of evaluating the available OI.
+        put_oi = _oi_value(row.get("put_oi", 0.0))
+        call_oi = _oi_value(row.get("call_oi", 0.0))
         if put_oi + call_oi < float(min_oi):
             continue
         parts.append(

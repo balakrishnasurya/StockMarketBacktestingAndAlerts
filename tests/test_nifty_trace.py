@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from datetime import date
 from pathlib import Path
+
+import pytest
 
 if sys.platform == "win32":
     try:
@@ -248,6 +251,57 @@ def test_trace_links_paper_trade_and_blocked_gate():
     assert item["paper"]["gate_applied"] is False
 
 
+def test_trace_marks_end_of_data_trade_open():
+    """E6: a trade the engine marks with ``end_of_data`` is open, not closed."""
+    bars = _bars()
+    stamp = bars["timestamp"].iloc[3]
+    signal = n3.Signal(
+        side=n3.PE,
+        signal_idx=3,
+        signal_time=stamp,
+        level=100.0,
+        entry=96.0,
+        stop=200.0,  # far above the frame high: never hit
+        target=1.0,  # far below the frame low: never hit
+        risk=104.0,
+        breakout_idx=1,
+        pullback_idx=2,
+        entry_timing="Intrabar",
+    )
+    trade = n3.simulate_trade_outcomes(
+        [signal], bars, n3.Nifty3PConfig(entry_timing="Intrabar")
+    )[0]
+    # The engine's mark-to-market sentinel: exit_idx is the last bar and the
+    # exit price / R are marks, because the position never hit stop or target.
+    assert trade.reason == "end_of_data"
+    assert trade.exit_idx == 4
+
+    payload = trace_mod.build_setup_traces(
+        _events_triggered(),
+        bars,
+        _ladder(),
+        session_date=date(2026, 11, 25),
+        trigger_basis="intrabar",
+        gate_rows=[n3.OIRow(100.0, 40.0, 60.0)],
+        gate_cfg=_oi_config(),
+        signals=[signal],
+        trades=[trade],
+        start_local=0,
+        latest_local=4,
+    )
+    item = payload["items"][0]
+    # Open position: the unrealised mark R is still exposed, never as closed.
+    assert item["paper"]["state"] == "open"
+    assert item["paper"]["reason"] == "end_of_data"
+    assert item["paper"]["exit"] == round(trade.exit, 2)
+    assert item["paper"]["r"] == round(float(trade.r_multiple), 3)
+    assert item["paper"]["r"] > 0  # mark gain: PE entry 96 -> mark 85.5
+    # The trace result stays the Phase-3 gate verdict, not a paper win/loss.
+    assert item["result"] == "PASS"
+    assert item["result_label"] == "PASSED"
+    json.dumps(payload, allow_nan=False)
+
+
 def test_merge_live_traces_keeps_first_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(
         trace_mod, "TRACE_STORE_FILE", tmp_path / "nifty_setup_traces.json"
@@ -371,3 +425,269 @@ def test_trace_from_real_pattern_events():
     assert item["phase2"]["trigger"]["time"] == "09:30"
     assert item["phase3"]["gate"] == "PASS"
     assert item["paper"]["r"] == 1.5
+
+
+# ── Store persistence: version guard, unreadable stores, gate freezing ────
+
+
+def _store_payload(
+    *,
+    gate: str,
+    passed,
+    source: str,
+    result: str,
+    session: str = "2026-11-25",
+) -> dict:
+    return {
+        "date": session,
+        "trigger_basis": "intrabar",
+        "items": [
+            {
+                "id": "trace-1",
+                "seq": 1,
+                "date": session,
+                "side": "PE",
+                "result": result,
+                "result_label": result,
+                "result_tone": "unknown",
+                "reached_phase3": True,
+                "phase2": {"breakout": {"time": "09:20"}},
+                "phase3": {
+                    "gate": gate,
+                    "passed": passed,
+                    "source": source,
+                    "observed_at": "09:30",
+                },
+                "paper": None,
+            }
+        ],
+        "counts": {},
+    }
+
+
+def _stored_traces(path: Path, session: str = "2026-11-25") -> list[dict]:
+    store = json.loads(path.read_text(encoding="utf-8"))
+    return store["sessions"][session]["intrabar|lv=auto"]["traces"]
+
+
+def test_merge_live_traces_freezes_unknown_first_gate(tmp_path, monkeypatch):
+    """S15: an UNKNOWN first snapshot is the record — never back-filled."""
+    path = tmp_path / "nifty_setup_traces.json"
+    monkeypatch.setattr(trace_mod, "TRACE_STORE_FILE", path)
+
+    first = trace_mod.merge_live_traces(
+        _store_payload(
+            gate="UNKNOWN", passed=None, source="live", result="UNKNOWN"
+        ),
+        persist=True,
+    )
+    assert first["items"][0]["phase3"]["gate"] == "UNKNOWN"
+
+    merged = trace_mod.merge_live_traces(
+        _store_payload(
+            gate="PASS", passed=True, source="late_snapshot", result="PASS"
+        ),
+        persist=True,
+    )
+    item = merged["items"][0]
+    assert item["phase3"]["gate"] == "UNKNOWN"
+    assert item["phase3"]["passed"] is None
+    assert item["result"] == "UNKNOWN"
+    assert item.get("gate_locked") is True
+    assert _stored_traces(path)[0]["phase3"]["gate"] == "UNKNOWN"
+
+
+def test_newer_trace_store_version_is_refused(tmp_path, monkeypatch, caplog):
+    """S14: a store written by a newer build is never merged or rewritten."""
+    path = tmp_path / "nifty_setup_traces.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 99,
+                "sessions": {
+                    "2026-11-24": {
+                        "intrabar|lv=auto": {"traces": [{"id": "stored"}]}
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    before = path.read_bytes()
+    monkeypatch.setattr(trace_mod, "TRACE_STORE_FILE", path)
+
+    with caplog.at_level(logging.WARNING, logger="services.nifty_trace"):
+        merged = trace_mod.merge_live_traces(
+            _store_payload(
+                gate="PASS", passed=True, source="live", result="PASS"
+            ),
+            persist=True,
+        )
+
+    assert path.read_bytes() == before
+    assert [item["id"] for item in merged["items"]] == ["trace-1"]
+    assert merged["items"][0]["phase3"]["gate"] == "PASS"
+    assert "newer build" in caplog.text
+
+
+def test_older_trace_store_version_still_loads(tmp_path, monkeypatch):
+    """S14: older/absent versions keep loading as before."""
+    path = tmp_path / "nifty_setup_traces.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 0,
+                "sessions": {
+                    "2026-11-25": {
+                        "intrabar|lv=auto": {
+                            "traces": [
+                                {
+                                    "id": "trace-1",
+                                    "seq": 1,
+                                    "phase2": {"breakout": {"time": "09:20"}},
+                                    "phase3": {
+                                        "gate": "BLOCK",
+                                        "passed": False,
+                                        "source": "live",
+                                    },
+                                    "result": "BLOCK",
+                                }
+                            ]
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(trace_mod, "TRACE_STORE_FILE", path)
+
+    merged = trace_mod.merge_live_traces(
+        _store_payload(gate="PASS", passed=True, source="live", result="PASS"),
+        persist=True,
+    )
+    assert merged["items"][0]["phase3"]["gate"] == "BLOCK"
+    assert merged["items"][0]["result"] == "BLOCK"
+
+
+def test_absent_trace_store_version_still_loads(tmp_path, monkeypatch):
+    """S14: a pre-version store (no ``version`` key) keeps loading as today."""
+    path = tmp_path / "nifty_setup_traces.json"
+    path.write_text(
+        json.dumps(
+            {
+                "sessions": {
+                    "2026-11-25": {
+                        "intrabar|lv=auto": {
+                            "traces": [
+                                {
+                                    "id": "trace-1",
+                                    "seq": 1,
+                                    "phase2": {"breakout": {"time": "09:20"}},
+                                    "phase3": {
+                                        "gate": "BLOCK",
+                                        "passed": False,
+                                        "source": "live",
+                                    },
+                                    "result": "BLOCK",
+                                }
+                            ]
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(trace_mod, "TRACE_STORE_FILE", path)
+
+    merged = trace_mod.merge_live_traces(
+        _store_payload(gate="PASS", passed=True, source="live", result="PASS"),
+        persist=True,
+    )
+    assert merged["items"][0]["phase3"]["gate"] == "BLOCK"
+    assert merged["items"][0]["result"] == "BLOCK"
+
+
+@pytest.mark.parametrize(
+    "version_json",
+    [
+        "1e999",        # JSON float literal that decodes to ``inf``
+        str(10**400),   # int too large for ``float()`` (OverflowError)
+        '"garbage"',    # string
+        "null",         # None
+        '{"nested": 1}',  # object
+        "1e300",        # finite, but absurdly newer than TRACE_STORE_VERSION
+    ],
+)
+def test_malformed_trace_store_version_is_refused(
+    tmp_path, monkeypatch, caplog, version_json
+):
+    """D2: no stored ``version`` value may raise out of the trace-store read.
+
+    A hand-edited/corrupt version must be treated like an unreadable store:
+    merge skipped, WARNING logged, file untouched — never an exception (e.g.
+    ``OverflowError``) escaping into ``/api/nifty/live``.
+    """
+    path = tmp_path / "nifty_setup_traces.json"
+    path.write_text(
+        '{"version": '
+        + version_json
+        + ', "sessions": {"2026-11-24": {"intrabar|lv=auto": '
+        '{"traces": [{"id": "stored"}]}}}}',
+        encoding="utf-8",
+    )
+    before = path.read_bytes()
+    monkeypatch.setattr(trace_mod, "TRACE_STORE_FILE", path)
+
+    with caplog.at_level(logging.WARNING, logger="services.nifty_trace"):
+        merged = trace_mod.merge_live_traces(
+            _store_payload(
+                gate="PASS", passed=True, source="live", result="PASS"
+            ),
+            persist=True,
+        )
+
+    assert path.read_bytes() == before
+    assert [item["id"] for item in merged["items"]] == ["trace-1"]
+    assert merged["items"][0]["phase3"]["gate"] == "PASS"
+    assert "left untouched" in caplog.text
+
+
+def test_corrupt_trace_store_is_not_overwritten(tmp_path, monkeypatch, caplog):
+    """S1: the merge aborts instead of replacing an unreadable store."""
+    path = tmp_path / "nifty_setup_traces.json"
+    path.write_text("{ not valid json", encoding="utf-8")
+    before = path.read_bytes()
+    monkeypatch.setattr(trace_mod, "TRACE_STORE_FILE", path)
+
+    with caplog.at_level(logging.WARNING, logger="services.nifty_trace"):
+        merged = trace_mod.merge_live_traces(
+            _store_payload(
+                gate="PASS", passed=True, source="live", result="PASS"
+            ),
+            persist=True,
+        )
+
+    assert path.read_bytes() == before
+    assert merged["items"][0]["phase3"]["gate"] == "PASS"
+    assert "left untouched" in caplog.text
+
+
+def test_trace_store_write_failure_is_logged(tmp_path, monkeypatch, caplog):
+    """S2: a failed trace-store write is logged, not silently dropped."""
+    path = tmp_path / "nifty_setup_traces.json"
+    monkeypatch.setattr(trace_mod, "TRACE_STORE_FILE", path)
+    monkeypatch.setattr(trace_mod, "write_json", lambda target, data: False)
+
+    with caplog.at_level(logging.WARNING, logger="services.nifty_trace"):
+        merged = trace_mod.merge_live_traces(
+            _store_payload(
+                gate="PASS", passed=True, source="live", result="PASS"
+            ),
+            persist=True,
+        )
+
+    assert merged["items"][0]["phase3"]["gate"] == "PASS"
+    assert not path.exists()
+    assert "Could not persist setup traces" in caplog.text

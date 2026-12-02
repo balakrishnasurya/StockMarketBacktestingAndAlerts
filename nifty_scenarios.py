@@ -45,6 +45,7 @@ from nifty_three_phase import (
     OIRow,
     Signal,
     Trade,
+    _nearest_strike,
     compute_metrics,
     evaluate_oi_gate,
     prepare_candles,
@@ -576,17 +577,25 @@ def scenario_oi_ladder(
 ) -> list[OIRow]:
     """Build a scenario-shaped OI surface centred on a signal level.
 
-    The live chain is used for the **scale** of OI, not for its current ATM
-    skew. This keeps the stress test interpretable: a put-heavy scenario must
-    actually put more OI below the level, whatever today's ATM happens to look
-    like.
+    The surface is snapped to the ``step`` strike grid (the same grid the
+    Phase-3 gate resolves the level to), so the gate's nearest-strike lookup
+    always finds its row. The live chain is used for the **scale** of OI, not
+    for its current ATM skew. This keeps the stress test interpretable: a
+    put-heavy scenario must actually put more OI below the level, whatever
+    today's ATM happens to look like.
     """
     rows: list[OIRow] = []
+    # The Phase-3 gate looks up the signal level's *exact* nearest strike, so
+    # the stress surface must sit on that same strike grid. Centring it on the
+    # raw (off-grid) level put every strike between grid points and made every
+    # scenario block with "nearest strike ... not found in OI ladder".
+    safe_step = max(1, int(step))
+    centre = _nearest_strike(float(level), safe_step)
     # A deterministic per-level scale keeps borderline gates from being
     # uniformly all-pass or all-block across the whole sample.
     jitter = 0.82 + 0.36 * abs(math.sin(float(level) / 37.0))
     for offset in range(-int(width), int(width) + 1):
-        strike = float(level) + offset * int(step)
+        strike = centre + offset * safe_step
         decay = 1.0 / (1.0 + 0.55 * abs(offset))
         put = float(base_oi) * decay * jitter
         call = float(base_oi) * decay * jitter
@@ -689,6 +698,11 @@ def oi_gate_stress(
             ]
         )
     base_oi, step = oi_base_from_rows(rows, spot)
+    # Build the stress surface on the gate's own strike grid: evaluate_oi_gate
+    # resolves the level with ``config.oi_strike_step`` and then requires that
+    # exact strike, so a surface on the chain's inferred step would only match
+    # by accident.
+    gate_step = max(1, int(getattr(config, "oi_strike_step", step)))
     ladder_cache: dict[tuple[str, float], list[OIRow]] = {}
     records = []
     off_total_r = None
@@ -723,7 +737,7 @@ def oi_gate_stress(
                     float(signal.level),
                     scenario,
                     base_oi=base_oi,
-                    step=step,
+                    step=gate_step,
                 )
             result = evaluate_oi_gate(
                 signal.side,

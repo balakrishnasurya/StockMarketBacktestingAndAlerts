@@ -23,6 +23,8 @@ if sys.platform == "win32":
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import pandas as pd
+
 import nifty_oi as oi
 
 
@@ -128,6 +130,25 @@ def test_max_pain():
     print("✅ test_max_pain PASSED")
 
 
+def test_max_pain_ignores_nan_and_zero_oi():
+    """A NaN or all-zero OI surface must not collapse max pain to the lowest strike."""
+    rows = pd.DataFrame(
+        {
+            "strike": [25000.0, 25050.0, 25100.0],
+            "call_oi": [50.0, 0.0, 30.0],
+            "put_oi": [40.0, float("nan"), 90.0],
+        }
+    )
+    # With the NaN leg read as 0 the losses are 9000 / 7000 / 5000.
+    assert oi.compute_max_pain(rows) == 25100.0
+    filled = rows.assign(put_oi=rows["put_oi"].fillna(0.0))
+    assert oi.compute_max_pain(filled) == 25100.0
+    assert oi.compute_max_pain(rows.assign(call_oi=0.0, put_oi=0.0)) is None
+    all_nan = rows.assign(call_oi=float("nan"), put_oi=float("nan"))
+    assert oi.compute_max_pain(all_nan) is None
+    print("✅ test_max_pain_ignores_nan_and_zero_oi PASSED")
+
+
 def test_chain_to_pine_ladder():
     chain = oi.parse_option_chain(fixture_payload())
     text = oi.chain_to_pine_ladder(chain.rows, chain.spot, strikes_each_side=1)
@@ -139,6 +160,22 @@ def test_chain_to_pine_ladder():
     ], parts
     assert oi.chain_to_pine_ladder(chain.rows.iloc[0:0], 25600) == ""
     print("✅ test_chain_to_pine_ladder PASSED")
+
+
+def test_chain_to_pine_ladder_sanitises_missing_oi():
+    """A missing leg must become 0, not a ``nan`` token that drops the strike."""
+    payload = fixture_payload()
+    payload["data"][1]["call_options"]["market_data"]["oi"] = None
+    chain = oi.parse_option_chain(payload)
+    assert math.isnan(float(chain.rows.loc[1, "call_oi"]))
+    text = oi.chain_to_pine_ladder(chain.rows, chain.spot, strikes_each_side=1)
+    assert "nan" not in text.lower(), text
+    assert text.split(",") == [
+        "25500:40.00:50.00",
+        "25600:60.00:0.00",
+        "25700:90.00:20.00",
+    ], text
+    print("✅ test_chain_to_pine_ladder_sanitises_missing_oi PASSED")
 
 
 def test_nearest_expiry():
@@ -187,7 +224,9 @@ if __name__ == "__main__":
         test_parse_rejects_empty_payload,
         test_infer_strike_step_and_atm,
         test_max_pain,
+        test_max_pain_ignores_nan_and_zero_oi,
         test_chain_to_pine_ladder,
+        test_chain_to_pine_ladder_sanitises_missing_oi,
         test_nearest_expiry,
         test_chain_summary,
         test_live_chain_smoke,

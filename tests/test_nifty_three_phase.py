@@ -230,6 +230,61 @@ def test_no_lookahead_ladder():
     print("✅ test_no_lookahead_ladder PASSED")
 
 
+def test_prepare_candles_newest_duplicate_and_naive_timezones():
+    """Duplicates keep the newest row; mixed naive/aware rows are all kept."""
+    tz = pd.Timestamp("2026-11-16 09:15:00", tz=IST)
+
+    def row(tstamp, close):
+        return {
+            "timestamp": tstamp,
+            "open": 100.0,
+            "high": max(101.0, close),
+            "low": 99.0,
+            "close": close,
+            "volume": 0.0,
+        }
+
+    stale_then_fresh = pd.DataFrame(
+        [row(tz, 100.5), row(tz, 104.9), row(tz, 106.1)]
+    )
+    out = n3.prepare_candles(stale_then_fresh)
+    assert len(out) == 1, out
+    assert math.isclose(out["close"].iloc[0], 106.1), out
+
+    mixed = pd.DataFrame(
+        [
+            row("2026-11-16T09:15:00+05:30", 100.5),
+            row("2026-11-16 09:20:00", 101.5),
+        ]
+    )
+    out = n3.prepare_candles(mixed)
+    assert len(out) == 2, out
+    stamps = list(out["timestamp"])
+    assert all(stamp.tzinfo is not None for stamp in stamps), stamps
+    assert [stamp.strftime("%H:%M") for stamp in stamps] == ["09:15", "09:20"], stamps
+
+    # Same mixture as timestamp objects rather than strings: pandas coerces
+    # the aware value to NaT in the vectorised parse, so it must be re-read.
+    mixed_objects = pd.DataFrame(
+        [
+            row(pd.Timestamp("2026-11-16 09:15:00"), 100.5),
+            row(pd.Timestamp("2026-11-16 09:20:00+05:30"), 101.5),
+        ]
+    )
+    out = n3.prepare_candles(mixed_objects)
+    assert len(out) == 2, out
+    assert [stamp.strftime("%H:%M") for stamp in out["timestamp"]] == ["09:15", "09:20"]
+
+    unparseable = pd.DataFrame([row("not-a-timestamp", 100.5)])
+    try:
+        n3.prepare_candles(unparseable)
+    except ValueError as exc:
+        assert "unparseable timestamp" in str(exc), exc
+    else:
+        raise AssertionError("an unparseable timestamp must raise, not vanish")
+    print("✅ test_prepare_candles_newest_duplicate_and_naive_timezones PASSED")
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Phase 2 — CE / PE patterns and state-machine edge cases
 # ─────────────────────────────────────────────────────────────────────────────
@@ -341,6 +396,61 @@ def test_intrabar_trigger_uses_wick_break():
     assert signal.signal_idx == 3
     assert math.isclose(signal.entry, 95.2)
     print("✅ test_intrabar_trigger_uses_wick_break PASSED")
+
+
+def test_intrabar_wick_breach_is_logged_without_entry():
+    """A wick that fails the close-colour filter is logged, not silently dropped.
+
+    Fill semantics are unchanged: with ``require_green_trig`` on there is no
+    entry on the wick bar, and turning the filter off still triggers there.
+    """
+    rows = [
+        (99.0, 100.0, 98.0, 99.5),
+        (99.5, 104.0, 99.0, 103.5),
+        (103.5, 104.0, 101.0, 101.5),   # red pullback -> armed, trig level 105
+        (104.5, 105.6, 104.0, 104.2),   # red candle wicks through 105
+    ]
+    df = make_candles(rows)
+    config = base_config(entry_timing="Intrabar")
+    pattern = n3.simulate_patterns(df, config, track_states=True)
+    wick_events = [
+        state.ce_event
+        for state in pattern.states
+        if state.ce_event and state.ce_event.get("kind") == "wick"
+    ]
+    assert len(wick_events) == 1, wick_events
+    assert "105.00" in wick_events[0]["reason"], wick_events[0]
+    assert n3.run_nifty_three_phase(df, config).signals == []
+
+    unfiltered = n3.run_nifty_three_phase(
+        df, base_config(entry_timing="Intrabar", require_green_trig=False)
+    )
+    assert len(unfiltered.signals) == 1, unfiltered.signals
+    assert unfiltered.signals[0].signal_idx == 3
+    assert math.isclose(unfiltered.signals[0].entry, 105.0)
+    print("✅ test_intrabar_wick_breach_is_logged_without_entry PASSED")
+
+
+def test_wick_breach_kept_when_same_bar_expires():
+    """The wick breach survives a same-bar expiry in the per-bar event list."""
+    rows = [
+        (99.0, 100.0, 98.0, 99.5),
+        (99.5, 104.0, 99.0, 103.5),
+        (103.5, 104.0, 101.0, 101.5),   # armed on this bar
+        (104.5, 105.6, 104.0, 104.2),   # wick breach + max_wait_trig=1 expiry
+    ]
+    pattern = n3.simulate_patterns(
+        make_candles(rows), base_config(max_wait_trig=1), track_states=True
+    )
+    state = pattern.states[3]
+    assert [event["kind"] for event in state.ce_events] == ["wick", "expired"]
+    assert "105.00" in state.ce_events[0]["reason"]
+    assert state.ce_events[1]["reason"]
+    # The legacy single-event slot keeps its old (last-event) meaning.
+    assert state.ce_event is not None and state.ce_event["kind"] == "expired"
+    # Bars without a wick breach still carry exactly one event.
+    assert [event["kind"] for event in pattern.states[2].ce_events] == ["armed"]
+    print("✅ test_wick_breach_kept_when_same_bar_expires PASSED")
 
 
 def test_pe_pullback_can_reclaim_level_and_trigger():
@@ -678,6 +788,55 @@ def test_oi_gate_ladder_uses_exact_nearest_strike():
     print("✅ test_oi_gate_ladder_uses_exact_nearest_strike PASSED")
 
 
+def test_oi_ladder_keeps_strike_with_missing_leg():
+    """A ``nan`` leg is sanitised to 0 so the strike survives (E5)."""
+    rows = n3.parse_oi_ladder("25000:40.00:50.00,25050:50.00:nan,25100:90.00:30.00")
+    assert [row.strike for row in rows] == [25000.0, 25050.0, 25100.0], rows
+    assert math.isclose(rows[1].put_oi, 50.0) and rows[1].call_oi == 0.0
+    cfg = _oi_cfg(
+        oi_ladder="25000:40.00:50.00,25050:50.00:nan,25100:90.00:30.00",
+        oi_threshold=7.0,
+    )
+    gate = n3.evaluate_oi_gate(n3.CE, 25050.0, cfg, rows)
+    assert gate.near_ok is True, gate
+    assert gate.reason == "passed", gate
+    assert gate.call_oi == 0.0 and math.isclose(gate.diff, 50.0)
+    print("✅ test_oi_ladder_keeps_strike_with_missing_leg PASSED")
+
+
+def test_oi_gate_pcr_filter_fails_closed_without_call_oi():
+    """A configured PCR filter cannot pass when total call OI is zero (E7)."""
+    rows = n3.parse_oi_ladder("25000:50:0,25050:60:0")
+    blocked = n3.evaluate_oi_gate(
+        n3.CE,
+        25000.0,
+        _oi_cfg(oi_ladder="25000:50:0,25050:60:0", oi_threshold=12.0, pcr_min_ce=1.2),
+        rows,
+    )
+    assert blocked.pcr is None and blocked.pcr_ok is False, blocked
+    assert blocked.passed is False
+    assert "PCR unavailable" in blocked.reason, blocked.reason
+
+    pe_blocked = n3.evaluate_oi_gate(
+        n3.PE,
+        25000.0,
+        _oi_cfg(oi_ladder="25000:50:0,25050:60:0", oi_threshold=12.0, pcr_max_pe=0.8),
+        rows,
+    )
+    assert pe_blocked.passed is False and "PCR unavailable" in pe_blocked.reason
+
+    # With no PCR bound configured the zero-call-OI book is not blocked by PCR.
+    unbound = n3.evaluate_oi_gate(
+        n3.CE,
+        25000.0,
+        _oi_cfg(oi_ladder="25000:50:0,25050:60:0", oi_threshold=12.0),
+        rows,
+    )
+    assert unbound.pcr is None and unbound.pcr_ok is True, unbound
+    assert unbound.passed is True
+    print("✅ test_oi_gate_pcr_filter_fails_closed_without_call_oi PASSED")
+
+
 def test_oi_gate_blocks_signal():
     """A failing Phase-3 gate must suppress the signal and count the block."""
     cfg = base_config(
@@ -832,10 +991,13 @@ if __name__ == "__main__":
         test_tag_merge_and_strength,
         test_ladder_min_gap_and_confluence,
         test_pins_and_aux,
+        test_prepare_candles_newest_duplicate_and_naive_timezones,
         test_no_lookahead_ladder,
         test_ce_pattern_signal_and_target,
         test_pe_pattern_signal_and_target,
         test_trigger_must_be_next_candle,
+        test_intrabar_wick_breach_is_logged_without_entry,
+        test_wick_breach_kept_when_same_bar_expires,
         test_breakout_invalidation,
         test_session_filter_blocks_entries,
         test_cooldown_blocks_back_to_back_signals,
@@ -850,6 +1012,8 @@ if __name__ == "__main__":
         test_nearest_strike_rounding_and_offset,
         test_oi_gate_two_auto_nearest_strike,
         test_oi_gate_ladder_uses_exact_nearest_strike,
+        test_oi_ladder_keeps_strike_with_missing_leg,
+        test_oi_gate_pcr_filter_fails_closed_without_call_oi,
         test_oi_gate_blocks_signal,
         test_synthetic_replay_is_deterministic,
         test_patterns_have_no_lookahead,

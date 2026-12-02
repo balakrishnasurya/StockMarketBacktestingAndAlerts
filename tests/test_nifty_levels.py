@@ -1,6 +1,7 @@
 """Offline tests for the curated Phase-1 level store and the ladder override."""
 from __future__ import annotations
 
+import json
 from datetime import date
 
 import pandas as pd
@@ -10,6 +11,7 @@ import nifty_three_phase as n3
 from config import IST
 from services import nifty_levels as lv
 from services import store
+from services.common import StateReadError
 
 
 SESSION = "2026-11-30"
@@ -339,3 +341,411 @@ def test_auto_run_still_tags_signals_auto():
     cfg = pattern_config()
     result = n3.simulate_patterns(frame, cfg)
     assert all(signal.variant == "auto" for signal in result.signals)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Store integrity: unreadable state must never be overwritten (S1/S14)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def write_raw_store(payload: dict) -> None:
+    lv.LEVELS_STORE_FILE.write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.parametrize("corrupt", ["{not json", "[]", "null", ""])
+def test_unreadable_store_aborts_every_mutation(isolated_state, corrupt):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    lv.LEVELS_STORE_FILE.write_text(corrupt, encoding="utf-8")
+
+    with pytest.raises(StateReadError):
+        lv.levels_state(SESSION, auto)
+    with pytest.raises(StateReadError):
+        lv.seed_session(SESSION, auto, force=True)
+    with pytest.raises(StateReadError):
+        lv.lock_level(SESSION, "a|W|25500.00|1", True)
+    with pytest.raises(StateReadError):
+        lv.sync_session(SESSION, auto)
+
+    # The unreadable store must not have been replaced by an empty/new one.
+    assert lv.LEVELS_STORE_FILE.read_text(encoding="utf-8") == corrupt
+
+
+def test_newer_store_version_is_refused_and_not_downgraded(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    original = json.loads(lv.LEVELS_STORE_FILE.read_text(encoding="utf-8"))
+    newer = dict(original, version=lv.STORE_VERSION + 1)
+    write_raw_store(newer)
+
+    with pytest.raises(StateReadError):
+        lv.levels_state(SESSION, auto)
+    with pytest.raises(StateReadError):
+        lv.seed_session(SESSION, auto, force=True)
+    assert json.loads(lv.LEVELS_STORE_FILE.read_text(encoding="utf-8")) == newer
+
+    # Older/absent versions keep loading as before.
+    write_raw_store(dict(original, version=0))
+    assert lv.levels_state(SESSION, auto)["counts"]["curated"] == 3
+    unversioned = dict(original)
+    unversioned.pop("version")
+    write_raw_store(unversioned)
+    assert lv.levels_state(SESSION, auto)["counts"]["curated"] == 3
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lost writes are reported instead of claiming success (S2)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_persist_failures_are_reported(isolated_state, monkeypatch):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    state = lv.levels_state(SESSION, auto)
+    locked = row_by_price(state, 25_500.0)["id"]
+    edited = row_by_price(state, 25_650.0)["id"]
+    lv.remove_level(SESSION, row_by_price(state, 25_750.0)["id"])
+    removed_id = lv.levels_state(SESSION, auto)["curated"]["removed"][0]["id"]
+
+    monkeypatch.setattr(lv, "write_json", lambda path, data: False)
+    results = {
+        "lock": lv.lock_level(SESSION, locked, True),
+        "update": lv.update_level(SESSION, edited, price=25_660.0),
+        "add": lv.add_level(SESSION, 25_600.0),
+        "remove": lv.remove_level(SESSION, edited),
+        "restore": lv.restore_level(SESSION, removed_id, auto),
+        "seed": lv.seed_session(SESSION, auto, force=True),
+        "sync": lv.sync_session(
+            SESSION,
+            make_ladder([(25_500.0, "W"), (25_650.0, "D"), (25_750.0, "M"), (25_900.0, "P")]),
+        ),
+        "reset": lv.reset_session(SESSION),
+    }
+    for name, result in results.items():
+        assert result["ok"] is False, name
+        assert "save" in result["error"].lower(), (name, result)
+
+    # Nothing was persisted: the store still matches what was on disk before.
+    state = lv.levels_state(SESSION, auto)
+    assert state["counts"]["locked"] == 0
+    assert state["counts"]["edited"] == 0
+    assert state["counts"]["removed"] == 1
+
+
+def test_failed_seed_save_is_not_reported_as_seeded(isolated_state, monkeypatch):
+    """D3: unsaved auto-seed rows must not be presented as a seeded ladder."""
+    auto = base_ladder()
+    other_session = "2026-11-28"
+    lv.seed_session(other_session, make_ladder([(25_000.0, "W")]))
+    revision_before = lv.current_revision()
+    real_write_json = lv.write_json
+    calls = {"fail": True}
+
+    def flaky_write_json(path, data):
+        if calls["fail"]:
+            return False
+        return real_write_json(path, data)
+
+    monkeypatch.setattr(lv, "write_json", flaky_write_json)
+
+    state = lv.levels_state(SESSION, auto)
+    assert state["seeded"] is False
+    assert state["curated"]["seeded"] is False
+    assert state["curated"]["count"] == 0
+    # The in-memory revision bump must not leak out with unsaved rows.
+    assert state["revision"] == revision_before
+    assert "save" in state["note"].lower()
+    saved = json.loads(lv.LEVELS_STORE_FILE.read_text(encoding="utf-8"))
+    assert SESSION not in saved["sessions"]
+
+    # The live-desk read path degrades to an empty ladder instead of raising.
+    ladder = lv.curated_ladder(SESSION, auto)
+    assert ladder is not None
+    assert ladder.levels == []
+
+    # The API told the user "not seeded", so add_level's refusal is consistent...
+    denied = lv.add_level(SESSION, 25_600.0)
+    assert denied["ok"] is False
+    assert "not seeded" in denied["error"].lower()
+
+    # ...and once the write path recovers the session really seeds and is editable.
+    calls["fail"] = False
+    state = lv.levels_state(SESSION, auto)
+    assert state["seeded"] is True
+    assert state["note"] is None
+    assert state["counts"]["curated"] == 3
+    assert state["revision"] > revision_before
+    assert lv.add_level(SESSION, 25_600.0)["ok"] is True
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lock protection: reset / force-seed / remove (S3/S4)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_reset_preserves_locked_levels(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    target = row_by_price(lv.levels_state(SESSION, auto), 25_650.0)
+    lv.update_level(SESSION, target["id"], note="hand verified")
+    lv.lock_level(SESSION, target["id"], True)
+
+    reset = lv.reset_session(SESSION)
+    assert reset["ok"] is True
+    assert reset["kept_locked"] == 1
+
+    state = lv.levels_state(SESSION, auto)
+    assert state["counts"]["curated"] == 3  # the rest was re-seeded
+    assert state["counts"]["locked"] == 1
+    kept = row_by_price(state, 25_650.0)
+    assert kept["locked"] is True
+    assert kept["note"] == "hand verified"
+
+
+def test_force_seed_preserves_locked_levels(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    target = row_by_price(lv.levels_state(SESSION, auto), 25_500.0)
+    lv.update_level(SESSION, target["id"], tag="key", note="keep me")
+    lv.lock_level(SESSION, target["id"], True)
+
+    # The auto counterpart moved to 25,510 — the locked row must not move.
+    changed = make_ladder([(25_510.0, "W"), (25_650.0, "D"), (25_750.0, "M")])
+    result = lv.seed_session(SESSION, changed, force=True)
+    assert result["ok"] is True
+    assert result["kept_locked"] == 1
+
+    state = lv.levels_state(SESSION, changed)
+    kept = row_by_price(state, 25_500.0)
+    assert kept["locked"] is True
+    assert kept["note"] == "keep me"
+    assert kept["tag"] == "KEY"
+    assert state["counts"]["curated"] == 4  # 3 re-seeded + the preserved lock
+
+
+def test_locked_level_cannot_be_removed(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    target = row_by_price(lv.levels_state(SESSION, auto), 25_650.0)
+    lv.lock_level(SESSION, target["id"], True)
+
+    denied = lv.remove_level(SESSION, target["id"])
+    assert denied["ok"] is False
+    assert "unlock" in denied["error"].lower()
+
+    state = lv.levels_state(SESSION, auto)
+    assert state["counts"]["curated"] == 3
+    assert state["counts"]["locked"] == 1
+    assert state["counts"]["removed"] == 0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Unique ids / one-row deletes (S5)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_duplicate_ids_are_deduplicated_and_remove_deletes_one_row(isolated_state):
+    duplicate_id = "a|W|25500.00|1"
+    write_raw_store(
+        {
+            "version": lv.STORE_VERSION,
+            "revision": 6,
+            "sessions": {
+                SESSION: {
+                    "seeded": True,
+                    "seeded_at": "2026-11-30T09:20:00+05:30",
+                    "updated_at": "2026-11-30T09:20:00+05:30",
+                    "levels": [
+                        {
+                            "id": duplicate_id,
+                            "price": 25_500.0,
+                            "tag": "W",
+                            "depth": 1,
+                            "touches": 5,
+                            "major": True,
+                            "origin": "auto",
+                            "origin_id": "W|25510.00|1",
+                            "origin_price": 25_500.0,
+                            "locked": False,
+                            "note": "",
+                        },
+                        {
+                            "id": duplicate_id,
+                            "price": 25_510.0,
+                            "tag": "W",
+                            "depth": 1,
+                            "touches": 5,
+                            "major": True,
+                            "origin": "auto",
+                            "origin_id": "W|25510.00|1",
+                            "origin_price": 25_510.0,
+                            "locked": False,
+                            "note": "",
+                        },
+                    ],
+                    "removed": [],
+                }
+            },
+        }
+    )
+    auto = make_ladder([(25_500.0, "W"), (25_510.0, "W")])
+    state = lv.levels_state(SESSION, auto)
+    ids = [item["id"] for item in state["curated"]["items"]]
+    assert len(ids) == len(set(ids)) == 2
+
+    target = row_by_price(state, 25_510.0)
+    assert target["id"] != ids[0]
+    removed = lv.remove_level(SESSION, target["id"])
+    assert removed["ok"] is True
+
+    state = lv.levels_state(SESSION, auto)
+    assert state["counts"]["curated"] == 1
+    assert state["counts"]["removed"] == 1
+    assert row_by_price(state, 25_500.0)["origin"] == "auto"
+    saved = json.loads(lv.LEVELS_STORE_FILE.read_text(encoding="utf-8"))
+    saved_ids = [row["id"] for row in saved["sessions"][SESSION]["levels"]]
+    assert len(saved_ids) == len(set(saved_ids)) == 1
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Restore: exact origin only, tombstone survives a failed restore (S7)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_restore_requires_exact_origin_and_keeps_tombstone(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    target = row_by_price(lv.levels_state(SESSION, auto), 25_650.0)
+    lv.remove_level(SESSION, target["id"])
+    removed_id = lv.levels_state(SESSION, auto)["curated"]["removed"][0]["id"]
+    revision = lv.current_revision()
+
+    # Nearest auto level is 25 pts away: no substitution, no tombstone loss.
+    drifted = make_ladder([(25_500.0, "W"), (25_675.0, "D"), (25_750.0, "M")])
+    restored = lv.restore_level(SESSION, removed_id, drifted)
+    assert restored["ok"] is False
+    assert "no longer available" in restored["error"].lower()
+    state = lv.levels_state(SESSION, drifted)
+    assert state["counts"]["curated"] == 2
+    assert state["counts"]["removed"] == 1
+    assert lv.current_revision() == revision
+
+    # No auto ladder at all: same refusal.
+    assert lv.restore_level(SESSION, removed_id, None)["ok"] is False
+    assert lv.levels_state(SESSION, auto)["counts"]["removed"] == 1
+
+    # The exact origin restores the level at its own price.
+    restored = lv.restore_level(SESSION, removed_id, auto)
+    assert restored["ok"] is True
+    assert restored["level"]["price"] == 25_650.0
+    state = lv.levels_state(SESSION, auto)
+    assert state["counts"]["curated"] == 3
+    assert state["counts"]["removed"] == 0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Cap consistency (S13)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_seed_and_sync_respect_max_levels(isolated_state, monkeypatch):
+    monkeypatch.setattr(lv, "MAX_LEVELS", 4)
+    wide = make_ladder([(25_000.0 + 20.0 * index, "W") for index in range(8)])
+    lv.seed_session(SESSION, wide)
+    state = lv.levels_state(SESSION, wide)
+    assert state["counts"]["curated"] == 4
+    assert lv.add_level(SESSION, 26_000.0)["ok"] is False  # same cap everywhere
+
+    other = make_ladder([(24_000.0 + 20.0 * index, "D") for index in range(8)])
+    lv.sync_session(SESSION, other)
+    state = lv.levels_state(SESSION, other)
+    assert state["counts"]["curated"] == 4
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Idempotent mutations (A12)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_noop_lock_and_update_do_not_bump_revision(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    target = row_by_price(lv.levels_state(SESSION, auto), 25_650.0)
+    revision = lv.current_revision()
+    before_bytes = lv.LEVELS_STORE_FILE.read_bytes()
+
+    noop_lock = lv.lock_level(SESSION, target["id"], False)  # already unlocked
+    assert noop_lock["ok"] is True
+    assert noop_lock["revision"] == revision
+    noop_update = lv.update_level(
+        SESSION, target["id"], price=25_650.0, tag="D", note=""
+    )
+    assert noop_update["ok"] is True
+    assert noop_update["revision"] == revision
+    assert lv.current_revision() == revision
+    assert lv.LEVELS_STORE_FILE.read_bytes() == before_bytes
+    assert lv.levels_state(SESSION, auto)["counts"]["edited"] == 0
+
+    # A real change still bumps once, and repeating it is a no-op again.
+    locked = lv.lock_level(SESSION, target["id"], True)
+    locked_revision = locked["revision"]
+    assert locked_revision > revision
+    again = lv.lock_level(SESSION, target["id"], True)
+    assert again["revision"] == locked_revision
+    assert lv.current_revision() == locked_revision
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Stored tags/notes (A15)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_tags_and_notes_are_sanitised_for_csv(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+
+    added = lv.add_level(
+        SESSION, 25_600.0, tag="=cmd", note="=1+1\t@SUM(A1)"
+    )
+    assert added["ok"] is True
+    level = added["level"]
+    assert level["tag"] == "'=CMD"
+    assert level["note"] == "'=1+1@SUM(A1)"
+    assert "\t" not in level["note"]
+
+    target = row_by_price(lv.levels_state(SESSION, auto), 25_650.0)
+    updated = lv.update_level(SESSION, target["id"], tag="@bad", note="-2+3\n")
+    assert updated["level"]["tag"] == "'@BAD"
+    assert updated["level"]["note"] == "'-2+3"
+
+    # Control characters are stripped, ordinary text is untouched.
+    plain = lv.add_level(SESSION, 25_900.0, tag="sup", note="line\x00one")
+    assert plain["level"]["tag"] == "SUP"
+    assert plain["level"]["note"] == "lineone"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Huge JSON numbers answer 400 instead of raising (A3 service side)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_huge_json_numbers_are_rejected_not_raised(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    target = row_by_price(lv.levels_state(SESSION, auto), 25_650.0)
+    huge = 10**400  # legal JSON integer, not convertible to float
+
+    added = lv.add_level(SESSION, huge)
+    assert added["ok"] is False
+    assert "number" in added["error"].lower()
+
+    updated = lv.update_level(SESSION, target["id"], price=huge, spot=huge)
+    assert updated["ok"] is False
+    assert "number" in updated["error"].lower()
+
+    # An unusable spot must not break an otherwise valid edit.
+    allowed = lv.update_level(SESSION, target["id"], price=25_660.0, spot=huge)
+    assert allowed["ok"] is True
+    assert allowed["level"]["price"] == 25_660.0
+
+

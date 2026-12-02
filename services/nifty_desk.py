@@ -21,6 +21,7 @@ of raising. Successful intraday fetches are appended to the local CSV cache
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import threading
 import time
@@ -112,13 +113,17 @@ TRIGGER_BASIS_LABELS = {
 
 MAX_EVENTS = 80
 MAX_SESSIONS = 60
-MAX_CHART_BARS = 150
+# 8 sessions of 5-minute bars (75 bars each) plus headroom, so the 4D/8D
+# range pills have real data to show instead of repeating the last 2 sessions.
+MAX_CHART_BARS = 640
 CHAIN_STRIKES_EACH_SIDE = 6
 SYNTHETIC_STRIKES_EACH_SIDE = 8
 
 _CHAIN_ERROR_RETRY_SECONDS = 120.0
 _EXPIRY_ERROR_RETRY_SECONDS = 120.0
 _LIVE_OI_MAX_AGE_SECONDS = 600.0
+_LIVE_CANDLE_MAX_AGE_SECONDS = 900.0
+_INTRADAY_ERROR_RETRY_SECONDS = 120.0
 
 _SYNTHETIC_DAYS = 5
 _SYNTHETIC_SEED = 11
@@ -169,6 +174,8 @@ _CHARACTER_ALIASES = {
 # Module-level caches (cleared by reload_caches)
 # ─────────────────────────────────────────────────────────────────────────────
 
+_LOG = logging.getLogger(__name__)
+
 _CACHE_LOCK = threading.RLock()
 
 _FRAME_CACHE: dict[str, tuple[tuple, pd.DataFrame]] = {}
@@ -180,10 +187,15 @@ _LADDER_CACHE: dict[Any, Ladder] = {}
 
 # Last successful intraday fetch for the live desk. Keeping it in memory lets
 # the desk show the current session after market close (and after a restart)
-# instead of falling back to the last row of the CSV cache.
+# instead of falling back to the last row of the CSV cache. ``fetched_at`` is
+# the age of the candles; ``attempt_at``/``attempt_failed`` form the negative
+# cache that stops every poll re-hitting Upstox while a fetch is failing.
 _INTRADAY_STATE: dict[str, Any] = {
     "date": None,
     "frame": None,
+    "fetched_at": None,
+    "attempt_at": None,
+    "attempt_failed": False,
 }
 
 _EXPIRY_CACHE: list[str] = []
@@ -358,6 +370,9 @@ def _empty_levels_state() -> dict:
         "seeded": False,
         "seeded_at": None,
         "spot": None,
+        # Additive: set when the level store could not be read; the desk keeps
+        # serving the auto track instead of blanking the whole payload.
+        "note": None,
         "auto": {"count": 0, "items": []},
         "curated": {
             "count": 0,
@@ -414,6 +429,7 @@ def _load_cache_file(path: Path) -> pd.DataFrame:
     try:
         return prepare_candles(pd.read_csv(path))
     except Exception:  # noqa: BLE001
+        _LOG.warning("Could not parse candle cache %s", path, exc_info=True)
         return _empty_frame()
 
 
@@ -449,14 +465,29 @@ def _cached_5m() -> pd.DataFrame:
 _ORIGINAL_LOAD_CACHE_FILE = _load_cache_file
 
 
-def _cached_vix_close() -> float | None:
+def _cached_vix_bar() -> tuple[float | None, str | None]:
+    """Last India VIX close and its ISO bar date; ``(None, None)`` on failure."""
     try:
         frame = _read_cached_frame(VIX_DAILY_FILE)
     except Exception:  # noqa: BLE001 - VIX is decorative, never fatal
-        return None
+        _LOG.warning("Could not read the India VIX cache", exc_info=True)
+        return None, None
     if frame is None or frame.empty:
-        return None
-    return _finite(frame["close"].iloc[-1])
+        return None, None
+    try:
+        as_of = pd.Timestamp(frame["timestamp"].iloc[-1]).date().isoformat()
+    except Exception:  # noqa: BLE001 - a date-less VIX bar is still usable
+        as_of = None
+    return _finite(frame["close"].iloc[-1]), as_of
+
+
+def _cached_vix_close() -> float | None:
+    return _cached_vix_bar()[0]
+
+
+def _cached_vix_as_of() -> str | None:
+    """ISO date of the cached India VIX bar, so the desk can age it."""
+    return _cached_vix_bar()[1]
 
 
 def _merge_frames(base: pd.DataFrame, extra: pd.DataFrame) -> pd.DataFrame:
@@ -466,10 +497,16 @@ def _merge_frames(base: pd.DataFrame, extra: pd.DataFrame) -> pd.DataFrame:
         return prepare_candles(extra)
     combined = pd.concat([base, extra], ignore_index=True)
     combined["timestamp"] = pd.to_datetime(combined["timestamp"], errors="coerce")
+    # The fresh fetch wins on a duplicate timestamp: ``base`` is concatenated
+    # first, so keeping the last row of each timestamp keeps Upstox's revision
+    # instead of the cached bar.
+    combined = combined.dropna(subset=["timestamp"]).drop_duplicates(
+        subset=["timestamp"], keep="last"
+    )
     return prepare_candles(combined)
 
 
-def _live_frame(fetch: bool) -> tuple[pd.DataFrame, str]:
+def _live_frame(fetch: bool, *, force: bool = False) -> tuple[pd.DataFrame, str]:
     """Return (candles, source) where source is 'live', 'cache' or 'none'.
 
     A successful intraday fetch is kept in memory for the process so the desk
@@ -478,21 +515,40 @@ def _live_frame(fetch: bool) -> tuple[pd.DataFrame, str]:
     the session instead of falling back to stale history. If the desk is
     started after the close, the first poll fetches once instead of falling
     back to the last row of the CSV cache (which may be yesterday's session).
+
+    A failed/empty fetch is negatively cached for
+    ``_INTRADAY_ERROR_RETRY_SECONDS`` so a closed market or an outage does not
+    re-hit Upstox on every poll; ``force=True`` always bypasses that backoff.
+    While backed off, the last in-memory frame may still be yesterday's, so the
+    returned source only says ``live`` when that frame is from today (D4).
     """
     try:
         base = _cached_5m()
     except Exception:  # noqa: BLE001 - fall through to an empty frame
+        _LOG.warning("Could not load the local 5-minute cache", exc_info=True)
         base = _empty_frame()
 
-    today = datetime.now(IST).date()
+    now = datetime.now(IST)
+    today = now.date()
     with _CACHE_LOCK:
         state_date = _INTRADAY_STATE.get("date")
         state_frame = _INTRADAY_STATE.get("frame")
+        attempt_at = _INTRADAY_STATE.get("attempt_at")
+        attempt_failed = bool(_INTRADAY_STATE.get("attempt_failed"))
 
     need_fetch = (
         bool(fetch) or state_date != today or state_frame is None
     ) and token_status() == "found"
+    if (
+        need_fetch
+        and not force
+        and attempt_failed
+        and attempt_at is not None
+        and (now - attempt_at).total_seconds() < _INTRADAY_ERROR_RETRY_SECONDS
+    ):
+        need_fetch = False
     intra = None
+    intra_source = "live"
     if need_fetch:
         try:
             fetched = fetch_intraday(
@@ -502,12 +558,16 @@ def _live_frame(fetch: bool) -> tuple[pd.DataFrame, str]:
                 NIFTY50_INTERVAL,
             )
         except Exception:  # noqa: BLE001
+            _LOG.warning("Intraday candle fetch failed", exc_info=True)
             fetched = _empty_frame()
         if fetched is not None and not fetched.empty:
             intra = fetched
             with _CACHE_LOCK:
                 _INTRADAY_STATE["date"] = today
                 _INTRADAY_STATE["frame"] = fetched
+                _INTRADAY_STATE["fetched_at"] = now
+                _INTRADAY_STATE["attempt_at"] = now
+                _INTRADAY_STATE["attempt_failed"] = False
             # Keep the CSV cache in sync with the live session. Closed bars
             # only, so a half-built current candle never enters history; a
             # restart then sees the same candles as the desk did.
@@ -519,19 +579,25 @@ def _live_frame(fetch: bool) -> tuple[pd.DataFrame, str]:
                     NIFTY50_INTERVAL,
                 )
             except Exception:  # noqa: BLE001 - persistence must not break the desk
-                pass
+                _LOG.warning("Could not persist the intraday cache", exc_info=True)
         else:
             with _CACHE_LOCK:
+                _INTRADAY_STATE["attempt_at"] = now
+                _INTRADAY_STATE["attempt_failed"] = True
                 if _INTRADAY_STATE.get("date") == today:
                     intra = _INTRADAY_STATE.get("frame")
     else:
         intra = state_frame
+        if state_date != today:
+            # The 120 s fetch backoff can reuse the previous session's in-memory
+            # frame; it is history, not a live feed (D4).
+            intra_source = "cache"
 
     if intra is not None and not intra.empty:
         try:
-            return _merge_frames(base, intra), "live"
+            return _merge_frames(base, intra), intra_source
         except Exception:  # noqa: BLE001 - malformed network frame
-            pass
+            _LOG.warning("Could not merge the intraday frame", exc_info=True)
     if base is None or base.empty:
         return _empty_frame(), "none"
     return base, "cache"
@@ -542,30 +608,59 @@ def _live_frame(fetch: bool) -> tuple[pd.DataFrame, str]:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _future_expiries(expiries: Sequence[Any], today: date) -> list[str]:
+    """Drop parseable expiries that are already in the past."""
+    kept: list[str] = []
+    for item in expiries:
+        text = str(item)
+        try:
+            day = date.fromisoformat(text.strip()[:10])
+        except ValueError:
+            kept.append(text)
+            continue
+        if day >= today:
+            kept.append(text)
+    return kept
+
+
 def _ensure_expiries(force: bool = False) -> list[str]:
-    """Active expiries, fetched once when a token exists. Never raises."""
+    """Active expiries, fetched when a token exists and the cache is stale.
+
+    The cached list is pruned of expired dates on every call so a long-running
+    process never asks for a contract that has already expired, and ``force``
+    refetches it (the desk's Refresh-button contract). Never raises.
+    """
     global _EXPIRY_CACHE, _EXPIRY_ERROR_AT
-    if _EXPIRY_CACHE:
-        return list(_EXPIRY_CACHE)
-    if token_status() != "found":
-        return []
     now = datetime.now(IST)
+    today = now.date()
+    with _CACHE_LOCK:
+        cached = _future_expiries(_EXPIRY_CACHE, today)
+        if len(cached) != len(_EXPIRY_CACHE):
+            _EXPIRY_CACHE = cached
+    if cached and not force:
+        return list(cached)
+    if token_status() != "found":
+        return list(cached)
     if (
         not force
         and _EXPIRY_ERROR_AT is not None
         and (now - _EXPIRY_ERROR_AT).total_seconds() < _EXPIRY_ERROR_RETRY_SECONDS
     ):
-        return []
+        return list(cached)
     try:
-        expiries = list(fetch_expiries())
+        expiries = _future_expiries(list(fetch_expiries()), today)
     except Exception:  # noqa: BLE001
+        _LOG.warning("Expiry fetch failed", exc_info=True)
         _EXPIRY_ERROR_AT = now
-        return []
+        return list(cached)
     if expiries:
         with _CACHE_LOCK:
             _EXPIRY_CACHE = expiries
             _EXPIRY_ERROR_AT = None
-    return expiries
+        return list(expiries)
+    # A successful-but-empty answer must still back off, like a failure.
+    _EXPIRY_ERROR_AT = now
+    return list(cached)
 
 
 def _current_chain() -> OptionChain | None:
@@ -593,6 +688,7 @@ def _fetch_chain(expiry: str | None = None) -> OptionChain | None:
     try:
         chain = fetch_option_chain(requested)
     except Exception as exc:  # noqa: BLE001
+        _LOG.warning("Option-chain fetch failed (%s)", requested, exc_info=True)
         with _CACHE_LOCK:
             _CHAIN_STATE["error"] = str(exc)
             _CHAIN_STATE["error_at"] = datetime.now(IST)
@@ -648,7 +744,12 @@ def _live_chain_view(chain: OptionChain | None) -> pd.DataFrame:
 
 
 def _base_oi(chain: OptionChain | None) -> tuple[float, float]:
-    """Return (base OI in lakh, base IV) from the live chain."""
+    """Return (base OI in lakh, base IV) from the live chain.
+
+    The IV is clamped to a plausible NIFTY band: Upstox occasionally reports
+    near-expiry IVs of 200 %+ (or 0 %), which would turn the synthetic option
+    premiums into nonsense.
+    """
     if chain is None or len(chain.rows) == 0:
         return 50.0, 0.15
     atm = chain.atm_strike
@@ -657,7 +758,9 @@ def _base_oi(chain: OptionChain | None) -> tuple[float, float]:
     values = pd.concat([near["call_oi"], near["put_oi"]]).astype(float)
     values = values[values > 0]
     base = float(values.median()) if len(values) else 50.0
-    return max(base, 1.0), atm_iv_from_chain(chain, fallback=0.15)
+    iv = float(atm_iv_from_chain(chain, fallback=0.15))
+    iv = min(max(iv, 0.05), 1.2)
+    return max(base, 1.0), iv
 
 
 def _synthetic_oi_raw(
@@ -896,6 +999,13 @@ def _chain_payload(
         else chain_frame.sort_values("strike")
     )
 
+    # Derive the max-pain strike *before* the rows are built: the synthetic
+    # fallback (and replay) does not pass one in, and the per-row marker has to
+    # point at the same strike as the chain-level ``max_pain`` value.
+    pain = _finite(max_pain)
+    if pain is None:
+        pain = _synthetic_max_pain(chain_frame)
+
     rows: list[dict] = []
     for _, row in near.iterrows():
         strike = _finite(row.get("strike"))
@@ -928,8 +1038,7 @@ def _chain_payload(
                 "put_iv": _round_or_none(put_iv, 2),
                 "atm": bool(atm is not None and abs(float(strike) - float(atm)) <= 0.01),
                 "max_pain": bool(
-                    max_pain is not None
-                    and abs(float(strike) - float(max_pain)) <= 0.01
+                    pain is not None and abs(float(strike) - float(pain)) <= 0.01
                 ),
             }
         )
@@ -950,9 +1059,6 @@ def _chain_payload(
     pcr_value = _finite(pcr)
     if pcr_value is None:
         pcr_value = (total_put / total_call) if total_call > 0 else None
-    pain = _finite(max_pain)
-    if pain is None:
-        pain = _synthetic_max_pain(chain_frame)
 
     return {
         "spot": _round_or_none(spot_num),
@@ -1260,6 +1366,8 @@ def _phase2_side(
     state: PhaseState | None,
     side: str,
     last_event: dict | None = None,
+    *,
+    trig_buf: float = 1.0,
 ) -> dict:
     """Current Phase-2 state plus the latest lifecycle event for one side.
 
@@ -1267,6 +1375,10 @@ def _phase2_side(
     triggers, so the latest event is what keeps the desk honest: after the
     reset the card can say *"Expired 12:40"* instead of snapping back to
     *"Idle / no active breakout"* with no trace of the armed setup.
+
+    ``trig_buf`` is the engine's trigger buffer: an armed CE setup fires above
+    ``pullback + trig_buf`` (PE below ``pullback - trig_buf``), so the card
+    quotes that actual trigger level, not the raw pullback price.
     """
     label, state_id = _phase_label(state, side)
     detail = ""
@@ -1283,13 +1395,21 @@ def _phase2_side(
         pullback = _finite(
             getattr(state, "ce_pb_high" if side == CE else "pe_pb_low", None)
         )
+        # The engine triggers above pullback + trig_buf (CE) / below
+        # pullback - trig_buf (PE); quote the level the alert actually fires on.
+        buffer = float(trig_buf)
+        trigger = (
+            None
+            if pullback is None
+            else (pullback + buffer if side == CE else pullback - buffer)
+        )
         if side == CE:
             detail = (
-                f"Trigger above {pullback:,.2f}" if pullback is not None else "Armed"
+                f"Trigger above {trigger:,.2f}" if trigger is not None else "Armed"
             )
         else:
             detail = (
-                f"Trigger below {pullback:,.2f}" if pullback is not None else "Armed"
+                f"Trigger below {trigger:,.2f}" if trigger is not None else "Armed"
             )
     elif state_id == "triggered":
         detail = f"{side} signal fired on the latest closed bar"
@@ -1489,8 +1609,12 @@ def _phases_payload(
             value = int(getattr(state, side.lower() + "_state", 0) or 0)
         return "live" if value in (1, 2) else "last"
 
-    ce_side = _phase2_side(state, CE, last_events.get(CE))
-    pe_side = _phase2_side(state, PE, last_events.get(PE))
+    ce_side = _phase2_side(
+        state, CE, last_events.get(CE), trig_buf=float(getattr(gate_cfg, "trig_buf", 1.0))
+    )
+    pe_side = _phase2_side(
+        state, PE, last_events.get(PE), trig_buf=float(getattr(gate_cfg, "trig_buf", 1.0))
+    )
     active_sides = [
         side for side, payload in ((CE, ce_side), (PE, pe_side)) if payload["active"]
     ]
@@ -1609,6 +1733,27 @@ def _event(
     }
 
 
+def _last_phase2_event(events: Sequence[dict], side: str) -> dict | None:
+    """Latest Phase-2 event of one side, preferring a transition over a wick.
+
+    A single bar can carry both a wick-only breach and the state transition
+    (expiry/invalidation) that replaced it; the Phase-2 card must quote the
+    transition, while a bar that produced only a wick still surfaces it.
+    """
+    chosen: dict | None = None
+    wick: dict | None = None
+    for event in events or []:
+        if int(event.get("phase") or 0) != 2:
+            continue
+        if str(event.get("side") or "") != side:
+            continue
+        if str(event.get("kind") or "").strip().lower() == "wick":
+            wick = event
+        else:
+            chosen = event
+    return chosen if chosen is not None else wick
+
+
 def _events_for_states(
     states: Sequence[PhaseState],
     bars: pd.DataFrame,
@@ -1626,6 +1771,11 @@ def _events_for_states(
     or is rejected is still visible after the state machine resets. Events
     carry their local bar index (``i``) so the replay can reveal them step by
     step; the live payload strips it before returning.
+
+    ``PhaseState.ce_events``/``pe_events`` keep every event a bar produced, in
+    evaluation order (a wick-only breach first, then the same-bar transition
+    that overwrote it); older or hand-built snapshots only carry the legacy
+    single ``ce_event``/``pe_event`` slot, which is used as a fallback.
     """
     events: list[dict] = []
     total_bars = len(bars)
@@ -1667,26 +1817,34 @@ def _events_for_states(
         if local < 0 or local >= total_bars:
             continue
         stamp = stamp_at(local)
-        for side, lifecycle in ((CE, state.ce_event), (PE, state.pe_event)):
-            if not lifecycle:
-                continue
-            kind = str(lifecycle.get("kind") or "").strip().lower()
-            if not kind:
-                continue
-            events.append(
-                _event(
-                    local,
-                    stamp,
-                    kind,
-                    side,
-                    _phase2_event_text(side, lifecycle),
-                    phase=2,
-                    status=kind,
-                    level=lifecycle.get("level"),
-                    price=lifecycle.get("price"),
-                    variant=variant,
+        for side, slot, bar_events in (
+            (CE, state.ce_event, getattr(state, "ce_events", ())),
+            (PE, state.pe_event, getattr(state, "pe_events", ())),
+        ):
+            # Newer snapshots keep every event of the bar in an ordered tuple
+            # (a wick-only breach followed by the same-bar transition, E9);
+            # older/hand-built snapshots only carry the legacy single slot.
+            lifecycles = tuple(bar_events or ()) or ((slot,) if slot else ())
+            for lifecycle in lifecycles:
+                if not lifecycle:
+                    continue
+                kind = str(lifecycle.get("kind") or "").strip().lower()
+                if not kind:
+                    continue
+                events.append(
+                    _event(
+                        local,
+                        stamp,
+                        kind,
+                        side,
+                        _phase2_event_text(side, lifecycle),
+                        phase=2,
+                        status=kind,
+                        level=lifecycle.get("level"),
+                        price=lifecycle.get("price"),
+                        variant=variant,
+                    )
                 )
-            )
 
     if gate_map:
         for signal in signals:
@@ -1873,12 +2031,8 @@ def _scenario_key(
     scenario: str,
     threshold: float,
     band: float,
-    chain: OptionChain | None,
 ) -> str:
-    chain_key = (
-        f"{chain.expiry}:{chain.spot:.0f}" if chain is not None else "no-chain"
-    )
-    return f"{date_value}|{scenario}|{threshold:.2f}|{band:.2f}|{chain_key}"
+    return f"{date_value}|{scenario}|{threshold:.2f}|{band:.2f}"
 
 
 def _normalise_scenario(scenario: Any) -> tuple[str, str]:
@@ -1894,11 +2048,15 @@ def _build_replay(
     scenario: str,
     threshold: float,
     band: float,
-    chain: OptionChain | None,
     cfg: Nifty3PConfig,
     pattern: Any = None,
 ) -> dict:
-    """Precompute one session's states, signals, gates and paper trades."""
+    """Precompute one session's states, signals, gates and paper trades.
+
+    The synthetic OI baseline is a fixed, session-independent constant: a
+    historical replay must produce the same gates/P&L every time, regardless
+    of the live option-chain snapshot the desk happens to hold.
+    """
     if df is None or df.empty:
         return {}
     mask = df["timestamp"].dt.date == day
@@ -1914,7 +2072,7 @@ def _build_replay(
     states = pattern.states[start : end + 1]
     signals = [signal for signal in pattern.signals if signal.signal_time.date() == day]
     trades = simulate_trade_outcomes(signals, df, cfg)
-    base_oi, base_iv = _base_oi(chain)
+    base_oi, base_iv = _base_oi(None)
     gate_cfg = Nifty3PConfig(
         oi_mode=OI_MODE_LADDER,
         oi_threshold=float(threshold),
@@ -1976,12 +2134,49 @@ def _replay_open_trade(
         local = int(signal.signal_idx) - int(start)
         if local > local_idx or not payload["gate_passed"].get(signal.signal_idx, False):
             continue
+        # ``end_of_data`` is the engine's mark-to-market sentinel: the position
+        # never reached a real stop/target, so it is still open on this replay
+        # bar. Mirror the live desk: do not realise its mark as a closed trade
+        # (the replay trace log already reports it as open).
+        if trade.reason == "end_of_data":
+            if open_trade is None:
+                open_trade = trade
+            continue
         if trade.exit_idx <= current_global:
             realized += trade.r_multiple
             closed.append(trade)
         elif open_trade is None:
             open_trade = trade
     return open_trade, realized, closed
+
+
+def _ladder_overrides_signature(overrides: Any) -> tuple:
+    """Cheap stable signature of the curated ladders used as overrides.
+
+    ``_pattern_for`` caches by revision, but the curated ladder is read
+    separately from the revision counter, so an edit committed between the two
+    reads could otherwise be served the pre-edit cached run. Hashing the
+    override rows makes the cache key follow the ladder content itself.
+    """
+    if not overrides:
+        return ()
+    try:
+        signature: list[tuple] = []
+        for key in sorted(overrides, key=str):
+            ladder = overrides[key]
+            rows = tuple(
+                (
+                    round(float(getattr(level, "price", 0.0) or 0.0), 2),
+                    str(getattr(level, "tag", "") or ""),
+                    str(getattr(level, "note", "") or ""),
+                    bool(getattr(level, "locked", False)),
+                )
+                for level in (getattr(ladder, "levels", None) or [])
+            )
+            signature.append((str(key), rows))
+        return tuple(signature)
+    except Exception:  # noqa: BLE001 - the cache key must never break the desk
+        return ()
 
 
 def _pattern_for(
@@ -2020,6 +2215,7 @@ def _pattern_for(
         track,
         int(revision or 0),
         _frame_signature(frame),
+        _ladder_overrides_signature(ladder_overrides),
     )
     with _CACHE_LOCK:
         hit = _PATTERN_CACHE.get(key)
@@ -2080,19 +2276,30 @@ def _synthetic_replay_frame() -> pd.DataFrame:
     return frame
 
 
-def _replay_frame() -> pd.DataFrame:
+def _replay_frame() -> tuple[pd.DataFrame, str]:
+    """Replay candles plus their provenance ('cache' or 'synthetic')."""
     try:
         frame = _cached_5m()
     except Exception:  # noqa: BLE001 - synthetic fallback below
+        _LOG.warning("Could not load replay candles", exc_info=True)
         frame = _empty_frame()
     if frame is not None and not frame.empty:
-        return frame
-    return _synthetic_replay_frame()
+        return frame, "cache"
+    return _synthetic_replay_frame(), "synthetic"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Public payloads
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+def _empty_tracks_payload(tracks: Any = None) -> dict:
+    """Enabled-track block for the degraded payload (never raises)."""
+    try:
+        enabled = _normalise_tracks(tracks)
+    except Exception:  # noqa: BLE001 - the degrade path must never raise again
+        enabled = list(TRACK_ORDER)
+    return {"enabled": list(enabled), "order": list(enabled)}
 
 
 def _empty_live_payload(
@@ -2102,6 +2309,7 @@ def _empty_live_payload(
     token_found: bool = False,
     trigger_basis: str = TRIGGER_BASIS_CLOSE,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
+    tracks: Any = None,
 ) -> dict:
     basis = _normalise_trigger_basis(trigger_basis)
     threshold = _normalise_live_oi_threshold(oi_threshold)
@@ -2130,11 +2338,18 @@ def _empty_live_payload(
             "day_high": None,
             "day_low": None,
             "vix": None,
+            "vix_as_of": None,
             "pcr": None,
             "max_pain": None,
             "expiry": None,
             "expiries": [],
             "as_of": "",
+            "candle_as_of": None,
+            "candle_source": "none",
+            "candle_stale": False,
+            "spot_source": None,
+            "oi_as_of": None,
+            "oi_source": "none",
             "status": "CACHE",
         },
         "chart": {
@@ -2170,6 +2385,8 @@ def _empty_live_payload(
             basis_label=TRIGGER_BASIS_LABELS.get(basis, basis),
             oi_threshold=threshold,
         ),
+        "tracks": _empty_tracks_payload(tracks),
+        "levels_state": _empty_levels_state(),
         "sessions": [],
     }
 
@@ -2200,8 +2417,11 @@ def live_payload(
             _live_payload(bool(force), basis, threshold, tracks=tracks)
         )
     except Exception as exc:  # noqa: BLE001 - the API must never 500 on data
+        _LOG.exception("Live desk payload failed; returning the degraded payload")
         payload = _empty_live_payload(
             f"{type(exc).__name__}: {exc}",
+            market_open=_market_open(),
+            token_found=token_status() == "found",
             trigger_basis=basis,
             oi_threshold=threshold,
             tracks=tracks,
@@ -2223,7 +2443,7 @@ def _live_payload(
     token_found = token_status() == "found"
     fetch = bool(force or market_open)
 
-    frame, frame_source = _live_frame(fetch)
+    frame, frame_source = _live_frame(fetch, force=bool(force))
 
     expiry_candidates = _ensure_expiries(force=force) if token_found else []
     expiry = nearest_expiry(expiry_candidates) if expiry_candidates else None
@@ -2250,6 +2470,7 @@ def _live_payload(
             token_found=token_found,
             trigger_basis=basis,
             oi_threshold=threshold,
+            tracks=tracks,
         )
         payload["sessions"] = _session_meta(frame)
         return payload
@@ -2257,12 +2478,6 @@ def _live_payload(
     last_close = None
     if frame is not None and len(frame):
         last_close = _finite(frame["close"].iloc[-1])
-
-    spot = None
-    if chain is not None:
-        spot = _finite(chain.spot)
-    if spot is None:
-        spot = last_close
 
     closed_frame = frame
     if frame is not None and len(frame) and market_open:
@@ -2292,6 +2507,39 @@ def _live_payload(
         if len(prior):
             prev_close = _finite(prior["close"].iloc[-1])
 
+    # Decide the provenance of the OI snapshot before picking the hero spot: a
+    # stale or cross-session cached chain must never override the trusted
+    # candle feed (it is only a fallback when no candle close exists).
+    chain_at = chain.fetched_at if chain is not None else None
+    chain_age = (now - chain_at).total_seconds() if chain_at is not None else None
+    chain_stale = bool(
+        market_open
+        and chain_age is not None
+        and chain_age > _LIVE_OI_MAX_AGE_SECONDS
+    )
+    chain_session_mismatch = bool(
+        chain_at is not None
+        and last_date is not None
+        and chain_at.date() != last_date
+    )
+    chain_spot = _finite(chain.spot) if chain is not None else None
+    spot: float | None = None
+    spot_source: str | None = None
+    if chain_spot is not None and not chain_stale and not chain_session_mismatch:
+        spot, spot_source = chain_spot, "chain"
+    elif last_close is not None:
+        spot, spot_source = last_close, "candle"
+    elif chain_spot is not None:
+        spot, spot_source = chain_spot, "chain"
+
+    candle_stale = False
+    if market_open and frame is not None and len(frame):
+        try:
+            candle_age = (now - frame["timestamp"].iloc[-1]).total_seconds()
+            candle_stale = candle_age > _LIVE_CANDLE_MAX_AGE_SECONDS
+        except Exception:  # noqa: BLE001 - a mixed-clock frame must not break the desk
+            candle_stale = False
+
     enabled_tracks = _normalise_tracks(tracks)
     multi_track = len(enabled_tracks) > 1
     auto_ladder = _auto_ladder_for(closed_frame, last_date)
@@ -2302,12 +2550,23 @@ def _live_payload(
             overrides = None
             revision = 0
             if variant == TRACK_CURATED:
-                curated = nifty_levels.curated_ladder(last_date, auto_ladder)
+                # The level store is a strict read (S1/S14): a corrupt or
+                # newer-version file must fail closed for mutations, but a desk
+                # read only loses the curated track - never the whole payload.
+                try:
+                    curated = nifty_levels.curated_ladder(last_date, auto_ladder)
+                    if curated is not None:
+                        # Read the revision *after* a possible seed so the cached
+                        # run matches the ladder the UI receives.
+                        revision = nifty_levels.current_revision()
+                except Exception:  # noqa: BLE001 - degrade to the auto track
+                    _LOG.warning(
+                        "Curated level store unavailable; omitting the curated track",
+                        exc_info=True,
+                    )
+                    curated = None
                 if curated is None:
                     continue
-                # Read the revision *after* a possible seed so the cached run
-                # matches the ladder the UI receives.
-                revision = nifty_levels.current_revision()
                 overrides = {last_date: curated}
             pattern, build_ms = _pattern_for(
                 closed_frame,
@@ -2341,6 +2600,7 @@ def _live_payload(
                         ),
                     )
                 except Exception:  # noqa: BLE001
+                    _LOG.warning("Live trade simulation failed", exc_info=True)
                     trades_today = []
 
             realized = 0.0
@@ -2348,7 +2608,10 @@ def _live_payload(
             closed_trades: list[Trade] = []
             last_global = len(closed_frame) - 1
             for trade in trades_today:
-                if trade.exit_idx <= last_global:
+                # ``end_of_data`` is the engine's mark-to-market sentinel for a
+                # position that never hit its stop/target; it is still open, so
+                # it belongs on the "Open Trade" card and not in realised R.
+                if trade.exit_idx <= last_global and trade.reason != "end_of_data":
                     realized += trade.r_multiple
                     closed_trades.append(trade)
                 elif open_trade is None:
@@ -2380,12 +2643,10 @@ def _live_payload(
                 )
 
             last_phase2_events: dict[str, dict] = {}
-            for event in events:
-                if int(event.get("phase") or 0) != 2:
-                    continue
-                side = str(event.get("side") or "")
-                if side in (CE, PE):
-                    last_phase2_events[side] = event
+            for side in (CE, PE):
+                chosen = _last_phase2_event(events, side)
+                if chosen is not None:
+                    last_phase2_events[side] = chosen
 
             track_data[variant] = {
                 "variant": variant,
@@ -2423,12 +2684,6 @@ def _live_payload(
     chain_frame = _live_chain_view(chain)
     chain_note = ""
     chain_expiry = chain.expiry if chain is not None else expiry
-    chain_at = chain.fetched_at if chain is not None else None
-    chain_age = (now - chain_at).total_seconds() if chain_at is not None else None
-    chain_stale = bool(market_open and chain_age is not None and chain_age > _LIVE_OI_MAX_AGE_SECONDS)
-    chain_session_mismatch = bool(
-        chain_at is not None and last_date is not None and chain_at.date() != last_date
-    )
     chain_source = "none"
     gate_frame = _empty_frame()
     if chain is not None and not chain_frame.empty:
@@ -2461,7 +2716,10 @@ def _live_payload(
     if chain is not None and not chain_frame.empty:
         chain_payload = _chain_payload(
             chain_frame,
-            spot=spot,
+            # The ladder is anchored to the snapshot's own underlying, not the
+            # hero spot: a stale/mismatched chain still has to mark its own ATM
+            # strike against the strikes it actually carries.
+            spot=chain_spot if chain_spot is not None else spot,
             expiry=chain.expiry,
             note=chain_note,
             call_total=chain.total_call_oi,
@@ -2680,11 +2938,21 @@ def _live_payload(
     except Exception:  # noqa: BLE001
         as_of = now.strftime("%H:%M:%S") + " IST"
 
-    levels_state = (
-        nifty_levels.levels_state(last_date, auto_ladder, spot)
-        if last_date is not None and auto_ladder is not None
-        else _empty_levels_state()
-    )
+    try:
+        levels_state = (
+            nifty_levels.levels_state(last_date, auto_ladder, spot)
+            if last_date is not None and auto_ladder is not None
+            else _empty_levels_state()
+        )
+    except Exception:  # noqa: BLE001 - a corrupt store must not blank the desk
+        _LOG.warning(
+            "Curated level state unavailable; sending an empty level state",
+            exc_info=True,
+        )
+        levels_state = _empty_levels_state()
+        levels_state["note"] = (
+            "Level store unreadable; curated levels are unavailable."
+        )
 
     combined_events: list[dict] = []
     for data in track_data.values():
@@ -2796,11 +3064,13 @@ def _live_payload(
         },
         "ticker": {
             "spot": _round_or_none(spot),
+            "spot_source": spot_source,
             "change": _round_or_none(change),
             "change_pct": _round_or_none(change_pct),
             "day_high": _round_or_none(day_high),
             "day_low": _round_or_none(day_low),
             "vix": _round_or_none(_cached_vix_close()),
+            "vix_as_of": _cached_vix_as_of(),
             "pcr": _round_or_none(pcr, 3),
             "max_pain": _round_or_none(max_pain),
             "expiry": None if chain_expiry is None else str(chain_expiry),
@@ -2808,6 +3078,7 @@ def _live_payload(
             "as_of": as_of,
             "candle_as_of": _iso(frame["timestamp"].iloc[-1]) if frame is not None and len(frame) else None,
             "candle_source": frame_source,
+            "candle_stale": bool(candle_stale),
             "oi_as_of": _iso(chain_at),
             "oi_source": chain_source,
             "status": status,
@@ -2835,7 +3106,7 @@ def levels_context(
     it to :mod:`services.nifty_levels` and serialise the resulting state.
     """
     try:
-        frame, source = _live_frame(bool(force))
+        frame, source = _live_frame(bool(force), force=bool(force))
     except Exception as exc:  # noqa: BLE001
         return {
             "ok": False,
@@ -2891,7 +3162,7 @@ def levels_context(
     }
 
 
-def _options_payload(frame: pd.DataFrame) -> dict:
+def _options_payload(frame: pd.DataFrame, data_source: str = "cache") -> dict:
     return {
         "sessions": _session_meta(frame),
         "characters": [
@@ -2900,14 +3171,15 @@ def _options_payload(frame: pd.DataFrame) -> dict:
         "scenarios": [
             {"id": key, "label": label} for key, label, _internal in _SCENARIOS
         ],
+        "data_source": str(data_source),
     }
 
 
 def replay_options() -> dict:
     """Session / character / scenario choices for the replay desk."""
     try:
-        frame = _replay_frame()
-        options = _options_payload(frame)
+        frame, data_source = _replay_frame()
+        options = _options_payload(frame, data_source)
         if not options["sessions"]:
             return _json_safe(
                 {
@@ -2929,6 +3201,7 @@ def replay_options() -> dict:
                 "scenarios": [
                     {"id": key, "label": label} for key, label, _internal in _SCENARIOS
                 ],
+                "data_source": "cache",
             }
         )
 
@@ -2953,6 +3226,7 @@ def _replay_error(
             trigger_basis="close", basis_label="Bar close"
         ),
         "options": {"ok": False, **options},
+        "data_source": options.get("data_source"),
     }
 
 
@@ -3000,7 +3274,7 @@ def replay_payload(
         character_id = _normalise_character(character)
         scenario_id, _internal = _normalise_scenario(scenario)
         try:
-            options = _options_payload(_empty_frame())
+            options = _options_payload(_empty_frame(), "cache")
         except Exception:  # noqa: BLE001
             options = {
                 "sessions": [],
@@ -3024,8 +3298,8 @@ def _replay_payload(
 ) -> dict:
     character_id = _normalise_character(character)
     scenario_id, scenario_key = _normalise_scenario(scenario)
-    frame = _replay_frame()
-    options = _options_payload(frame)
+    frame, data_source = _replay_frame()
+    options = _options_payload(frame, data_source)
     if frame is None or frame.empty:
         return _replay_error(
             "No NIFTY 5-minute candles are available for replay.",
@@ -3035,7 +3309,29 @@ def _replay_payload(
         )
 
     daily = _session_character_table(frame)
-    day = _select_day(daily, session_date, character_id)
+    if session_date:
+        # An explicitly requested session must exist: silently replaying a
+        # different day would present the wrong history as the answer (a
+        # rolled-out bookmark or stale tab must fail loudly, not substitute).
+        try:
+            requested_day = date.fromisoformat(str(session_date).strip()[:10])
+        except ValueError:
+            return _replay_error(
+                f"Session must be a YYYY-MM-DD date (got {session_date!r}).",
+                character_id,
+                scenario_id,
+                options,
+            )
+        if requested_day not in set(daily.index):
+            return _replay_error(
+                f"No candles for the requested session ({requested_day.isoformat()}).",
+                character_id,
+                scenario_id,
+                options,
+            )
+        day = requested_day
+    else:
+        day = _select_day(daily, None, character_id)
     if day is None:
         return _replay_error(
             "No session matched the requested date / character.",
@@ -3046,10 +3342,9 @@ def _replay_payload(
 
     threshold = DEFAULT_OI_THRESHOLD
     band = DEFAULT_OI_BAND
-    chain = _current_chain()
     pattern, pattern_ms = _pattern_for(frame, "replay")
     cache_key = (
-        _scenario_key(day, scenario_key, threshold, band, chain)
+        _scenario_key(day, scenario_key, threshold, band)
         + "|"
         + "|".join(str(part) for part in _frame_signature(frame))
     )
@@ -3062,7 +3357,6 @@ def _replay_payload(
             scenario_key,
             threshold,
             band,
-            chain,
             Nifty3PConfig(oi_mode=OI_MODE_OFF),
             pattern=pattern,
         )
@@ -3139,10 +3433,11 @@ def _replay_payload(
         state = states[index] if index < len(states) else None
         open_trade, realized, closed = _replay_open_trade(payload, index, price)
 
-        for event in events_by_idx.get(index, []):
-            side = str(event.get("side") or "")
-            if int(event.get("phase") or 0) == 2 and side in (CE, PE):
-                last_phase2_events[side] = event
+        bar_events = events_by_idx.get(index, [])
+        for side in (CE, PE):
+            chosen = _last_phase2_event(bar_events, side)
+            if chosen is not None:
+                last_phase2_events[side] = chosen
 
         raw = _synthetic_oi_raw(
             price,
@@ -3258,6 +3553,7 @@ def _replay_payload(
         "session_label": day.strftime("%a %d %b %Y"),
         "character": character_id,
         "scenario": scenario_id,
+        "data_source": data_source,
         "bars": bars,
         "steps": steps,
         "summary": summary,
@@ -3278,6 +3574,9 @@ def reload_caches() -> None:
         _LADDER_CACHE.clear()
         _INTRADAY_STATE["date"] = None
         _INTRADAY_STATE["frame"] = None
+        _INTRADAY_STATE["fetched_at"] = None
+        _INTRADAY_STATE["attempt_at"] = None
+        _INTRADAY_STATE["attempt_failed"] = False
         _EXPIRY_CACHE = []
         _EXPIRY_ERROR_AT = None
         _CHAIN_STATE.clear()

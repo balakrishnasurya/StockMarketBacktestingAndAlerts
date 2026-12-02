@@ -67,18 +67,43 @@ OI_MODES = (OI_MODE_LADDER, OI_MODE_TWO, OI_MODE_OFF)
 TAG_ORDER = ("W", "D", "M", "P")
 
 
+def _ist_timestamp(value: object) -> pd.Timestamp:
+    """Parse one value as a tz-aware IST timestamp (naive = IST wall-clock)."""
+    try:
+        stamp = pd.to_datetime(value, errors="coerce")
+    except (TypeError, ValueError):
+        return pd.NaT
+    if stamp is None or pd.isna(stamp):
+        return pd.NaT
+    if stamp.tzinfo is None:
+        return stamp.tz_localize(IST)
+    return stamp.tz_convert(IST)
+
+
 def _as_ist(series: pd.Series) -> pd.Series:
-    """Coerce a timestamp column to timezone-aware IST."""
+    """Coerce a timestamp column to timezone-aware IST.
+
+    Naive timestamps are read as IST wall-clock. A column that mixes tz-aware
+    and naive values cannot be parsed in one vectorised call: pandas coerces
+    one half of those rows to ``NaT`` and ``prepare_candles`` would silently
+    delete their bars, so such columns are re-parsed value by value.
+    """
     ts = pd.to_datetime(series, errors="coerce")
+    if ts.isna().any():
+        parsed = [_ist_timestamp(value) for value in series]
+        ts = pd.Series(pd.DatetimeIndex(parsed), index=ts.index)
     if getattr(ts.dt, "tz", None) is None:
-        ts = ts.dt.tz_localize(IST)
-    else:
-        ts = ts.dt.tz_convert(IST)
-    return ts
+        return ts.dt.tz_localize(IST)
+    return ts.dt.tz_convert(IST)
 
 
 def prepare_candles(df: pd.DataFrame) -> pd.DataFrame:
-    """Return a clean, time-sorted OHLCV frame with IST timestamps."""
+    """Return a clean, time-sorted OHLCV frame with IST timestamps.
+
+    Duplicate timestamps keep the **newest** row (input order is oldest →
+    newest, the documented live-merge convention); timestamps that cannot be
+    parsed raise instead of silently deleting their bars.
+    """
     if df is None or len(df) == 0:
         return pd.DataFrame(
             columns=["timestamp", "open", "high", "low", "close", "volume"]
@@ -88,7 +113,15 @@ def prepare_candles(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f"candles are missing columns: {sorted(missing)}")
 
     out = df.copy()
-    out["timestamp"] = _as_ist(out["timestamp"])
+    raw_timestamps = out["timestamp"]
+    out["timestamp"] = _as_ist(raw_timestamps)
+    unparsed = out["timestamp"].isna()
+    if bool(unparsed.any()):
+        examples = [str(value) for value in raw_timestamps[unparsed].head(3)]
+        raise ValueError(
+            f"candles have {int(unparsed.sum())} unparseable timestamp(s): "
+            f"{examples}"
+        )
     for col in ("open", "high", "low", "close"):
         out[col] = pd.to_numeric(out[col], errors="coerce")
     if "volume" in out.columns:
@@ -97,9 +130,11 @@ def prepare_candles(df: pd.DataFrame) -> pd.DataFrame:
         out["volume"] = 0.0
 
     out = (
-        out.dropna(subset=["timestamp", "open", "high", "low", "close"])
-        .sort_values("timestamp")
-        .drop_duplicates(subset=["timestamp"])
+        out.dropna(subset=["open", "high", "low", "close"])
+        # Stable sort keeps the input order (oldest → newest) among duplicate
+        # timestamps, so ``keep="last"`` reliably keeps the newest row.
+        .sort_values("timestamp", kind="stable")
+        .drop_duplicates(subset=["timestamp"], keep="last")
         .reset_index(drop=True)
     )
     return out
@@ -143,6 +178,15 @@ def _finite_or_none(value: float | None) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _bar_events(wick: dict | None, event: dict | None) -> tuple[dict, ...]:
+    """Ordered per-bar lifecycle events: a wick breach, then the transition."""
+    ordered: list[dict] = []
+    for item in (wick, event):
+        if item is not None and item not in ordered:
+            ordered.append(item)
+    return tuple(ordered)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -832,7 +876,12 @@ class OIResult:
 
 
 def parse_oi_ladder(text: str) -> list[OIRow]:
-    """Parse ``strike:putOI:callOI,...`` (values in lakh contracts)."""
+    """Parse ``strike:putOI:callOI,...`` (values in lakh contracts).
+
+    A missing (``nan``) or negative leg is a data gap, not a reason to delete
+    the strike: such legs are read as 0 so the strike survives for the
+    nearest-strike lookup and the gate can evaluate the available OI.
+    """
     rows: list[OIRow] = []
     for raw in str(text or "").split(","):
         part = raw.replace(" ", "")
@@ -847,15 +896,11 @@ def parse_oi_ladder(text: str) -> list[OIRow]:
             call_oi = float(pieces[2])
         except (TypeError, ValueError):
             continue
-        if (
-            math.isfinite(strike)
-            and math.isfinite(put_oi)
-            and math.isfinite(call_oi)
-            and strike > 0
-            and put_oi >= 0
-            and call_oi >= 0
-        ):
-            rows.append(OIRow(strike=strike, put_oi=put_oi, call_oi=call_oi))
+        if not math.isfinite(strike) or strike <= 0:
+            continue
+        put_oi = put_oi if math.isfinite(put_oi) and put_oi >= 0 else 0.0
+        call_oi = call_oi if math.isfinite(call_oi) and call_oi >= 0 else 0.0
+        rows.append(OIRow(strike=strike, put_oi=put_oi, call_oi=call_oi))
     return rows
 
 
@@ -957,6 +1002,11 @@ def evaluate_oi_gate(
         pcr = (total_put / total_call) if total_call > 0 else None
         diff = (ref.put_oi - ref.call_oi) if side == CE else (ref.call_oi - ref.put_oi)
         threshold_ok = diff >= float(config.oi_threshold)
+        pcr_configured = (
+            float(config.pcr_min_ce) > 0.0
+            if side == CE
+            else float(config.pcr_max_pe) < 999.0
+        )
         pcr_ok = True
         if pcr is not None:
             pcr_ok = (
@@ -964,6 +1014,10 @@ def evaluate_oi_gate(
                 if side == CE
                 else pcr <= float(config.pcr_max_pe)
             )
+        elif pcr_configured:
+            # A configured PCR filter that cannot be evaluated (no call OI in
+            # the ladder) must not fall open: the ratio is unknown, so block.
+            pcr_ok = False
         passed = bool(near_ok and threshold_ok and pcr_ok)
         reasons = []
         if not threshold_ok:
@@ -972,6 +1026,8 @@ def evaluate_oi_gate(
             )
         if not pcr_ok and pcr is not None:
             reasons.append(f"PCR {pcr:.2f} fails filter")
+        elif not pcr_ok:
+            reasons.append("PCR unavailable (no call OI in OI ladder)")
         return OIResult(
             side=side,
             passed=passed,
@@ -1111,6 +1167,11 @@ class PhaseState:
     # machine has already reset to idle.
     ce_event: dict | None = None
     pe_event: dict | None = None
+    # Every lifecycle event recorded on this bar, in evaluation order. A
+    # wick-only breach that the state machine then expires/invalidates on the
+    # same bar stays here instead of being overwritten in the slot above.
+    ce_events: tuple[dict, ...] = ()
+    pe_events: tuple[dict, ...] = ()
 
 
 @dataclass
@@ -1274,6 +1335,8 @@ def simulate_patterns(
         pe_signal_this = False
         ce_event: dict | None = None
         pe_event: dict | None = None
+        ce_wick_event: dict | None = None
+        pe_wick_event: dict | None = None
 
         # ── CE trigger (runs before transitions, like the Pine block) ─────
         ce_in_trig_window = (
@@ -1292,13 +1355,7 @@ def simulate_patterns(
                 entry = bar_close
             if cfg.require_green_trig:
                 trig = trig and bar_close > bar_open
-            if (
-                not trig
-                and wick_break
-                and not intrabar
-                and session_ok
-                and cfg.enable_ce
-            ):
+            if not trig and wick_break and session_ok and cfg.enable_ce:
                 if bar_close <= trigger_level:
                     reason = (
                         f"wick broke {trigger_level:,.2f} but close "
@@ -1315,6 +1372,7 @@ def simulate_patterns(
                     "price": float(trigger_level),
                     "reason": reason,
                 }
+                ce_wick_event = ce_event
             if trig and session_ok and cfg.enable_ce:
                 stop = ce_pb_low - float(cfg.inval_buf)
                 risk = entry - stop
@@ -1384,13 +1442,7 @@ def simulate_patterns(
                 entry = bar_close
             if cfg.require_red_trig:
                 trig = trig and bar_close < bar_open
-            if (
-                not trig
-                and wick_break
-                and not intrabar
-                and session_ok
-                and cfg.enable_pe
-            ):
+            if not trig and wick_break and session_ok and cfg.enable_pe:
                 if bar_close >= trigger_level:
                     reason = (
                         f"wick broke {trigger_level:,.2f} but close "
@@ -1407,6 +1459,7 @@ def simulate_patterns(
                     "price": float(trigger_level),
                     "reason": reason,
                 }
+                pe_wick_event = pe_event
             if trig and session_ok and cfg.enable_pe:
                 stop = pe_pb_high + float(cfg.inval_buf)
                 risk = stop - entry
@@ -1698,6 +1751,8 @@ def simulate_patterns(
                     pe_signal=bool(pe_signal_this),
                     ce_event=ce_event,
                     pe_event=pe_event,
+                    ce_events=_bar_events(ce_wick_event, ce_event),
+                    pe_events=_bar_events(pe_wick_event, pe_event),
                 )
             )
 

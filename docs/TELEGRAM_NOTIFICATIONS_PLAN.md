@@ -7,6 +7,8 @@
 - **Server-side scheduler** included, so alerts do not need the browser open.
 - **NIFTY Live Desk CE/PE triggers only** — the watchlist scanner is intentionally *not* wired to
   Telegram.
+- A dedicated **Telegram Alerts** page (`/?page=telegram`) previews C1/C2/C3 tickets and controls
+  tracks, sides, gate outcomes, scheduling, duplicate policy, caps, pause and dry runs.
 
 ---
 
@@ -73,21 +75,33 @@ so closing the tab has no effect on the scheduler.
 
 ---
 
-## 4. Message
+## 4. Message — Option C1 ticket (implemented)
 
-```html
-🔴 <b>NIFTY PE TRIGGER</b>
-Entry <b>24,746.98</b> · Level 24,771.34
-<i>DM · support</i>
-OI gate PASS · strike 24,750 · diff 12.36L
-Paper entry 24,746.98 · stop 24,764.01 · target 24,721.45 · closed +1.50R
-Spot 24,695.10 · -0.33% · PCR 0.98 · VIX 12.5
-Bar 14:25 IST · Intrabar
-<i>NIFTY Live Desk · alert only, no auto-order.</i>
+```text
+🔴 NIFTY PE · TRIGGER
+──────────────────
+Entry    25,632.10
+Stop     25,649.45
+Target   25,606.08
+Risk     17.35 pts
+R:R      1:1.5
+──────────────────
+OI gate  BLOCK
+Strike   25,650
+Diff     3.41L  (min 12.00L)
+──────────────────
+14:25 IST · Curated
 ```
 
-Optional fields (gate, paper, tag, context) are omitted when unavailable. The footer is always
-present. `TELEGRAM_DASHBOARD_URL` adds an “Open NIFTY Live Desk” button.
+The plan and gate rows are sent inside a Telegram `<pre>` block so the columns stay aligned; the
+header and footer are normal HTML text. The plan values come from the track's signal
+(`tracks.<variant>.signals`), falling back to the trace's paper levels. The gate block is shown only
+for `PASS` / `BLOCK`; `UNKNOWN`, `NOT_REACHED` and a missing ladder hide the whole block. `Strike`
+and `Diff` rows are dropped individually if the desk has no value. `TELEGRAM_DASHBOARD_URL` adds an
+“Open NIFTY Live Desk” button.
+
+Design alternatives C2 (compact gate) and C3 (literal one-line gate) are documented in
+[`TELEGRAM_MESSAGE_OPTIONS.md`](TELEGRAM_MESSAGE_OPTIONS.md); C1 is what the sender uses.
 
 ---
 

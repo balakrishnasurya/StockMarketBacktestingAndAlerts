@@ -90,11 +90,18 @@ Flask (app.py)  ── routes + template filters
   │     strategies_service.py
   │     theme.py           palette engine + saved themes
   │     nifty_desk.py      NIFTY 3-phase live desk + replay payloads
+  │     nifty_notifier.py  trigger filtering, de-dupe, ticket formatting, dry run
+  │     telegram.py        Telegram transport, retries, capped send log
+  │     telegram_service.py NIFTY notification page model + validation
+  │     telegram_preview.py sample tickets for the preview gallery
+  │     scheduler.py       in-process notification scheduler (window/pause/tracks)
   │
   ├── templates/index.html + partials/  (Jinja, server-rendered)
   └── static/
         dashboard.js       ~2,700 lines of vanilla JS
+        telegram.js        Telegram settings page (preview + rules)
         style.css          hand-written CSS with theme variables
+        telegram.css       Telegram page layout + chat bubble
         vendor/            TradingView Lightweight Charts 4.1.3 (vendored)
 ```
 
@@ -115,6 +122,8 @@ Flask or a browser.
 │   ├── style.css              base hand-written design system
 │   ├── terminal-theme.css     terminal card/control/atmosphere layer (app-wide)
 │   ├── nifty.css              NIFTY terminal-specific layout
+│   ├── telegram.css           Telegram settings page + preview bubble
+│   ├── telegram.js            Telegram settings page logic
 │   └── vendor/                Lightweight Charts standalone bundle
 ├── config.py                  central configuration
 ├── scanner.py                 alert scan logic (no UI)
@@ -144,6 +153,9 @@ Flask or a browser.
 ├── docs/
 │   ├── NIFTY_3PHASE_TESTING_PLAN.md
 │   ├── NIFTY_3PHASE_SCENARIO_SIM.md
+│   ├── TELEGRAM_NOTIFICATIONS_PLAN.md
+│   ├── TELEGRAM_MESSAGE_OPTIONS.md
+│   ├── TELEGRAM_SETTINGS_PAGE_PLAN.md
 │   └── screenshots/           current UI screenshots
 ├── data/                      cached candles (git-ignored)
 ├── results/                   backtest CSVs (git-ignored)
@@ -271,14 +283,22 @@ it becomes a slide-in drawer opened with the ☰ button (the NIFTY header has it
 ### 🇮🇳 NIFTY 50 · Live Desk
 
 The desk is a close reproduction of the reference **NIFTY 50 Live Desk Terminal**, wired to the
-live/synthetic data in `services/nifty_desk.py`.
+live/synthetic data in `services/nifty_desk.py`. A full logic-and-UI audit of this workspace —
+including the deferred, measured trading-semantics decisions — is in
+[docs/NIFTY_DASHBOARD_AUDIT.md](docs/NIFTY_DASHBOARD_AUDIT.md).
 
 - Header with **Atmosphere** switch (Midnight / Cyber / Daylight), refresh, auto-poll and interval
 - Hero ticker: NIFTY spot, change, day range bar, India VIX, PCR with sentiment tag, max pain and
-  expiry, plus separate candle/OI timestamps and market state
+  expiry, plus separate candle/OI timestamps and market state. The spot follows the live OI snapshot
+  when it is fresh and same-session, otherwise the latest candle close; the VIX readout reports the
+  date of its cached bar (`vix_as_of`) and `candle_stale` flags an intraday frame that stopped
+  advancing during market hours
 - **Recessed chart**: Candles / Hollow / Area Glow, VWAP / EMA20 / EMA50 / Zones / Vol overlays,
   Reset, drawing tools (Select, Trend, H-Line, Zone Box, Long setup, Short setup, undo, clear)
-  and Today / 2D / 4D / 8D / All ranges. A floating OHLCV HUD follows the crosshair.
+  and Today / 2D / 4D / 8D / All ranges (the desk payload carries ~8 sessions of 5-minute bars, so
+  4D/8D are real windows). A floating OHLCV HUD follows the crosshair; the chart also exposes a text
+  summary of the focused bar for keyboard/screen-reader use. NIFTY index bars carry no traded
+  volume, so the VWAP overlay is disabled (with a tooltip) instead of drawing an unweighted average
 - **Option chain**: CALL OI (Δ), CALL LTP, STRIKE, PUT LTP, PUT OI (Δ); ATM and max-pain
   markers, click a strike to pin it on the chart, totals and a call/put ratio bar. The heading
   identifies live, cached, stale and synthetic OI. Synthetic OI is illustrative; Phase 3 stays
@@ -289,28 +309,39 @@ live/synthetic data in `services/nifty_desk.py`.
   selector defaulting to 12L**; marks whether the reading is live or for the last setup)
 - **Phase event log** split into collapsible 01 Levels / 02 Pattern Trigger / 03 OI Gate sections,
   collapsed by default, with All / Breakouts / Armed / Triggers / Gates filters. Expired,
-  invalidated and wick-only breaches are logged instead of silently disappearing.
+  invalidated and wick-only breaches are logged instead of silently disappearing (including on the
+  Intrabar basis, where a wick break that the close filter rejects is now recorded as a `wick` row
+  ahead of the setup's next lifecycle event).
 - **Setup Trace Log**: one chronological row per setup combining the Phase-1 level, the Phase-2
   breakout → pullback → trigger (or expiry/invalidation), the Phase-3 gate PASS/BLOCK and the paper
-  R outcome. **View** zooms the live chart to the setup and draws its Phase-1 level, pullback trigger,
-  Phase-2 markers and Phase-3 gate strike as a highlighted window. Filter by result, export the day's
-  traces to CSV, and keep them persisted per session, trigger basis and OI threshold for end-of-day
-  review.
+  R outcome. A position still open at the last bar (`end_of_data`) is recorded as **OPEN** with its
+  mark-to-market value, not as a fabricated closed trade. **View** zooms the live chart to the setup
+  and draws its Phase-1 level, pullback trigger, Phase-2 markers and Phase-3 gate strike as a
+  highlighted window. Filter by result, export the day's traces to CSV, and keep them persisted per
+  session, trigger basis and OI threshold for end-of-day review.
 - **Paper simulation**: open trade, realised R, closed trades, last trade card and an R-multiple
-  equity sparkline
+  equity sparkline (realised R excludes the open mark-to-market position)
 - **Replay Mode Studio**: real historical sessions, candle-by-candle playback, play/pause, step,
-  reset, timeline scrubber, 1×/2×/5× speed and a telemetry panel (scenario, time, price, CE/PE gate,
-  active trade, session P&L). Replay mirrors the live desk's **three-phase pipeline** (01 Levels,
-  02 Pattern Trigger, 03 OI Gate Validation) and carries its own **Replay Setup Trace Log**; its
-  **View** button jumps the replay to the setup's completion bar and highlights the setup on the
-  replay chart. The latest session loads automatically on the 46th bar.
+  reset, timeline scrubber, 1×/2×/5× speed, a **scenario picker** (Mixed / Put buildup / Call
+  buildup / Unwind / Expiry pin / Shock) and a telemetry panel (scenario, time, price, CE/PE gate,
+  active trade, session P&L). Replay OI is **deterministic** (a fixed synthetic baseline, never the
+  live chain), so the same session replays identically; the payload reports
+  `data_source: cache|synthetic`, and requesting a session that is not in the cache returns an error
+  instead of silently replaying a different day. Replay mirrors the live desk's **three-phase
+  pipeline** (01 Levels, 02 Pattern Trigger, 03 OI Gate Validation) and carries its own **Replay
+  Setup Trace Log**; its **View** button jumps the replay to the setup's completion bar and
+  highlights the setup on the replay chart. The latest session loads automatically on the 46th bar.
 - Optional 10–120s auto-poll; one-shot **Refresh now**
 - **Telegram alerts for CE/PE triggers**: a server-side scheduler polls the desk during market hours
-  (default every minute, even with the browser closed) and sends one message per new trigger —
-  side, entry, level, OI-gate verdict, paper levels/R and spot context. Each message names its
-  Phase-1 track (`AUTO` / `CURATED`), and the two tracks are de-duplicated independently. Toggle it,
+  (default every minute, even with the browser closed) and sends one ticket-style message per new
+  trigger — entry, stop, target, risk, R:R, plus an OI gate block (PASS/BLOCK with reference strike,
+  OI difference and minimum threshold). When the gate is unknown the gate block is omitted, leaving
+  the clean plan ticket. Each message names its Phase-1 track (`Auto` / `Curated`); when both tracks
+  are enabled the Telegram page decides whether both fire or the preferred track wins. Toggle it,
   choose the notification trigger basis and interval, and send a test message from the strip under
-  the read-only banner. Setup is in [Telegram alerts](#telegram-alerts) below.
+  the read-only banner. Open the separate
+  **✈️ Telegram Alerts** page for message previews, track/side/gate filters, scheduling, dry runs and
+  today's activity. Setup is in [Telegram alerts](#telegram-alerts) below.
 - Starts after the close? The first poll still pulls the current session's intraday candles once, so the
   desk shows today's setup instead of the last cached day. Fetched intraday bars are appended to
   `data/NIFTY50_minutes5.csv` (closed bars only, newest values win on a timestamp), so the session
@@ -324,12 +355,18 @@ Phase 1 runs as **two independent tracks** over the same candles:
 - **Auto** — the geometric weekly/daily/micro ladder, unchanged.
 - **Curated** — a per-session snapshot of the Auto ladder that you can **lock**, re-price, add to
   and remove from. Open the editor from the 01 Levels card: *Sync from auto* pulls in new Auto
-  levels without touching locked/edited ones, *Reset* discards the session and re-seeds it, and a
-  lock protects a level from edits, sync and resets.
+  levels without touching locked/edited ones, *Reset* discards the session and re-seeds it while
+  keeping locked levels (the result reports `kept_locked`), and a lock protects a level from edits,
+  sync, resets and removal — Remove asks you to unlock first. A no-op lock/re-price does not bump
+  the revision, so it never forces a needless re-simulation. Restore is strict: if the exact Auto
+  level no longer exists (or another level now sits at that price) it returns an error and keeps
+  the Removed entry instead of silently restoring a different level.
 - Toggle **AUTO** / **CURATED** in the 01 Levels header (at least one stays on). With both on,
   every phase card, paper account, event, setup trace, chart level/marker and Telegram alert is
   tagged with its track. Both tracks use the same trigger basis and OI threshold, so the
-  comparison is like-for-like; each track has its own paper R account.
+  comparison is like-for-like; each track has its own paper R account. When both tracks trigger on
+  the same bar, the Telegram page chooses whether to send both, prefer Curated (default) or prefer
+  Auto.
 - Curated edits re-simulate the current session from its open, so the desk shows what the new
   ladder would have caught. Telegram only sends triggers for the latest closed bar, so a
   retroactive signal never becomes a burst of old alerts.
@@ -352,18 +389,56 @@ Phase 1 runs as **two independent tracks** over the same candles:
 
 4. Restart `python app.py`. On the NIFTY Live Desk press **Send test** to confirm delivery.
 5. Leave **CE/PE triggers** checked (it is on by default). The scheduler runs inside `python app.py`;
-   the status pill shows *Armed · every 1m* once the keys are configured.
+   the status pill shows *Armed · every 1m* once the keys are configured (or
+   *Armed · scheduler off* when `NIFTY_SCHEDULER=off`).
 6. Every new CE/PE `trigger` event of the current session is sent **once**. Re-polls, restarts and the
-   browser staying closed do not duplicate it. State lives in `state/nifty_telegram_state.json`.
-7. For an external scheduler (Windows Task Scheduler / cron) instead of the in-process thread:
+   browser staying closed do not duplicate it. State lives in `state/nifty_telegram_state.json`; the
+   last check time (including quiet checks) is persisted so *last checked* and the external
+   scheduler's interval guard are accurate.
+7. For an external scheduler (Windows Task Scheduler / cron) instead of the in-process thread, start
+   the app with the in-process scheduler disabled — otherwise both schedulers poll the desk:
 
    ```bash
-   # every minute during market hours, guarded by the same settings/dedupe
+   # PowerShell: $env:NIFTY_SCHEDULER='off'
+   NIFTY_SCHEDULER=off python app.py
+   # elsewhere, every minute during market hours, guarded by the same settings/dedupe
    python -m services.scheduler --once
    ```
 
 The token is never written to state files, logs or API responses. Notifications are deliberately
 limited to the **NIFTY Live Desk CE/PE triggers** — watchlist scan alerts are not sent to Telegram.
+
+### ✈️ Telegram Alerts
+
+A dedicated settings page (`/?page=telegram`) for previewing and controlling the NIFTY trigger
+notifications. It never shows the bot token or chat id.
+
+- **Delivery status**: bot configured/missing, scheduler running/stopped, market state, last check,
+  last send, next check. Buttons: connection test, send sample, check now, pause 30m / 1h / rest of
+  day, resume.
+- **What to notify**:
+  - Phase-1 tracks: **Auto** / **Curated** (this is the same `nifty_level_tracks` setting used by the
+    desk, so the page warns implicitly by controlling both).
+  - Signal side: **CE** / **PE**.
+  - OI gate outcome: **PASS** / **BLOCK** / **UNKNOWN** (UNKNOWN = live OI unavailable; the ticket
+    omits the gate block).
+  - Trigger basis: Intrabar / Bar close.
+  - If both tracks fire on the same bar: send both / prefer Curated (default) / prefer Auto.
+- **When & how often**: check interval, notification window (default 09:20–15:05 IST), maximum
+  alerts per day (0 = unlimited), minimum gap between alerts (0 = off), master enable, optional
+  “Alert only — no auto-order” footer.
+- **Message style**: C1 full ticket, C2 compact gate, C3 literal gate line, rendered by the same
+  formatter the scheduler uses.
+- **Message preview gallery**: three styles × three sample scenarios (PE · BLOCK · Curated,
+  CE · PASS · Auto, CE · UNKNOWN · Auto) in a Telegram-style bubble. “Send this sample” delivers the
+  selected ticket without touching trigger de-dupe state.
+- **Today's plan / activity**: triggers, sent, suppressed and failed counts, budget used, and a
+  recent table with side, track, gate, status and suppression reason (side/gate filter, duplicate,
+  daily cap, cooldown, first-run seed, stale). **Test rules on latest snapshot** runs a dry run —
+  it reports what would send or be suppressed without sending anything.
+- Settings persist in `state/settings.json`; suppression and activity state lives in
+  `state/nifty_telegram_state.json`; the send log is capped in `state/telegram_log.json`.
+- The NIFTY strip’s **⚙ Advanced** link opens this page.
 
 ![NIFTY Live Desk](docs/screenshots/nifty-desk.png)
 ![NIFTY replay](docs/screenshots/nifty-replay.png)
@@ -429,9 +504,16 @@ poll `/api/jobs/<id>` for `progress`, `message`, `logs`, `result` and `error`.
 | POST | `/api/nifty/reload` | refresh caches and live snapshot |
 | GET | `/api/telegram/status` | Telegram config, scheduler state, notifier state, recent sends |
 | POST | `/api/telegram/test` | send one test message (ignores the on/off switch) |
-| POST | `/api/telegram/check` | run one notifier check now (same dedupe as the scheduler) |
+| POST | `/api/telegram/check` | run one notifier check now; pass `{"dry_run": true}` to evaluate rules without sending |
+| GET | `/api/telegram/config` | Telegram settings page model: settings, options, status, activity, previews |
+| POST | `/api/telegram/config` | validate + save notification rules/tracks |
+| GET | `/api/telegram/preview?style=c1` | preview gallery messages for a style (`c1`/`c2`/`c3`) |
+| POST | `/api/telegram/sample` | send one `{style, scenario}` sample ticket (not a trigger) |
+| POST | `/api/telegram/pause` | pause/resume: `{minutes}`, `{until_day}`, or `{resume}` |
 
 All responses are JSON-safe (`NaN`/`Infinity` become `null`); errors use `{"ok": false, "error": "..."}`.
+Unhandled errors log the traceback server-side and return a fixed message (internal exception text is
+never echoed); request bodies larger than 64 KB get a JSON `413`.
 
 ---
 
@@ -695,11 +777,29 @@ TELEGRAM_DASHBOARD_URL=http://192.168.1.10:5000/?page=nifty
 TELEGRAM_TIMEOUT=10
 ```
 
-NIFTY notification behaviour persists in `state/settings.json`:
-`nifty_telegram_enabled` (default `true`), `nifty_notify_basis` (`intrabar`/`close`, default
-`intrabar`) and `nifty_notify_interval_minutes` (default `1`). The in-process scheduler starts with
-`python app.py`; run only one app instance so two schedulers cannot race (the notifier also
-de-duplicates by session + side + bar). Send history is capped in `state/telegram_log.json`.
+NIFTY notification behaviour persists in `state/settings.json` and is normally edited on the
+**Telegram Alerts** page:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `nifty_telegram_enabled` | `true` | master switch |
+| `nifty_level_tracks` | `["auto"]` | tracks computed by the desk and notified |
+| `nifty_notify_sides` | `["ce","pe"]` | CE/PE filter |
+| `nifty_notify_gate_outcomes` | `["pass","block","unknown"]` | OI-gate filter |
+| `nifty_notify_duplicate_mode` | `prefer_curated` | same-bar Auto/Curated policy |
+| `nifty_notify_basis` | `intrabar` | trigger basis |
+| `nifty_notify_interval_minutes` | `1` | scheduler check interval |
+| `nifty_notify_window_start` / `_end` | `09:20` / `15:05` | notification window (IST) |
+| `nifty_notify_max_per_day` | `0` (unlimited) | daily send cap |
+| `nifty_notify_cooldown_minutes` | `0` (off) | minimum gap between sends |
+| `nifty_notify_style` | `c1` | ticket style (`c1`/`c2`/`c3`) |
+| `nifty_notify_include_footer` | `false` | add “Alert only — no auto-order” |
+| `nifty_notify_paused_until` | `null` | pause/snooze timestamp |
+
+The in-process scheduler starts with `python app.py`; run only one app instance so two schedulers
+cannot race (the notifier also de-duplicates by session + track + side + bar). Send history is capped
+in `state/telegram_log.json`; suppressed triggers are recorded with a reason in
+`state/nifty_telegram_state.json`.
 
 ---
 
@@ -712,7 +812,8 @@ de-duplicates by session + side + bar). Send history is capped in `state/telegra
   one bar after the intrabar break. A sleeping machine stops the scheduler; the server process must
   stay running.
 - **One app instance only**: the scheduler is an in-process thread. Two `python app.py` processes
-  could each poll the desk (state de-dupe reduces, but does not eliminate, duplicate sends).
+  could each poll the desk (state de-dupe reduces, but does not eliminate, duplicate sends). If you
+  use an external scheduler instead, disable the in-process one with `NIFTY_SCHEDULER=off`.
 - **Cache**: candles live in `data/`. Delete files there to force a re-fetch.
 - **Costs are estimates** (0.1% per side). Real brokerage, STT, stamp duty, SEBI fees and GST differ.
 - **Intraday warm-up**: early in the session there may not be enough candles for EMA/RSI; the
@@ -725,9 +826,37 @@ de-duplicates by session + side + bar). Send history is capped in `state/telegra
 - **Setup books are read-time only** (Phase 1): the journal is never rewritten; confirmations do not
   yet move stops or extend targets; absolute totals are not capital-normalised.
 - **NIFTY replay has no historical OI**: Upstox `/v2/option/chain` is a snapshot endpoint. Replay OI
-  is synthetic and Phase 3 can only be previewed live.
+  is synthetic and Phase 3 can only be previewed live. The synthetic baseline is now deterministic
+  (fixed 50 L / 15 % IV), so an old session replays identically instead of drifting with the current
+  live chain; `data_source` in the payload says whether the candles came from the cache or from the
+  built-in synthetic fallback.
 - **NIFTY replay is bar-close**: OHLC bars cannot prove intrabar order; exits are documented
   assumptions.
+- **Intrabar fills are close-confirmed**: with the Intrabar trigger basis the trigger still requires a
+  confirming candle close, but the paper entry is booked at the intrabar trigger price. That entry is
+  optimistic; on the research cache it is worth roughly +142 R versus the same rules without the
+  close filter (+174.98 R vs +32.77 R), and using the documented stop-first rule on the entry bar
+  alone would cut it to +95.43 R. Treat the desk's paper R as an upper bound until the basis is
+  redefined (see the audit doc for the measured comparison).
+- **Desk payload cost**: the chart carries ~8 sessions (640 five-minute bars, ~130 KB) and the live
+  pattern is rebuilt over the full history (~3.7–5.7 s per track) on each new bar / curated edit, so
+  the first poll after a restart or a level edit is noticeably slower than a steady-state poll.
+- **Telegram staleness window**: an alert is sent while the trigger bar is at most 15 minutes old (10
+  on the first run). A curated edit can therefore send a retroactive alert, and a trigger whose bar is
+  older than the window (after an outage) is dropped — it is recorded in the notifier counters, not
+  re-sent.
+- **Telegram filters suppress permanently for the session**: a trigger rejected by a track/side/gate
+  filter, duplicate policy, daily cap or cooldown is recorded as *suppressed* and will not be re-sent
+  if the rule is relaxed later that session. Use the page's “Test rules on latest snapshot” before
+  changing filters mid-session.
+- **Setup-trace identity**: trace ids embed the setup's ordinal within that build, so a curated
+  re-simulation that adds/removes an earlier setup can renumber later traces and leave both rows in
+  the merged log.
+- **Charts opened in the trade-dossier modal are not disposed** when the modal closes (the desk and
+  replay charts are reused correctly); each dossier open retains a chart instance until reload.
+- **GET /api/nifty/live can write**: it may fetch candles (writing `data/NIFTY50_minutes5.csv`) and
+  persist setup traces, and `GET /api/nifty/levels` seeds the curated store on first use. Health
+  checks and prefetching therefore count as desk polls.
 - **Curated levels are per session**: the snapshot is seeded from that session's Auto ladder and
   locked levels do not carry to the next day; the Zones overlay draws the primary track only.
 - **Curated edits re-simulate the session**: Phase-2/3 history is rebuilt from the session open

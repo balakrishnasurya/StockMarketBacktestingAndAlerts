@@ -30,6 +30,7 @@ from services import (
     store,
     strategies_service,
     telegram,
+    telegram_service,
     theme as theme_service,
 )
 from services.common import (
@@ -56,12 +57,16 @@ app = Flask(
 app.config["JSON_SORT_KEYS"] = False
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+# API bodies are a handful of scalars or short text; reject anything bigger
+# before Flask parses it into memory (413 is answered as JSON for /api/ paths).
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 app.jinja_env.trim_blocks = True
 app.jinja_env.lstrip_blocks = True
 
 NAV = [
     {"id": "command-center", "icon": "🏠", "label": "Command Center"},
     {"id": "nifty", "icon": "📈", "label": "Nifty Live Desk"},
+    {"id": "telegram", "icon": "✈️", "label": "Telegram Alerts"},
     {"id": "pnl", "icon": "💼", "label": "Today's P&L"},
     {"id": "alerts", "icon": "🔔", "label": "Alerts"},
     {"id": "backtest", "icon": "📊", "label": "Backtest"},
@@ -213,6 +218,24 @@ def _payload() -> dict:
     if request.form:
         return request.form.to_dict(flat=True)
     return {}
+
+
+def _as_bool(value: object) -> bool:
+    """Strict boolean coercion for JSON/form payloads.
+
+    ``bool("false")`` is ``True``, so intent flags (``locked``/``force``) must
+    be parsed explicitly: JSON booleans win, the strings ``"true"/"1"/"on"``
+    mean True, and anything else means False.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "on")
+    return False
+
+
+# Fixed client-facing text for unexpected failures: exception text stays in the log.
+_INTERNAL_ERROR = "The desk hit an internal error; retry."
 
 
 def _error(message: str, status: int = 400):
@@ -780,12 +803,26 @@ def api_theme_export():
 # ── Nifty Live Desk (backend module is optional during the rewrite) ────
 
 
+_NIFTY_IMPORT_FAILED = False
+
+
 def _nifty_module():
+    """Import the optional Nifty backend, logging its first failure.
+
+    The module is optional during the rewrite; when the import fails every
+    route answers the same generic 503 body. The exception is logged once per
+    process so a deploy-time import regression is not mistaken for the feature
+    being intentionally disabled.
+    """
+    global _NIFTY_IMPORT_FAILED
     try:
         from services import nifty_desk  # type: ignore
 
         return nifty_desk
     except Exception as exc:  # noqa: BLE001
+        if not _NIFTY_IMPORT_FAILED:
+            _NIFTY_IMPORT_FAILED = True
+            app.logger.exception("nifty desk backend import failed")
         return exc
 
 
@@ -817,8 +854,9 @@ def api_nifty_live():
                 )
             )
         )
-    except Exception as exc:  # noqa: BLE001
-        return _error(exc, 500)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("nifty live payload failed")
+        return _error(_INTERNAL_ERROR, 500)
 
 
 @app.get("/api/nifty/replay/options")
@@ -828,8 +866,9 @@ def api_nifty_replay_options():
         return _error("Nifty desk backend is not available yet.", 503)
     try:
         return jsonify(json_safe(module.replay_options()))
-    except Exception as exc:  # noqa: BLE001
-        return _error(exc, 500)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("nifty replay options failed")
+        return _error(_INTERNAL_ERROR, 500)
 
 
 @app.get("/api/nifty/replay")
@@ -844,8 +883,9 @@ def api_nifty_replay():
             scenario=str(request.args.get("scenario") or "mixed"),
         )
         return jsonify(json_safe(payload))
-    except Exception as exc:  # noqa: BLE001
-        return _error(exc, 500)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("nifty replay failed")
+        return _error(_INTERNAL_ERROR, 500)
 
 
 @app.post("/api/nifty/reload")
@@ -855,12 +895,40 @@ def api_nifty_reload():
         return _error("Nifty desk backend is not available yet.", 503)
     try:
         module.reload_caches()
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001
+        app.logger.exception("nifty cache reload failed")
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "reload": False,
+                    "error": "Cache reload failed; the desk data was not refreshed.",
+                }
+            ),
+            500,
+        )
     return api_nifty_live()
 
 
 # ── NIFTY Phase-1 curated levels ──────────────────────────────────────
+
+
+def _price_field(payload: dict) -> tuple[float | None, str | None]:
+    """Return ``(price, error)`` for a level add/update body.
+
+    A missing field yields ``(None, None)``. A present but unusable value is
+    reported as an error for the route to answer 400 with. ``to_float`` rejects
+    huge integers (``OverflowError``), NaN and Inf by returning ``None``, so a
+    legal-but-absurd JSON number such as ``10**400`` cannot leak a 500 out of
+    the service's own ``float()`` validation.
+    """
+    raw = payload.get("price")
+    if raw is None:
+        return None, None
+    price = to_float(raw)
+    if price is None:
+        return None, "Price must be a finite number."
+    return price, None
 
 
 def _levels_context(payload: dict | None = None):
@@ -868,18 +936,17 @@ def _levels_context(payload: dict | None = None):
     if isinstance(module, Exception):
         return None, _error("Nifty desk backend is not available yet.", 503)
     data = payload or {}
-    spot = data.get("spot")
     try:
-        spot_value = float(spot) if spot not in (None, "") else None
-    except (TypeError, ValueError):
-        spot_value = None
-    try:
+        # A client-supplied ``spot`` is deliberately ignored: the trusted
+        # reference comes from the desk context, because the service uses it
+        # as the anchor for the ±10 % level band.
         context = module.levels_context(
             session_date=data.get("session") or request.args.get("session"),
-            spot=spot_value,
+            spot=None,
         )
-    except Exception as exc:  # noqa: BLE001
-        return None, _error(exc, 500)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("nifty levels context failed")
+        return None, _error(_INTERNAL_ERROR, 500)
     if not context.get("ok"):
         return None, _error(context.get("error") or "Levels are unavailable.", 400)
     return context, None
@@ -927,7 +994,7 @@ def api_nifty_levels_seed():
         nifty_levels.seed_session(
             context["session"],
             context["ladder"],
-            force=bool(payload.get("force")),
+            force=_as_bool(payload.get("force")),
         ),
         context,
     )
@@ -943,7 +1010,7 @@ def api_nifty_levels_lock():
         nifty_levels.lock_level(
             context["session"],
             str(payload.get("id") or ""),
-            bool(payload.get("locked")),
+            _as_bool(payload.get("locked")),
         ),
         context,
     )
@@ -955,11 +1022,14 @@ def api_nifty_levels_update():
     context, error = _levels_context(payload)
     if error is not None:
         return error
+    price, price_error = _price_field(payload)
+    if price_error is not None:
+        return _error(price_error)
     return _levels_response(
         nifty_levels.update_level(
             context["session"],
             str(payload.get("id") or ""),
-            price=payload.get("price"),
+            price=price,
             tag=payload.get("tag"),
             note=payload.get("note"),
             spot=context.get("spot"),
@@ -974,10 +1044,13 @@ def api_nifty_levels_add():
     context, error = _levels_context(payload)
     if error is not None:
         return error
+    price, price_error = _price_field(payload)
+    if price_error is not None:
+        return _error(price_error)
     return _levels_response(
         nifty_levels.add_level(
             context["session"],
-            payload.get("price"),
+            price,
             tag=payload.get("tag"),
             note=str(payload.get("note") or ""),
             spot=context.get("spot"),
@@ -1063,12 +1136,108 @@ def api_telegram_test():
     return jsonify({"ok": bool(result.get("ok")), **result}), code
 
 
+# ``nifty_notifier.check()`` has no stage/reason field, so these error-string
+# prefixes are the only reliable markers that the de-dupe store (not Telegram)
+# failed: an unreadable store is re-raised as ``StateReadError``, a failed write
+# sets "Could not save notification state.".
+_NOTIFIER_STATE_ERROR_MARKERS = (
+    "StateReadError:",
+    "Could not save notification state",
+)
+
+
+def _telegram_check_status(result: dict) -> int:
+    """HTTP status for a ``nifty_notifier.check()`` result.
+
+    The notifier reports ``ok=False`` for desk/data unavailability, notification
+    state read/write failures and Telegram delivery failures:
+    503 when the check failed before any trigger was parsed (desk/data down),
+    500 for a de-dupe store failure, and 502 for a delivery failure (only
+    possible once a trigger was parsed). Other notifier-internal errors are
+    shaped like send errors, so they keep falling back to the trigger count.
+    """
+    if result.get("ok"):
+        return 200
+    error = str(result.get("error") or "")
+    if error.startswith(_NOTIFIER_STATE_ERROR_MARKERS):
+        return 500
+    try:
+        triggers = int(result.get("triggers") or 0)
+    except (TypeError, ValueError):
+        triggers = 0
+    return 502 if triggers > 0 else 503
+
+
 @app.post("/api/telegram/check")
 def api_telegram_check():
     payload = _payload()
-    result = nifty_notifier.check(force=bool(payload.get("force")))
+    check_kwargs = {"force": _as_bool(payload.get("force"))}
+    if _as_bool(payload.get("dry_run")):
+        check_kwargs["dry_run"] = True
+    result = nifty_notifier.check(**check_kwargs)
+    return (
+        jsonify({"ok": bool(result.get("ok")), **result}),
+        _telegram_check_status(result),
+    )
+
+
+@app.get("/api/telegram/config")
+def api_telegram_config():
+    return jsonify(json_safe(telegram_service.config_payload()))
+
+
+@app.post("/api/telegram/config")
+def api_telegram_config_save():
+    settings, error = telegram_service.save_config(_payload())
+    if error:
+        return _error(error)
+    return jsonify(
+        {
+            "ok": True,
+            "settings": json_safe(settings),
+            "config": json_safe(telegram_service.config_payload()),
+        }
+    )
+
+
+@app.get("/api/telegram/preview")
+def api_telegram_preview():
+    footer = request.args.get("footer")
+    footer_value = _as_bool(footer) if footer is not None else None
+    payload = telegram_service.preview_messages(
+        str(request.args.get("style") or "c1"),
+        footer=footer_value,
+    )
+    return jsonify(json_safe(payload))
+
+
+@app.post("/api/telegram/sample")
+def api_telegram_sample():
+    payload = _payload()
+    footer = payload.get("footer")
+    result = telegram_service.send_sample(
+        str(payload.get("style") or "c1"),
+        str(payload.get("scenario") or "pe_block_curated"),
+        footer=_as_bool(footer) if footer is not None else None,
+    )
     code = 200 if result.get("ok") else 502
-    return jsonify({"ok": bool(result.get("ok")), **result}), code
+    return jsonify({"ok": bool(result.get("ok")), **json_safe(result)}), code
+
+
+@app.post("/api/telegram/pause")
+def api_telegram_pause():
+    payload = _payload()
+    if _as_bool(payload.get("resume")):
+        settings, error = telegram_service.pause_notifications(resume=True)
+    elif _as_bool(payload.get("until_day")):
+        settings, error = telegram_service.pause_notifications(until_day=True)
+    else:
+        settings, error = telegram_service.pause_notifications(
+            minutes=payload.get("minutes")
+        )
+    if error:
+        return _error(error)
+    return jsonify({"ok": True, "settings": json_safe(settings)})
 
 
 # ── Errors ──────────────────────────────────────────────────────────────
@@ -1081,10 +1250,19 @@ def not_found(_error_value):
     return redirect(url_for("index"))
 
 
-@app.errorhandler(500)
-def server_error(error_value):
+@app.errorhandler(413)
+def request_too_large(_error_value):
     if request.path.startswith("/api/"):
-        return _error(f"Internal error: {error_value}", 500)
+        return _error("Request body is too large.", 413)
+    return ("<h1>Request too large</h1><p>The body limit is 64 KB.</p>", 413)
+
+
+@app.errorhandler(500)
+def server_error(_error_value):
+    if request.path.startswith("/api/"):
+        # Flask logs the traceback (``handle_exception``) before this handler
+        # runs; the client only gets a fixed message so internals never leak.
+        return _error(_INTERNAL_ERROR, 500)
     return (
         "<h1>Internal error</h1><p>Check the Flask console for the traceback.</p>",
         500,

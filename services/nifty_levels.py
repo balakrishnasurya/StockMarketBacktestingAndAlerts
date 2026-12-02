@@ -26,7 +26,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from config import STATE_DIR
 from nifty_three_phase import Ladder, Level
-from services.common import iso, ist_now, read_json, write_json
+from services.common import StateReadError, iso, ist_now, read_json, write_json
 
 LEVELS_STORE_FILE = STATE_DIR / "nifty_levels.json"
 
@@ -43,6 +43,19 @@ AUTO_GAP_WARN = 100.0
 VIEW_BAND_PCT = 0.10
 
 MANUAL_TAG = "MAN"
+
+# Stored tags/notes are exported to CSV, so a leading spreadsheet formula
+# character is neutralised with an apostrophe (A15).
+FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+# Surfaced when a mutation could not be persisted (S2).
+SAVE_FAILED = "Could not save the level store. Please retry."
+
+# Surfaced by read paths when the automatic seed could not be persisted (D3).
+SEED_FAILED = (
+    "Could not save the level store; curated levels were not seeded and will "
+    "be retried on the next refresh."
+)
 
 TRACK_AUTO = "auto"
 TRACK_CURATED = "curated"
@@ -88,15 +101,87 @@ def _now() -> datetime:
     return ist_now()
 
 
+def _clean_text(value: Any, limit: int, *, upper: bool = False) -> str:
+    """Strip control characters / formula prefixes from a stored tag or note.
+
+    Tags and notes end up in the CSV export, so a leading ``= + - @`` would be
+    evaluated as a spreadsheet formula (A15).
+    """
+    text = str(value or "").strip()
+    if upper:
+        text = text.upper()
+    text = "".join(ch for ch in text if ch.isprintable() or ch == " ")[:limit].strip()
+    if text[:1] in FORMULA_PREFIXES:
+        text = "'" + text[: max(limit - 1, 0)]
+    return text
+
+
+def _same_price(first: Any, second: Any, tolerance: float = 0.001) -> bool:
+    """True when two stored prices are identical to storage precision."""
+    try:
+        return abs(float(first) - float(second)) <= tolerance
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _empty_store() -> dict:
     return {"version": STORE_VERSION, "revision": 0, "sessions": {}}
 
 
+def _dedupe_level_ids(entry: Mapping[str, Any] | None) -> int:
+    """Re-issue the id of every row colliding with an earlier row; returns count.
+
+    Ids are content fingerprints, so a re-sync/re-price can leave two rows with
+    the same id. Ids are the API/UI handle, so they must stay unique (S5).
+    """
+    if not isinstance(entry, Mapping):
+        return 0
+    rows = entry.get("levels")
+    if not isinstance(rows, list):
+        return 0
+    seen: set[str] = set()
+    fixed = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_id = str(row.get("id") or "")
+        if row_id and row_id not in seen:
+            seen.add(row_id)
+            continue
+        base = row_id or "row"
+        counter = 2
+        candidate = f"{base}#{counter}"
+        while candidate in seen:
+            counter += 1
+            candidate = f"{base}#{counter}"
+        row["id"] = candidate
+        seen.add(candidate)
+        fixed += 1
+    return fixed
+
+
 def _load_store() -> dict:
-    data = read_json(LEVELS_STORE_FILE, {})
+    """Load the level store.
+
+    The read is strict: when the file exists but cannot be decoded, or was
+    written by a newer build, :class:`StateReadError` is raised so that no
+    mutation/seed path can save an empty store over it (S1/S14).
+    """
+    data = read_json(LEVELS_STORE_FILE, {}, strict=True)
     store = _empty_store()
     if not isinstance(data, dict):
-        return store
+        raise StateReadError(
+            f"Level store {LEVELS_STORE_FILE} does not contain a JSON object."
+        )
+    try:
+        version = int(data.get("version") or 0)
+    except (TypeError, ValueError, OverflowError):
+        version = 0
+    if version > STORE_VERSION:
+        raise StateReadError(
+            f"Level store {LEVELS_STORE_FILE} was written by a newer version "
+            f"(schema {version} > {STORE_VERSION}); refusing to load it."
+        )
     sessions = data.get("sessions")
     if isinstance(sessions, dict):
         store["sessions"] = {
@@ -104,16 +189,21 @@ def _load_store() -> dict:
             for key, value in sessions.items()
             if isinstance(value, dict) and normalise_session(key)
         }
+        for entry in store["sessions"].values():
+            _dedupe_level_ids(entry)
     try:
         store["revision"] = max(0, int(data.get("revision") or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         store["revision"] = 0
     return store
 
 
-def _save_store(store: dict) -> None:
+def _save_store(store: dict) -> bool:
+    """Persist the store; True when it was written (failures are logged)."""
     store["version"] = STORE_VERSION
-    write_json(LEVELS_STORE_FILE, store)
+    for entry in store.get("sessions", {}).values():
+        _dedupe_level_ids(entry)
+    return bool(write_json(LEVELS_STORE_FILE, store))
 
 
 def _bump(store: dict) -> int:
@@ -180,7 +270,7 @@ def _auto_row(level: Level) -> dict:
 def _row_to_level(row: Mapping[str, Any]) -> Level:
     try:
         price = float(row.get("price"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         price = float("nan")
     origin_price = row.get("origin_price")
     return Level(
@@ -219,7 +309,7 @@ def _valid_rows(entry: Mapping[str, Any] | None) -> list[dict]:
             continue
         try:
             price = float(row.get("price"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if not math.isfinite(price) or price <= 0:
             continue
@@ -249,7 +339,7 @@ def _match_auto(
         return by_origin[origin_id]
     try:
         price = float(row.get("price"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     best: Level | None = None
     best_dist = 30.0
@@ -266,14 +356,14 @@ def _edited(row: Mapping[str, Any]) -> bool:
         return False
     try:
         return abs(float(row.get("price")) - float(row.get("origin_price"))) > 0.001
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
 def _auto_gap(row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> float | None:
     try:
         price = float(row.get("price"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     gaps = [
         abs(price - float(other.get("price")))
@@ -288,16 +378,20 @@ def _validate_price(
 ) -> tuple[float | None, str | None]:
     try:
         value = float(price)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None, "Price must be a number."
     if not math.isfinite(value) or value <= 0:
         return None, "Price must be a positive, finite number."
-    if spot is not None and math.isfinite(float(spot)) and float(spot) > 0:
-        limit = float(spot) * VIEW_BAND_PCT
-        if abs(value - float(spot)) > limit:
+    try:
+        spot_value = float(spot) if spot is not None else None
+    except (TypeError, ValueError, OverflowError):
+        spot_value = None
+    if spot_value is not None and math.isfinite(spot_value) and spot_value > 0:
+        limit = spot_value * VIEW_BAND_PCT
+        if abs(value - spot_value) > limit:
             return None, (
                 f"Price must be within {VIEW_BAND_PCT:.0%} of spot "
-                f"({float(spot):,.2f})."
+                f"({spot_value:,.2f})."
             )
     return round(value, 2), None
 
@@ -319,7 +413,7 @@ def _duplicate(
         try:
             if abs(float(row.get("price")) - price) < DUPLICATE_TOL:
                 return row
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return None
 
@@ -330,7 +424,35 @@ def _duplicate(
 
 
 def _seed_rows(auto_ladder: Ladder) -> list[dict]:
-    return [_auto_row(level) for level in auto_ladder.levels]
+    # Keep the curated ladder within the same cap add_level enforces (S13).
+    return [_auto_row(level) for level in list(auto_ladder.levels)[:MAX_LEVELS]]
+
+
+def _merge_locked(
+    seeded: Sequence[Mapping[str, Any]],
+    existing: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict], int]:
+    """Re-apply locked rows over a fresh seed so reset/force-seed keeps them (S3).
+
+    A locked row replaces the seed row it came from (same origin fingerprint or
+    price); a locked level whose auto counterpart vanished is appended so the
+    lock is never silently dropped. Returns ``(rows, kept_locked)``.
+    """
+    locked = [dict(row) for row in existing if row.get("locked")]
+    rows = list(seeded)
+    for row in locked:
+        origin_id = str(row.get("origin_id") or "")
+        for index, seed_row in enumerate(rows):
+            same_origin = bool(origin_id) and (
+                str(seed_row.get("origin_id") or "") == origin_id
+            )
+            if same_origin or _same_price(row.get("price"), seed_row.get("price")):
+                rows[index] = row
+                break
+        else:
+            rows.append(row)
+    rows.sort(key=lambda item: float(item.get("price") or 0.0))
+    return rows, len(locked)
 
 
 def seed_session(
@@ -350,7 +472,8 @@ def seed_session(
         store = _load_store()
         entry = _session_entry(store, session, create=True)
         assert entry is not None
-        rows = _seed_rows(auto_ladder) if auto_ladder is not None else []
+        existing = _valid_rows(entry)
+        seeds = _seed_rows(auto_ladder) if auto_ladder is not None else []
         if not force:
             if entry.get("seeded"):
                 return {
@@ -359,48 +482,61 @@ def seed_session(
                     "seeded": True,
                     "revision": int(store.get("revision") or 0),
                     "created": False,
+                    "kept_locked": 0,
                 }
-            if not rows:
+            if not seeds:
                 return {
                     "ok": True,
                     "session": session,
                     "seeded": False,
                     "revision": int(store.get("revision") or 0),
                     "created": False,
+                    "kept_locked": 0,
                 }
+        rows, kept_locked = _merge_locked(seeds, existing)
         entry["levels"] = rows
         entry["removed"] = []
-        entry["seeded"] = bool(rows)
-        entry["seeded_at"] = iso(_now()) if rows else None
+        entry["seeded"] = bool(seeds)
+        entry["seeded_at"] = iso(_now()) if seeds else None
         entry["updated_at"] = iso(_now())
         revision = _bump(store)
         _trim(store)
-        _save_store(store)
+        if not _save_store(store):
+            return _fail(SAVE_FAILED)
         return {
             "ok": True,
             "session": session,
-            "seeded": bool(rows),
+            "seeded": bool(seeds),
             "revision": revision,
             "created": True,
+            "kept_locked": kept_locked,
         }
 
 
-def _ensure_seeded(session: str, auto_ladder: Ladder | None) -> tuple[dict | None, bool]:
-    """Return (entry, changed). Seeds only when needed."""
+def _ensure_seeded(
+    session: str, auto_ladder: Ladder | None
+) -> tuple[dict | None, bool, str | None]:
+    """Return (entry, changed, error). Seeds only when needed.
+
+    ``error`` is set when the automatic seed could not be persisted: the caller
+    must not present that session as seeded, because a later mutation would load
+    the still-unseeded store and refuse to edit the ladder the user was shown
+    (D3). Read paths degrade instead of raising, so the live desk keeps working.
+    """
     if auto_ladder is None or not auto_ladder.levels:
         with _LEVELS_LOCK:
             store = _load_store()
             entry = _session_entry(store, session, create=False)
             if entry is not None and entry.get("seeded"):
-                return entry, False
-            return None, False
+                return entry, False, None
+            return None, False, None
     with _LEVELS_LOCK:
         store = _load_store()
         entry = _session_entry(store, session, create=True)
         if entry is not None and entry.get("seeded"):
-            return entry, False
-        rows = _seed_rows(auto_ladder)
+            return entry, False, None
         assert entry is not None
+        rows, _ = _merge_locked(_seed_rows(auto_ladder), _valid_rows(entry))
         entry["levels"] = rows
         entry["removed"] = []
         entry["seeded"] = True
@@ -408,8 +544,10 @@ def _ensure_seeded(session: str, auto_ladder: Ladder | None) -> tuple[dict | Non
         entry["updated_at"] = iso(_now())
         _bump(store)
         _trim(store)
-        _save_store(store)
-        return entry, True
+        if not _save_store(store):
+            # The rows only exist in memory: do not hand them out as "seeded".
+            return None, False, SEED_FAILED
+        return entry, True, None
 
 
 def curated_ladder(
@@ -419,7 +557,9 @@ def curated_ladder(
     if auto_ladder is None:
         return None
     session = normalise_session(session_date)
-    entry, _ = _ensure_seeded(session, auto_ladder)
+    # A failed seed save degrades to an empty ladder instead of raising: this is
+    # the read path used by the live desk (D3).
+    entry, _, _seed_error = _ensure_seeded(session, auto_ladder)
     rows = _valid_rows(entry)
     levels = [_row_to_level(row) for row in rows]
     return Ladder(
@@ -488,7 +628,7 @@ def levels_state(
 ) -> dict:
     """Both ladders plus counts, for the Phase-1 editor payload."""
     session = normalise_session(session_date)
-    entry, _ = _ensure_seeded(session, auto_ladder)
+    entry, _, seed_error = _ensure_seeded(session, auto_ladder)
     store = _load_store()
     auto_levels = list(auto_ladder.levels) if auto_ladder is not None else []
     curated_rows = _valid_rows(entry)
@@ -502,7 +642,7 @@ def levels_state(
     manual = sum(1 for row in curated_rows if str(row.get("origin")) == "manual")
     locked = sum(1 for row in curated_rows if row.get("locked"))
     edited = sum(1 for row in curated_rows if _edited(row))
-    return {
+    state = {
         "session": session,
         "revision": int(store.get("revision") or 0),
         "seeded": bool(entry.get("seeded")) if isinstance(entry, Mapping) else False,
@@ -525,7 +665,11 @@ def levels_state(
             "edited": edited,
             "removed": len(removed),
         },
+        # Additive: set when the auto seed could not be persisted (D3). The
+        # session is then reported unseeded instead of showing rows that vanish.
+        "note": seed_error,
     }
+    return state
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -559,10 +703,15 @@ def lock_level(session_date: Any, level_id: str, locked: bool) -> dict:
         row = _find_row(entry, level_id)
         if row is None:
             return _fail("Level not found.")
+        if bool(row.get("locked")) == bool(locked):
+            # Idempotent no-op: do not bump the revision / rewrite the store,
+            # otherwise a retried POST invalidates the Phase-2 cache (A12).
+            return _result(store, session, level=_curated_payload_level(row))
         row["locked"] = bool(locked)
         entry["updated_at"] = iso(_now())
         _bump(store)
-        _save_store(store)
+        if not _save_store(store):
+            return _fail(SAVE_FAILED)
         return _result(store, session, level=_curated_payload_level(row))
 
 
@@ -589,6 +738,7 @@ def update_level(
 
         rows = _valid_rows(entry)
         warning = None
+        changed = False
         if price is not None:
             value, error = _validate_price(price, spot)
             if error:
@@ -598,18 +748,31 @@ def update_level(
                 return _fail(
                     f"Another level is already at {float(duplicate.get('price')):,.2f}."
                 )
-            row["price"] = value
+            if not _same_price(row.get("price"), value):
+                row["price"] = value
+                changed = True
             gap = _auto_gap(row, rows)
             if gap is not None and gap < AUTO_GAP_WARN:
                 warning = f"Only {gap:,.0f} pts from the next level."
         if tag is not None:
-            clean_tag = str(tag or "").strip().upper()[:8]
-            row["tag"] = clean_tag or str(row.get("tag") or MANUAL_TAG)
+            clean_tag = _clean_text(tag, 8, upper=True) or str(
+                row.get("tag") or MANUAL_TAG
+            )
+            if clean_tag != str(row.get("tag") or ""):
+                row["tag"] = clean_tag
+                changed = True
         if note is not None:
-            row["note"] = str(note or "").strip()[:120]
+            clean_note = _clean_text(note, 120)
+            if clean_note != str(row.get("note") or ""):
+                row["note"] = clean_note
+                changed = True
+        if not changed:
+            # Idempotent no-op: keep the revision (and the Phase-2 cache) intact (A12).
+            return _result(store, session, level=_curated_payload_level(row))
         entry["updated_at"] = iso(_now())
         _bump(store)
-        _save_store(store)
+        if not _save_store(store):
+            return _fail(SAVE_FAILED)
         return _result(
             store,
             session,
@@ -646,7 +809,7 @@ def add_level(
         row = {
             "id": f"m|{uuid.uuid4().hex[:10]}",
             "price": value,
-            "tag": (str(tag or "").strip().upper()[:8] or MANUAL_TAG),
+            "tag": (_clean_text(tag, 8, upper=True) or MANUAL_TAG),
             "depth": -1,
             "touches": 0,
             "major": False,
@@ -654,12 +817,13 @@ def add_level(
             "origin_id": None,
             "origin_price": None,
             "locked": False,
-            "note": str(note or "").strip()[:120],
+            "note": _clean_text(note, 120),
         }
         entry["levels"] = rows + [row]
         entry["updated_at"] = iso(_now())
         _bump(store)
-        _save_store(store)
+        if not _save_store(store):
+            return _fail(SAVE_FAILED)
         gap = _auto_gap(row, rows)
         warning = (
             f"Only {gap:,.0f} pts from the next level."
@@ -684,11 +848,12 @@ def remove_level(session_date: Any, level_id: str) -> dict:
         row = _find_row(entry, level_id)
         if row is None:
             return _fail("Level not found.")
-        rows = [
-            item
-            for item in _valid_rows(entry)
-            if str(item.get("id")) != str(level_id)
-        ]
+        if row.get("locked"):
+            # The lock protects the level from edits, including removal (S4).
+            return _fail("Unlock the level before removing it.")
+        # Delete exactly the matched row: a stale content-fingerprint id can
+        # legitimately match more than one row (S5).
+        rows = [item for item in _valid_rows(entry) if item is not row]
         entry["levels"] = rows
         if str(row.get("origin")) == TRACK_AUTO and row.get("origin_id"):
             removed = [
@@ -707,7 +872,8 @@ def remove_level(session_date: Any, level_id: str) -> dict:
             entry["removed"] = removed
         entry["updated_at"] = iso(_now())
         _bump(store)
-        _save_store(store)
+        if not _save_store(store):
+            return _fail(SAVE_FAILED)
         return _result(store, session, removed=_removed_payload(row))
 
 
@@ -716,7 +882,11 @@ def restore_level(
     level_id: str,
     auto_ladder: Ladder | None = None,
 ) -> dict:
-    """Put a removed auto level back into the curated ladder."""
+    """Put a removed auto level back into the curated ladder.
+
+    The tombstone is only dropped after the exact ``origin_id`` was re-inserted
+    (no nearest-price substitution), and a failed restore reports why (S7).
+    """
     session = normalise_session(session_date)
     with _LEVELS_LOCK:
         store = _load_store()
@@ -738,35 +908,32 @@ def restore_level(
         )
         if match is None:
             return _fail("Removed level not found.")
-        entry["removed"] = [
-            item for item in removed if item is not match
-        ]
         origin_id = str(match.get("origin_id") or "")
-        level: Level | None = None
-        if auto_ladder is not None:
-            level = _auto_by_origin(auto_ladder).get(origin_id)
-            if level is None:
-                level = _match_auto(
-                    {"origin_id": origin_id, "price": match.get("price")},
-                    _auto_by_origin(auto_ladder),
-                    auto_ladder.levels,
-                )
+        level: Level | None = (
+            _auto_by_origin(auto_ladder).get(origin_id)
+            if auto_ladder is not None and origin_id
+            else None
+        )
+        if level is None:
+            return _fail(
+                "The auto level for this removed level is no longer available; "
+                "it was left in the removed list."
+            )
         rows = _valid_rows(entry)
-        restored = None
-        if level is not None:
-            row = _auto_row(level)
-            if _duplicate(row["price"], rows) is None:
-                rows.append(row)
-                restored = row
+        row = _auto_row(level)
+        duplicate = _duplicate(row["price"], rows)
+        if duplicate is not None:
+            return _fail(
+                f"Another level is already at {float(duplicate.get('price')):,.2f}."
+            )
+        rows.append(row)
         entry["levels"] = rows
+        entry["removed"] = [item for item in removed if item is not match]
         entry["updated_at"] = iso(_now())
         _bump(store)
-        _save_store(store)
-        return _result(
-            store,
-            session,
-            level=_curated_payload_level(restored) if restored else None,
-        )
+        if not _save_store(store):
+            return _fail(SAVE_FAILED)
+        return _result(store, session, level=_curated_payload_level(row))
 
 
 def sync_session(session_date: Any, auto_ladder: Ladder | None) -> dict:
@@ -820,7 +987,7 @@ def sync_session(session_date: Any, auto_ladder: Ladder | None) -> dict:
                     new_price = round(float(src.price), 2)
                     try:
                         same = abs(float(row.get("price")) - new_price) < 0.001
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         same = False
                     if not same or row.get("origin_id") != origin_id:
                         # Untouched rows follow their auto counterpart, but a
@@ -845,6 +1012,9 @@ def sync_session(session_date: Any, auto_ladder: Ladder | None) -> dict:
         for origin_id, src in by_origin.items():
             if origin_id in matched or origin_id in removed_ids:
                 continue
+            if len(kept) >= MAX_LEVELS:
+                # Same cap as add_level/seed so the ladder cannot outgrow it (S13).
+                break
             kept.append(_auto_row(src))
             added += 1
             dirty = True
@@ -855,7 +1025,8 @@ def sync_session(session_date: Any, auto_ladder: Ladder | None) -> dict:
             entry["levels"] = kept
             entry["updated_at"] = iso(_now())
             _bump(store)
-            _save_store(store)
+            if not _save_store(store):
+                return _fail(SAVE_FAILED)
         return _result(
             store,
             session,
@@ -867,15 +1038,30 @@ def sync_session(session_date: Any, auto_ladder: Ladder | None) -> dict:
 
 
 def reset_session(session_date: Any) -> dict:
-    """Discard the curated set; the next request seeds it from auto again."""
+    """Discard the curated set; the next request seeds it from auto again.
+
+    Locked levels survive a reset (the README promises a lock protects a level
+    from resets): they are kept in the entry and re-applied over the next seed.
+    """
     session = normalise_session(session_date)
     with _LEVELS_LOCK:
         store = _load_store()
+        entry = _session_entry(store, session, create=False)
+        locked = [row for row in _valid_rows(entry) if row.get("locked")]
         existed = store["sessions"].pop(session, None) is not None
+        if locked:
+            preserved = _session_entry(store, session, create=True)
+            assert preserved is not None
+            preserved["levels"] = [dict(row) for row in locked]
+            preserved["removed"] = []
+            preserved["seeded"] = False
+            preserved["seeded_at"] = None
+            preserved["updated_at"] = iso(_now())
         _bump(store)
         _trim(store)
-        _save_store(store)
-        return _result(store, session, existed=existed)
+        if not _save_store(store):
+            return _fail(SAVE_FAILED)
+        return _result(store, session, existed=existed, kept_locked=len(locked))
 
 
 __all__ = [

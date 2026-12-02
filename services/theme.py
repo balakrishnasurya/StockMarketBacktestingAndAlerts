@@ -33,7 +33,8 @@ THEME_PRESETS: dict[str, dict] = {
     "Daylight Terminal": {
         "bg": "#eef2f7",
         "surface": "#ffffff",
-        "accent": "#0284c7",
+        # WCAG AA: #0284c7 is only 4.10:1 as text on the white card; #0369a1 is 5.93:1.
+        "accent": "#0369a1",
         "glow": "#9333ea",
         "text": "#0f172a",
     },
@@ -236,14 +237,18 @@ def active_theme() -> dict:
     else:
         atmosphere = "midnight"
 
+    # Light-theme semantic colours are the *text* colours of the desk's PASS /
+    # BLOCK / warn / info states, so they must clear WCAG AA 4.5:1 against the
+    # white card and the #f1f5f9 control surface. The previous light values
+    # (#10b981 green, #d97706 amber, #0284c7 accent) measured 2.5-4.1:1.
     semantic = {
-        "green": "#059669" if light else "#10b981",
-        "green_soft": "#10b981" if light else "#34d399",
-        "red": "#e11d48" if light else "#f43f5e",
-        "red_soft": "#e11d48" if light else "#fb7185",
-        "amber": "#d97706" if light else "#f59e0b",
-        "amber_soft": "#b45309" if light else "#fbbf24",
-        "purple": "#9333ea" if light else "#a855f7",
+        "green": "#065f46" if light else "#10b981",
+        "green_soft": "#047857" if light else "#34d399",
+        "red": "#9f1239" if light else "#f43f5e",
+        "red_soft": "#be123c" if light else "#fb7185",
+        "amber": "#92400e" if light else "#f59e0b",
+        "amber_soft": "#a34d0a" if light else "#fbbf24",
+        "purple": "#9333ea" if light else "#b07af7",
         "purple_soft": "#7e22ce" if light else "#c084fc",
         "sky": accent,
     }
@@ -268,7 +273,11 @@ def active_theme() -> dict:
         "text_strong": text,
         "text_soft": mix_hex(text, surface, 0.16),
         "muted": mix_hex(text, surface, 0.38),
-        "muted2": mix_hex(text, surface, 0.66),
+        # `--muted2` / `--text-dim` is used for small informational text
+        # (timestamps, chain markers, footer, phase detail). At 0.66 the light
+        # theme measured 2.17:1 and the dark themes 2.88-2.92:1; these ratios
+        # keep every atmosphere >= 4.5:1 on both the card and control surfaces.
+        "muted2": mix_hex(text, surface, 0.36 if light else 0.42),
         "on_accent": "#0b1220" if relative_luminance(accent) >= 0.30 else "#f8fafc",
         "ambient": bool(prefs.get("ambient", True)),
         "compact": bool(prefs.get("compact", False)),

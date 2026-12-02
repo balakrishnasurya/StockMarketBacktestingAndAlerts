@@ -5,7 +5,6 @@
    event log, paper simulation and replay studio.
    ========================================================================== */
 
-.nifty-terminal { gap: 0; }
 .terminal-page {
   display: flex;
   flex-direction: column;
@@ -376,7 +375,11 @@ body.theme-light .nifty-terminal .desk-card {
 .nifty-chart-box { min-height: 460px; height: 460px; }
 .nifty-chart-host { width: 100%; height: 100%; position: relative; }
 .nifty-chart-host .chart-stage { height: 100%; }
-.nifty-chart-host .chart-hint { display: none; }
+/* Visible text alternative for the pointer-only canvas chart. The static
+   `#niftyChartOhlcSummary` span inside it is an aria-live region so the desk
+   can announce the crosshair bar once the chart feeds it. */
+.nifty-chart-hint { margin: 8px 0 0; padding: 0 2px; border-top: 0; color: var(--text-muted); }
+.nifty-chart-hint .chart-ohlc-live { color: var(--text-soft); font-family: 'JetBrains Mono', monospace; white-space: nowrap; }
 .chart-hud {
   position: absolute;
   top: 8px;
@@ -437,6 +440,10 @@ body.theme-light .nifty-terminal .desk-card {
 .reference-chain tr.strike-selected td.strike { box-shadow: inset 0 0 0 1px rgba(168, 85, 247, 0.6); color: var(--violet-soft); }
 .reference-chain tr:hover td { background: rgba(var(--accent-rgb), 0.04); }
 .reference-chain .oi-cell { display: flex; align-items: baseline; justify-content: flex-end; gap: 5px; }
+/* CALL OI lives in a left-aligned column (th.left), so its number+delta must
+   sit left too; the call cell wraps its span in `<td class="left">`, and the
+   renderer may also add `.left` to the span itself. */
+.reference-chain td.left .oi-cell,
 .reference-chain .oi-cell.left { justify-content: flex-start; }
 .reference-chain .oi-delta { font-size: 0.58rem; font-weight: 600; }
 .reference-chain .oi-delta.up { color: var(--pos-soft); }
@@ -458,6 +465,7 @@ body.theme-light .nifty-terminal .desk-card {
 .phase-card { padding: 12px 14px; }
 .phase-card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -469,7 +477,7 @@ body.theme-light .nifty-terminal .desk-card {
   color: var(--text-main);
 }
 .phase-card-head > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
-.phase-card-head-right { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.phase-card-head-right { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .phase-trigger-select { padding: 2px 20px 2px 6px; font-size: 0.58rem; height: 22px; min-width: 82px; border-radius: 5px; }
 .phase-card-head h2 { margin: 0; font-size: 0.8rem; font-weight: 700; color: var(--text-main); }
 .phase-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
@@ -479,8 +487,8 @@ body.theme-light .nifty-terminal .desk-card {
 .phase-meta { font-family: 'JetBrains Mono', monospace; font-size: 0.6rem; font-weight: 500; color: var(--text-muted); }
 .phase-meta.accent { color: var(--accent); }
 .phase-body { display: flex; flex-direction: column; gap: 5px; }
-.phase-line { display: flex; align-items: baseline; gap: 5px; font-size: 0.68rem; color: var(--text-muted); }
-.phase-line > span { flex: 1 1 auto; }
+.phase-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; font-size: 0.68rem; color: var(--text-muted); }
+.phase-line > span { flex: 1 1 auto; min-width: 0; }
 .phase-line b { font-family: 'JetBrains Mono', monospace; font-size: 0.68rem; font-weight: 700; }
 .phase-line small { color: var(--text-dim); font-size: 0.58rem; }
 .phase-proximity { margin-top: 5px; }
@@ -512,7 +520,7 @@ body.theme-light .nifty-terminal .desk-card {
 .phase-tile small { display: block; margin-top: 2px; font-size: 0.55rem; color: var(--text-dim); line-height: 1.35; }
 .phase-tile b.pos, .phase-tile b.pass { color: var(--pos-soft); }
 .phase-tile b.neg, .phase-tile b.block { color: var(--neg-soft); }
-.phase-tile b.warn, .phase-tile b.waiting { color: var(--warn-soft); }
+.phase-tile b.warn { color: var(--warn-soft); }
 
 /* ── Event log + paper ────────────────────────────────────────────────── */
 .nifty-bottom-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 14px; }
@@ -596,7 +604,13 @@ body.theme-light .nifty-terminal .desk-card {
   cursor: pointer;
   font-size: 0.72rem;
 }
-.replay-btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+.replay-btn.primary {
+  background: var(--accent);
+  border-color: transparent;
+  /* WCAG 1.4.11: #fff on --accent measured 2.14:1 (midnight) and 1.86:1
+     (cyber); --on-accent is the app's on-accent token (5.67-10.06:1 here). */
+  color: var(--on-accent);
+}
 .replay-btn:hover { filter: brightness(1.1); }
 .replay-scrubber { display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 0; }
 .replay-scrubber span { font-size: 0.58rem; color: var(--text-dim); white-space: nowrap; }
@@ -770,7 +784,6 @@ body.theme-light .nifty-terminal .desk-card {
 .trace-chip.trigger { color: var(--accent); border-color: rgba(56, 189, 248, 0.22); }
 .trace-chip.expired { color: var(--text-muted); }
 .trace-chip.invalidated { color: var(--neg-soft); border-color: rgba(244, 63, 94, 0.22); }
-.trace-warning { margin-top: 6px; font-size: 0.55rem; color: var(--warn-soft); }
 .trace-footnote { color: var(--text-dim); }
 .trace-row.is-selected {
   border-color: rgba(56, 189, 248, 0.55);
@@ -817,6 +830,15 @@ body.theme-light .nifty-terminal .desk-card {
 .replay-trace-card .setup-trace-list { max-height: 430px; }
 
 
+/* ── Tone utilities ───────────────────────────────────────────────────── */
+/* dashboard.js `setTonedText()` swaps these bare tone classes on desk text
+   (e.g. #heroMaxPain). They are scoped to the desk so they cannot repaint
+   `.toast.info` / `.notice.info` elsewhere, and declared after the component
+   colour rules so they win at equal specificity inside the desk. */
+.nifty-terminal .violet { color: var(--violet-soft); }
+.nifty-terminal .info { color: var(--info); }
+
+
 /* ── Responsive ───────────────────────────────────────────────────────── */
 @media (max-width: 1400px) {
   .nifty-main-grid { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
@@ -834,6 +856,12 @@ body.theme-light .nifty-terminal .desk-card {
   .replay-grid { grid-template-columns: minmax(0, 1fr); }
   .replay-telemetry { display: block; }
   .trace-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* 1001-1180px: the 258px sidebar is visible and leaves each of the three phase
+   cards below ~250px, where their headers/phase lines get squeezed. Let the
+   rows wrap to two columns instead. Desktop (>1180px) keeps three columns. */
+@media (min-width: 1001px) and (max-width: 1180px) {
+  .nifty-phase-grid { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
 }
 @media (max-width: 1000px) {
   .nifty-menu-btn { display: inline-grid; }
@@ -858,6 +886,10 @@ body.theme-light .nifty-terminal .desk-card {
   .toolrow-label { flex: 0 0 100%; }
   .range-pills { margin-left: 0; flex: 1 1 100%; justify-content: space-between; }
   .nifty-chart-box { min-height: 330px; height: 330px; }
+  /* W4: the ~400px OHLC summary is a single nowrap line on desktop; on a
+     phone card (< ~440px inner width) it would spill out of the chart card,
+     so let it wrap instead of hiding the values behind an ellipsis. */
+  .nifty-chart-hint .chart-ohlc-live { white-space: normal; overflow-wrap: anywhere; }
   .replay-viewport { height: 300px; }
   .replay-controls { flex-wrap: wrap; }
   .replay-scrubber { order: 3; flex-basis: 100%; }
@@ -1003,6 +1035,9 @@ body.theme-light .phase-card-tracks .phase-body { background: rgba(15, 23, 42, 0
   gap: 10px;
   margin-top: 6px;
 }
+/* dashboard.js toggles `single-track` when only one paper account is enabled;
+   without this the surviving panel keeps half the card width (U6). */
+.paper-tracks.single-track { grid-template-columns: minmax(0, 1fr); }
 .paper-track {
   display: flex;
   flex-direction: column;

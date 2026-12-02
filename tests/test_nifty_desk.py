@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -25,12 +26,19 @@ import services.nifty_desk as desk
 import services.nifty_levels as levels_mod
 import services.nifty_trace as trace_mod
 from config import IST
+from services.common import StateReadError
 from nifty_oi import parse_option_chain
 from nifty_three_phase import (
+    Anchors,
+    Ladder,
+    Level,
     Nifty3PConfig,
     OI_MODE_LADDER,
     OIRow,
+    PatternResult,
     PhaseState,
+    Signal,
+    Trade,
     evaluate_oi_gate,
     prepare_candles,
 )
@@ -53,6 +61,21 @@ SCENARIO_IDS = [
     "expiry_pin",
     "shock",
 ]
+
+# The autouse fixture replaces ``_cached_vix_close`` with a constant; the real
+# implementation is needed to test the VIX date behaviour.
+_REAL_VIX_CLOSE = desk._cached_vix_close
+
+
+def _session_frame(minutes_ago: int) -> pd.DataFrame:
+    """One synthetic session moved so its last bar is ``minutes_ago`` old."""
+    frame = _synthetic_days(days=1, seed=37)
+    target = pd.Timestamp(datetime.now(IST) - timedelta(minutes=minutes_ago))
+    target = target.floor("5min")
+    shift = target - frame["timestamp"].iloc[-1]
+    shifted = frame.copy()
+    shifted["timestamp"] = shifted["timestamp"] + shift
+    return prepare_candles(shifted)
 
 
 def _synthetic_days(days: int = 12, seed: int = 5) -> pd.DataFrame:
@@ -130,10 +153,15 @@ def test_live_payload_with_candles_and_chain(monkeypatch):
         "fetch_option_chain",
         lambda expiry="current_month": parse_option_chain(fixture_payload()),
     )
+    today = datetime.now(IST).date()
+    expiries = [
+        (today + timedelta(days=7)).isoformat(),
+        (today + timedelta(days=30)).isoformat(),
+    ]
     monkeypatch.setattr(
         desk,
         "fetch_expiries",
-        lambda *args, **kwargs: ["2026-11-26", "2026-12-31"],
+        lambda *args, **kwargs: list(expiries),
     )
 
     payload = desk.live_payload(force=True)
@@ -144,12 +172,19 @@ def test_live_payload_with_candles_and_chain(monkeypatch):
     assert payload["source"] == "live"
     assert payload["market_open"] is False
     assert payload["ticker"]["status"] == "CLOSED"
-    assert payload["ticker"]["spot"] == pytest.approx(25620.0)
+    # The fixture chain was fetched today while the candles are an older,
+    # different session: the cross-session snapshot must not override the
+    # candle close for the hero price (L2).
+    candle_close = float(frame["close"].iloc[-1])
+    assert payload["ticker"]["spot"] == pytest.approx(candle_close)
+    assert payload["ticker"]["spot_source"] == "candle"
     assert payload["ticker"]["pcr"] == pytest.approx(1.267)
     assert payload["ticker"]["max_pain"] == pytest.approx(25600.0)
     assert payload["ticker"]["expiry"] == "2026-11-26"
-    assert payload["ticker"]["expiries"] == ["2026-11-26", "2026-12-31"]
+    assert payload["ticker"]["expiries"] == expiries
     assert payload["ticker"]["vix"] == pytest.approx(12.5)
+    assert "vix_as_of" in payload["ticker"]
+    assert payload["ticker"]["candle_stale"] is False
     assert payload["ticker"]["as_of"].endswith(" IST")
 
     chart = payload["chart"]
@@ -276,7 +311,8 @@ def test_live_payload_with_candles_and_chain(monkeypatch):
     assert cached["ok"] is True
     assert cached["source"] == "cache"
     assert "Cached chain" in cached["chain"]["note"]
-    assert cached["ticker"]["spot"] == pytest.approx(25620.0)
+    assert cached["ticker"]["spot"] == pytest.approx(candle_close)
+    assert cached["ticker"]["spot_source"] == "candle"
     _assert_json_safe(cached)
 
 
@@ -404,6 +440,9 @@ def test_live_payload_synthetic_oi_fallback(monkeypatch):
     assert chain["pcr"] is not None and chain["pcr"] > 0
     assert chain["max_pain"] is not None
     assert any(row["atm"] for row in chain["rows"])
+    # The synthetic fallback derives max pain inside _chain_payload, so the
+    # matching strike row must be flagged too (P1).
+    assert any(row["max_pain"] for row in chain["rows"])
     assert all(row["call_iv"] is not None for row in chain["rows"])
 
     assert payload["ticker"]["pcr"] == pytest.approx(chain["pcr"])
@@ -439,6 +478,7 @@ def test_replay_options_lists_choices(monkeypatch):
 
     options = desk.replay_options()
     assert options["ok"] is True
+    assert options["data_source"] == "cache"
     _assert_json_safe(options)
 
     assert len(options["sessions"]) == 12
@@ -468,6 +508,8 @@ def test_replay_payload_steps_match_bars(monkeypatch):
     }
     assert payload["character"] == "all"
     assert payload["scenario"] == "mixed"
+    assert payload["data_source"] == "cache"
+    assert payload["options"]["data_source"] == "cache"
     assert payload["session_label"].endswith("2026")
 
     bars = payload["bars"]
@@ -517,6 +559,9 @@ def test_replay_payload_steps_match_bars(monkeypatch):
                 "atm",
                 "max_pain",
             }
+            # Replay uses the fixed synthetic baseline, not the live chain IV.
+            if row["call_iv"] is not None:
+                assert row["call_iv"] == pytest.approx(15.0)
 
         phases = step["phases"]
         assert set(phases) == {"phase1", "phase2", "phase3"}
@@ -596,7 +641,7 @@ def test_replay_payload_steps_match_bars(monkeypatch):
     # The options block is exactly the replay_options() payload.
     assert payload["options"] == desk.replay_options()
 
-    # Scenario / character / date selection is honoured, with graceful fallback.
+    # Scenario / character / date selection is honoured for real sessions.
     pinned = desk.replay_payload("2026-10-05", "trend_up", "expiry_pin")
     assert pinned["ok"] is True
     assert pinned["session"] == "2026-10-05"
@@ -605,11 +650,18 @@ def test_replay_payload_steps_match_bars(monkeypatch):
     assert "Expiry pin" in pinned["steps"][0]["chain"]["note"]
     _assert_json_safe(pinned)
 
-    fallback = desk.replay_payload("not-a-date", "nonsense", "nonsense")
-    assert fallback["ok"] is True
-    assert fallback["character"] == "all"
-    assert fallback["scenario"] == "mixed"
-    _assert_json_safe(fallback)
+    # A supplied-but-unknown session is an error, not a silent substitution
+    # with a different day's replay (A6); the fallback only applies when the
+    # caller omits the session (covered by the default call above).
+    for unknown in ("not-a-date", "1999-01-01"):
+        missing = desk.replay_payload(unknown, "nonsense", "nonsense")
+        assert missing["ok"] is False, unknown
+        assert missing["steps"] == [] and missing["bars"] == []
+        assert missing["session"] is None
+        assert missing["error"]
+        assert missing["character"] == "all"
+        assert missing["scenario"] == "mixed"
+        _assert_json_safe(missing)
 
 
 def test_replay_payload_synthetic_fallback_when_no_cache():
@@ -617,7 +669,10 @@ def test_replay_payload_synthetic_fallback_when_no_cache():
     assert payload["ok"] is True, payload.get("error")
     assert len(payload["bars"]) == len(payload["steps"]) >= 1
     assert payload["session"]
+    assert payload["data_source"] == "synthetic"
+    assert payload["options"]["data_source"] == "synthetic"
     _assert_json_safe(payload)
+    assert desk.replay_options()["data_source"] == "synthetic"
 
 
 def test_live_payload_graceful_when_no_data_at_all():
@@ -941,4 +996,813 @@ def test_phases_payload_exposes_active_and_last_setup():
     assert phases["phase3"]["pe"]["scope"] == "last"
     assert phases["phase3"]["pe"]["setup_time"] == "12:40"
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Regression tests for the FIX-A audit findings
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_live_payload_fallback_keeps_shape_when_desk_raises(monkeypatch):
+    """A1/L1: the documented 'never raises' degrade path must return ok=False."""
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("simulated desk failure")
+
+    monkeypatch.setattr(desk, "_live_payload", _boom)
+    payload = desk.live_payload(tracks=["auto"])
+
+    assert payload["ok"] is False
+    assert "simulated desk failure" in payload["error"]
+    assert payload["chart"]["candles"] == []
+    assert payload["chart"]["meta"]["bars"] == 0
+    assert payload["tracks"]["enabled"] == ["auto"]
+    assert payload["levels_state"]["session"] is None
+    assert payload["levels_state"]["counts"]["curated"] == 0
+    assert payload["paper"]["open_trade"] is None
+    assert payload["chain"]["rows"] == []
+    assert isinstance(payload["events"], list)
+    assert payload["ticker"]["vix"] is None
+    assert payload["market_open"] is False
+    _assert_json_safe(payload)
+
+
+def test_fresh_chain_spot_is_used_for_the_hero_price(monkeypatch):
+    """L2: a genuinely live, same-session chain keeps supplying the spot."""
+    frame = _session_frame(5)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    monkeypatch.setattr(desk, "_market_open", lambda now=None: True)
+    monkeypatch.setattr(desk, "token_status", lambda: "found")
+    monkeypatch.setattr(
+        desk,
+        "fetch_option_chain",
+        lambda *args, **kwargs: parse_option_chain(fixture_payload()),
+    )
+    monkeypatch.setattr(desk, "fetch_expiries", lambda *args, **kwargs: [])
+
+    payload = desk.live_payload(force=True)
+    assert payload["ok"] is True, payload.get("error")
+    assert payload["chain"]["source"] == "live"
+    assert payload["ticker"]["spot_source"] == "chain"
+    assert payload["ticker"]["spot"] == pytest.approx(25620.0)
+    _assert_json_safe(payload)
+
+
+def test_stale_chain_spot_falls_back_to_the_candle_close(monkeypatch):
+    """L2: a stale OI snapshot must not override the trusted candle close."""
+    frame = _session_frame(5)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    monkeypatch.setattr(desk, "_market_open", lambda now=None: True)
+    monkeypatch.setattr(desk, "token_status", lambda: "found")
+    stale_chain = parse_option_chain(fixture_payload())
+    stale_chain.fetched_at = datetime.now(IST) - timedelta(minutes=30)
+    monkeypatch.setattr(
+        desk, "fetch_option_chain", lambda *args, **kwargs: stale_chain
+    )
+    monkeypatch.setattr(desk, "fetch_expiries", lambda *args, **kwargs: [])
+
+    payload = desk.live_payload(force=True)
+    assert payload["ok"] is True, payload.get("error")
+    assert payload["chain"]["source"] == "stale"
+    assert payload["ticker"]["spot_source"] == "candle"
+    assert payload["ticker"]["spot"] == pytest.approx(
+        float(frame["close"].iloc[-1])
+    )
+    _assert_json_safe(payload)
+
+
+def test_vix_as_of_reports_the_cached_bar_date(monkeypatch, tmp_path):
+    """L3: the VIX value carries its date, and a missing file never crashes."""
+    vix_file = tmp_path / "INDIAVIX_days1.csv"
+    vix_file.write_text(
+        "timestamp,open,high,low,close,volume\n"
+        "2026-11-19 00:00:00+05:30,15.57,16.9,15.52,16.11,0\n"
+        "2026-11-20 00:00:00+05:30,16.11,17.56,15.03,17.32,0\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(desk, "VIX_DAILY_FILE", vix_file)
+    monkeypatch.setattr(desk, "_cached_vix_close", _REAL_VIX_CLOSE)
+    desk.reload_caches()
+    assert desk._cached_vix_close() == pytest.approx(17.32)
+    assert desk._cached_vix_as_of() == "2026-11-20"
+
+    frame = _synthetic_days(days=3, seed=79)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    payload = desk.live_payload()
+    assert payload["ticker"]["vix"] == pytest.approx(17.32)
+    assert payload["ticker"]["vix_as_of"] == "2026-11-20"
+    _assert_json_safe(payload)
+
+    monkeypatch.setattr(desk, "VIX_DAILY_FILE", tmp_path / "missing.csv")
+    desk.reload_caches()
+    assert desk._cached_vix_close() is None
+    assert desk._cached_vix_as_of() is None
+
+
+def test_candle_stale_flags_an_old_intraday_frame(monkeypatch):
+    """L4: an old in-memory frame stays 'cache'-sourced but is marked stale."""
+    old_frame = _session_frame(20)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: old_frame)
+    monkeypatch.setattr(desk, "_market_open", lambda now=None: True)
+    payload = desk.live_payload()
+    assert payload["ok"] is True, payload.get("error")
+    # candle_source semantics are unchanged; only the additive flag is new.
+    assert payload["ticker"]["candle_source"] == "cache"
+    assert payload["ticker"]["candle_stale"] is True
+
+    desk.reload_caches()
+    fresh_frame = _session_frame(6)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: fresh_frame)
+    fresh = desk.live_payload()
+    assert fresh["ticker"]["candle_source"] == "cache"
+    assert fresh["ticker"]["candle_stale"] is False
+
+
+def test_intraday_fetch_is_negatively_cached(monkeypatch):
+    """L6: failed/empty intraday fetches back off instead of hammering Upstox."""
+    calls: list[int] = []
+
+    def _failing_fetch(*args, **kwargs):
+        calls.append(1)
+        raise RuntimeError("upstream down")
+
+    monkeypatch.setattr(desk, "token_status", lambda: "found")
+    monkeypatch.setattr(desk, "_market_open", lambda now=None: True)
+    monkeypatch.setattr(desk, "fetch_intraday", _failing_fetch)
+    monkeypatch.setattr(desk, "fetch_expiries", lambda *args, **kwargs: [])
+
+    first = desk.live_payload()
+    second = desk.live_payload()
+    assert first["ok"] is False and second["ok"] is False
+    assert len(calls) == 1, "a failed poll was retried before the backoff window"
+
+    # The explicit refresh path must always bypass the negative cache.
+    desk.live_payload(force=True)
+    assert len(calls) == 2
+
+    with desk._CACHE_LOCK:
+        desk._INTRADAY_STATE["attempt_at"] = datetime.now(IST) - timedelta(
+            seconds=desk._INTRADAY_ERROR_RETRY_SECONDS + 1
+        )
+    desk.live_payload()
+    assert len(calls) == 3
+
+    # Closed market: the documented first fetch still happens once, then backs off.
+    desk.reload_caches()
+    calls.clear()
+    monkeypatch.setattr(desk, "_market_open", lambda now=None: False)
+    desk.live_payload()
+    desk.live_payload()
+    assert len(calls) == 1
+
+
+def test_merge_frames_lets_the_fresh_row_win():
+    """L8: a revised bar from the fresh fetch replaces the cached duplicate."""
+    stamp = pd.Timestamp("2026-12-01 10:00:00", tz=IST)
+    base = pd.DataFrame(
+        {
+            "timestamp": [stamp],
+            "open": [1.0],
+            "high": [1.0],
+            "low": [1.0],
+            "close": [1.5],
+            "volume": [0.0],
+        }
+    )
+    fresh = pd.DataFrame(
+        {
+            "timestamp": [stamp],
+            "open": [9.0],
+            "high": [9.0],
+            "low": [9.0],
+            "close": [9.0],
+            "volume": [0.0],
+        }
+    )
+    merged = desk._merge_frames(base, fresh)
+    assert len(merged) == 1
+    assert float(merged["close"].iloc[0]) == pytest.approx(9.0)
+
+
+def test_ensure_expiries_prunes_expired_dates_and_honours_force(monkeypatch):
+    """L9: expired dates are pruned and force refetches the expiry list."""
+    today = datetime.now(IST).date()
+    past = (today - timedelta(days=7)).isoformat()
+    future = (today + timedelta(days=7)).isoformat()
+    calls: list[int] = []
+
+    def _fake_fetch(*args, **kwargs):
+        calls.append(1)
+        return [past, future]
+
+    monkeypatch.setattr(desk, "token_status", lambda: "found")
+    monkeypatch.setattr(desk, "fetch_expiries", _fake_fetch)
+
+    assert desk._ensure_expiries() == [future]
+    assert len(calls) == 1
+    assert desk._ensure_expiries() == [future]
+    assert len(calls) == 1, "a fresh future expiry list should be reused"
+    assert desk._ensure_expiries(force=True) == [future]
+    assert len(calls) == 2, "force must refetch the expiry list"
+
+    # A cache holding only expired dates is pruned and refetched; a failing
+    # refetch still answers with the (now empty) cache instead of raising.
+    with desk._CACHE_LOCK:
+        desk._EXPIRY_CACHE = [past, future]
+    monkeypatch.setattr(
+        desk,
+        "fetch_expiries",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("down")),
+    )
+    assert desk._ensure_expiries() == [future]
+
+    with desk._CACHE_LOCK:
+        desk._EXPIRY_CACHE = [past]
+    assert desk._ensure_expiries() == []
+
+
+def test_synthetic_chain_payload_marks_the_max_pain_strike():
+    """P1: the synthetic fallback derives max pain and flags its row."""
+    frame = desk._synthetic_oi_table(
+        25_000.0, base_oi=50.0, base_iv=0.15, scenario="pin", step=0
+    )
+    payload = desk._chain_payload(
+        frame,
+        spot=25_000.0,
+        expiry=None,
+        note="Synthetic",
+        default_iv_pct=15.0,
+    )
+    assert payload["max_pain"] is not None
+    flagged = [row for row in payload["rows"] if row["max_pain"]]
+    assert len(flagged) == 1
+    assert flagged[0]["strike"] == pytest.approx(payload["max_pain"])
+
+
+def test_live_chart_covers_eight_sessions(monkeypatch):
+    """P2: the chart window is deep enough for the 4D/8D range pills."""
+    frame = _synthetic_days(days=12, seed=71)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+
+    payload = desk.live_payload()
+    chart = payload["chart"]
+    assert desk.MAX_CHART_BARS >= 8 * 75
+    assert chart["meta"]["bars"] == desk.MAX_CHART_BARS
+    assert len(chart["candles"]) == desk.MAX_CHART_BARS
+    expected_days = {
+        stamp.date() for stamp in frame["timestamp"].tail(desk.MAX_CHART_BARS)
+    }
+    shown_days = {
+        pd.Timestamp(item["time"], unit="s").date() for item in chart["candles"]
+    }
+    assert shown_days == expected_days
+    assert len(shown_days) >= 8
+    _assert_json_safe(payload)
+
+
+def test_armed_phase2_quotes_the_buffered_trigger_level():
+    """P4: the armed card quotes pullback +/- trig_buf, the real trigger."""
+    stamp = pd.Timestamp("2026-11-23 12:30:00+05:30")
+    config = Nifty3PConfig(oi_mode=OI_MODE_LADDER, trig_buf=2.0)
+    armed = PhaseState(
+        idx=0,
+        time=stamp,
+        ce_state=2,
+        ce_level=25515.7,
+        ce_pb_high=25533.6,
+        ce_pb_low=25512.0,
+        pe_state=2,
+        pe_level=25515.7,
+        pe_pb_high=25533.6,
+        pe_pb_low=25512.0,
+    )
+    phases = desk._phases_payload(None, armed, [], 25520.0, config, 5.0)
+    assert "Trigger above 25,535.60" in phases["phase2"]["ce"]["detail"]
+    assert "Trigger below 25,510.00" in phases["phase2"]["pe"]["detail"]
+
+
+def test_base_oi_clamps_implausible_iv():
+    """P6: a 226 % ATM IV must not reach the synthetic premium pricing."""
+    chain = parse_option_chain(fixture_payload())
+    chain.rows["call_iv"] = 226.56
+    chain.rows["put_iv"] = 226.56
+    _base_oi, base_iv = desk._base_oi(chain)
+    assert base_iv == pytest.approx(1.2)
+    assert 0.05 <= base_iv <= 1.2
+
+    chain.rows["call_iv"] = 0.02
+    chain.rows["put_iv"] = 0.02
+    assert desk._base_oi(chain)[1] == pytest.approx(0.05)
+
+
+def test_end_of_data_trade_is_reported_as_open(monkeypatch):
+    """E6: an end_of_data mark is an open position, not a realised close."""
+    frame = _synthetic_days(days=3, seed=53)
+    last_ts = frame["timestamp"].iloc[-1]
+    day = last_ts.date()
+    last_close = float(frame["close"].iloc[-1])
+    ladder = Ladder(
+        levels=[Level(price=last_close, tag="D", depth=1, touches=2, major=True)],
+        aux=[],
+        close=last_close,
+        built_at=last_ts,
+        tree_count=1,
+        anchors=Anchors(
+            weekly_high=last_close + 100.0,
+            weekly_low=last_close - 100.0,
+            daily_high=last_close + 50.0,
+            daily_low=last_close - 50.0,
+            micro_high=last_close + 25.0,
+            micro_low=last_close - 25.0,
+        ),
+    )
+    signal = Signal(
+        side="CE",
+        signal_idx=len(frame) - 1,
+        signal_time=last_ts,
+        level=last_close,
+        entry=last_close - 15.0,
+        stop=last_close - 35.0,
+        target=last_close + 45.0,
+        risk=20.0,
+        breakout_idx=len(frame) - 2,
+        pullback_idx=len(frame) - 2,
+        entry_timing="Bar close",
+    )
+    pattern = PatternResult(
+        signals=[signal],
+        blocked_ce=0,
+        blocked_pe=0,
+        ladders={day: ladder},
+        last_ladder=ladder,
+        bars=len(frame),
+        states=[],
+    )
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    monkeypatch.setattr(desk, "simulate_patterns", lambda *args, **kwargs: pattern)
+
+    payload = desk.live_payload()
+    assert payload["ok"] is True, payload.get("error")
+    paper = payload["paper"]
+    assert paper["open_trade"] is not None
+    assert paper["open_trade"]["state"] == "open"
+    assert paper["closed_trades"] == 0
+    assert paper["realized_r"] == pytest.approx(0.0)
+    assert any(
+        str(level["title"]).endswith("entry") for level in payload["chart"]["levels"]
+    )
+    _assert_json_safe(payload)
+
+
+def test_pattern_cache_key_includes_the_curated_ladder_rows():
+    """S6: the override ladder content must be part of the pattern cache key."""
+    frame = _synthetic_days(days=3, seed=61)
+    day = frame["timestamp"].iloc[-1].date()
+    auto = desk._auto_ladder_for(frame, day)
+    assert auto is not None
+
+    def _override(price: float) -> Ladder:
+        return Ladder(
+            levels=[Level(price=price, tag="T", depth=1, touches=2, major=True)],
+            aux=[],
+            close=auto.close,
+            built_at=auto.built_at,
+            tree_count=auto.tree_count,
+            anchors=auto.anchors,
+        )
+
+    first, _ = desk._pattern_for(
+        frame,
+        "live",
+        "close",
+        variant="curated",
+        revision=5,
+        ladder_overrides={day: _override(26_000.0)},
+    )
+    second, _ = desk._pattern_for(
+        frame,
+        "live",
+        "close",
+        variant="curated",
+        revision=5,
+        ladder_overrides={day: _override(24_000.0)},
+    )
+    assert first is not second
+    assert first.ladders[day].levels[0].price == pytest.approx(26_000.0)
+    assert second.ladders[day].levels[0].price == pytest.approx(24_000.0)
+
+
+def test_replay_is_deterministic_regardless_of_the_live_chain(monkeypatch):
+    """R1: the same historical session must replay identically without a chain."""
+    frame = _synthetic_days(days=6, seed=83)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+
+    baseline = desk.replay_payload()
+    assert baseline["ok"] is True, baseline.get("error")
+
+    live_chain = parse_option_chain(fixture_payload())
+    live_chain.rows["call_oi"] = live_chain.rows["call_oi"] * 2.4
+    live_chain.rows["put_oi"] = live_chain.rows["put_oi"] * 2.4
+    live_chain.rows["call_iv"] = 226.56
+    live_chain.rows["put_iv"] = 226.56
+    monkeypatch.setattr(desk, "_current_chain", lambda: live_chain)
+    with desk._CACHE_LOCK:
+        desk._REPLAY_CACHE.clear()
+
+    again = desk.replay_payload()
+    assert again["ok"] is True
+    assert again["summary"] == baseline["summary"]
+    for index in (0, len(baseline["steps"]) // 2, len(baseline["steps"]) - 1):
+        assert (
+            again["steps"][index]["chain"]["totals"]
+            == baseline["steps"][index]["chain"]["totals"]
+        )
+        assert (
+            again["steps"][index]["phases"]["phase3"]
+            == baseline["steps"][index]["phases"]["phase3"]
+        )
+    _assert_json_safe(again)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# E2/E9 — per-bar Phase-2 event tuples (wick breach + same-bar transition)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _wick_and_invalidation_state(with_events: bool) -> tuple[PhaseState, int, int]:
+    """A bar that wick-breached the trigger and invalidated on the same bar."""
+    frame = _synthetic_days(days=3, seed=97)
+    day = frame["timestamp"].iloc[-1].date()
+    positions = np.flatnonzero((frame["timestamp"].dt.date == day).to_numpy())
+    session_start = int(positions[0])
+    local = 10
+    global_idx = session_start + local
+    level = 26_000.0
+    trigger = level + 1.0
+    wick = {
+        "kind": "wick",
+        "level": level,
+        "price": trigger,
+        "reason": (
+            f"wick broke {trigger:,.2f} but close 25,990.00 was not green"
+        ),
+    }
+    transition = {
+        "kind": "invalidated",
+        "level": level,
+        "price": 25_985.0,
+        "reason": "close 25,985.00 below pullback low 25,990.00",
+    }
+    state = PhaseState(
+        idx=global_idx,
+        time=frame["timestamp"].iloc[global_idx],
+        ce_state=0,
+        ce_level=None,
+        ce_pb_high=None,
+        ce_pb_low=None,
+        pe_state=0,
+        pe_level=None,
+        pe_pb_high=None,
+        pe_pb_low=None,
+        ce_event=transition,
+        ce_events=(wick, transition) if with_events else (),
+    )
+    return state, session_start, global_idx
+
+
+def test_phase2_per_bar_events_are_emitted_in_order():
+    """Every event of a bar is logged: wick first, then the transition."""
+    state, session_start, global_idx = _wick_and_invalidation_state(
+        with_events=True
+    )
+    frame = _synthetic_days(days=3, seed=97)
+    bars = frame.iloc[session_start:].reset_index(drop=True)
+    events = desk._events_for_states([state], bars, start_local=session_start)
+
+    assert [event["kind"] for event in events] == ["wick", "invalidated"]
+    assert all(event["phase"] == 2 and event["side"] == "CE" for event in events)
+    stamp = bars["timestamp"].iloc[global_idx - session_start].strftime("%H:%M")
+    assert all(event["time"] == stamp for event in events)
+    assert events[0]["price"] == pytest.approx(26_001.0)
+    assert events[0]["text"]
+    assert events[1]["text"]
+    # The Phase-2 card quotes the transition, never the wick, on such a bar.
+    assert desk._last_phase2_event(events, "CE")["kind"] == "invalidated"
+    assert desk._last_phase2_event(events, "PE") is None
+
+    # Hand-built/legacy snapshots only carry the single legacy slot.
+    legacy = _wick_and_invalidation_state(with_events=False)[0]
+    legacy_events = desk._events_for_states(
+        [legacy], bars, start_local=session_start
+    )
+    assert [event["kind"] for event in legacy_events] == ["invalidated"]
+
+
+def test_intrabar_wick_breach_reaches_the_payload(monkeypatch):
+    """A wick-only breach must reach the event log without changing paper R."""
+    frame = _synthetic_days(days=3, seed=97)
+    last_ts = frame["timestamp"].iloc[-1]
+    day = last_ts.date()
+    last_close = float(frame["close"].iloc[-1])
+    signal = Signal(
+        side="CE",
+        signal_idx=len(frame) - 1,
+        signal_time=last_ts,
+        level=last_close,
+        entry=last_close - 15.0,
+        stop=last_close - 35.0,
+        target=last_close + 45.0,
+        risk=20.0,
+        breakout_idx=len(frame) - 2,
+        pullback_idx=len(frame) - 2,
+        entry_timing="Bar close",
+    )
+
+    def _payload(with_events: bool) -> dict:
+        state = _wick_and_invalidation_state(with_events=with_events)[0]
+        pattern = PatternResult(
+            signals=[signal],
+            blocked_ce=0,
+            blocked_pe=0,
+            ladders={},
+            last_ladder=None,
+            bars=len(frame),
+            states=[state],
+        )
+        monkeypatch.setattr(
+            desk, "simulate_patterns", lambda *args, **kwargs: pattern
+        )
+        monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+        with desk._CACHE_LOCK:
+            desk._PATTERN_CACHE.clear()
+        payload = desk.live_payload(tracks=["auto"])
+        assert payload["ok"] is True, payload.get("error")
+        _assert_json_safe(payload)
+        return payload
+
+    legacy = _payload(with_events=False)
+    with_wick = _payload(with_events=True)
+
+    legacy_kinds = [
+        event["kind"]
+        for event in legacy["events"]
+        if event["phase"] == 2 and event["side"] == "CE"
+    ]
+    kinds = [
+        event["kind"]
+        for event in with_wick["events"]
+        if event["phase"] == 2 and event["side"] == "CE"
+    ]
+    assert "wick" not in legacy_kinds
+    assert kinds == ["wick", "invalidated"], kinds
+
+    # The extra log row is visibility-only: signals and paper P&L are untouched.
+    assert (
+        with_wick["tracks"]["auto"]["signals"]
+        == legacy["tracks"]["auto"]["signals"]
+    )
+    assert with_wick["paper"] == legacy["paper"]
+    assert with_wick["paper"]["open_trade"] is not None
+    # The Phase-2 card still quotes the invalidation, not the wick.
+    assert with_wick["phases"]["phase2"]["ce"]["label"] == "Invalidated"
+    assert with_wick["phases"]["phase2"]["ce"]["state"] == "invalidated"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# E6 (replay) — end_of_data positions stay open in the replay telemetry
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _replay_signal(idx: int, stamp: pd.Timestamp, entry: float = 25_000.0) -> Signal:
+    return Signal(
+        side="CE",
+        signal_idx=idx,
+        signal_time=stamp,
+        level=entry - 10.0,
+        entry=entry,
+        stop=entry - 30.0,
+        target=entry + 40.0,
+        risk=30.0,
+        breakout_idx=idx - 1,
+        pullback_idx=idx - 1,
+        entry_timing="Bar close",
+    )
+
+
+def _replay_trade(
+    *,
+    signal_idx: int,
+    exit_idx: int,
+    reason: str,
+    r: float,
+    entry: float = 25_000.0,
+) -> Trade:
+    stamp = pd.Timestamp("2026-10-03 10:00:00", tz=IST)
+    return Trade(
+        side="CE",
+        signal_idx=signal_idx,
+        signal_time=stamp,
+        entry_idx=signal_idx,
+        entry_time=stamp,
+        entry=entry,
+        stop=entry - 20.0,
+        target=entry + 40.0,
+        exit_idx=exit_idx,
+        exit_time=stamp,
+        exit=entry + r * 20.0,
+        reason=reason,
+        risk=20.0,
+        points=r * 20.0,
+        r_multiple=r,
+        mfe_points=0.0,
+        mae_points=0.0,
+        bars_held=max(0, exit_idx - signal_idx),
+        level=entry - 10.0,
+    )
+
+
+def test_replay_open_trade_treats_end_of_data_as_open():
+    """The replay bar that hits the engine's end_of_data mark must stay open."""
+    start = 150
+    closed_trade = _replay_trade(
+        signal_idx=155, exit_idx=160, reason="target", r=1.5
+    )
+    open_trade = _replay_trade(
+        signal_idx=170, exit_idx=224, reason="end_of_data", r=-0.25
+    )
+    payload = {
+        "start": start,
+        "signals": [
+            _replay_signal(155, closed_trade.signal_time),
+            _replay_signal(170, open_trade.signal_time),
+        ],
+        "trades": [closed_trade, open_trade],
+        "gate_passed": {155: True, 170: True},
+    }
+
+    # The final visible bar reaches the end_of_data mark (old rule closed it).
+    held, realized, closed = desk._replay_open_trade(payload, 74, 25_000.0)
+    assert held is open_trade
+    assert closed == [closed_trade]
+    assert realized == pytest.approx(1.5)
+
+    # Earlier bars also report it as an open mark, never as realised R.
+    held_early, realized_early, closed_early = desk._replay_open_trade(
+        payload, 60, 25_000.0
+    )
+    assert held_early is open_trade
+    assert closed_early == [closed_trade]
+    assert realized_early == pytest.approx(1.5)
+
+
+def test_replay_payload_reports_end_of_data_trade_as_open(monkeypatch):
+    """Replay telemetry: open mark in paper, genuine exit still realised."""
+    frame = _synthetic_days(days=3, seed=101)
+    last_date = frame["timestamp"].iloc[-1].date()
+    positions = np.flatnonzero((frame["timestamp"].dt.date == last_date).to_numpy())
+    start = int(positions[0])
+    sig1_idx, sig2_idx = start + 10, start + 20
+    signals = [
+        _replay_signal(sig1_idx, frame["timestamp"].iloc[sig1_idx]),
+        _replay_signal(sig2_idx, frame["timestamp"].iloc[sig2_idx]),
+    ]
+    pattern = PatternResult(
+        signals=signals,
+        blocked_ce=0,
+        blocked_pe=0,
+        ladders={},
+        last_ladder=None,
+        bars=len(frame),
+        states=[],
+    )
+    monkeypatch.setattr(desk, "simulate_patterns", lambda *args, **kwargs: pattern)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+
+    closed_trade = _replay_trade(
+        signal_idx=sig1_idx, exit_idx=sig1_idx + 5, reason="target", r=1.5
+    )
+    open_trade = _replay_trade(
+        signal_idx=sig2_idx,
+        exit_idx=len(frame) - 1,
+        reason="end_of_data",
+        r=-0.25,
+    )
+    monkeypatch.setattr(
+        desk,
+        "simulate_trade_outcomes",
+        lambda signals_arg, df, cfg=None: [closed_trade, open_trade],
+    )
+
+    class _Gate:
+        available = True
+        passed = True
+        reason = "interpolation"
+        ref_strike = 25_000.0
+        diff = 10.0
+
+    monkeypatch.setattr(desk, "evaluate_oi_gate", lambda *args, **kwargs: _Gate())
+
+    replay = desk.replay_payload()
+    assert replay["ok"] is True, replay.get("error")
+    assert replay["session"] == last_date.isoformat()
+    _assert_json_safe(replay)
+
+    final = replay["steps"][-1]["paper"]
+    assert final["open_trade"] is not None
+    assert final["open_trade"]["state"] == "open"
+    assert final["closed_trades"] == 1
+    assert final["realized_r"] == pytest.approx(1.5)
+    assert replay["summary"]["realized_r"] == pytest.approx(1.5)
+    assert replay["summary"]["trades"] == 2
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# D1/D4 — pre-merge review fixes
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_corrupt_level_store_degrades_to_the_auto_track(monkeypatch, caplog):
+    """D1: a strict-read failure only drops curated levels, not the desk."""
+    frame = _synthetic_days(days=6, seed=131)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    levels_mod.LEVELS_STORE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    levels_mod.LEVELS_STORE_FILE.write_text(
+        "{ definitely not valid json", encoding="utf-8"
+    )
+
+    with caplog.at_level(logging.WARNING, logger="services.nifty_desk"):
+        payload = desk.live_payload(tracks=["auto", "curated"])
+
+    assert payload["ok"] is True, payload.get("error")
+    _assert_json_safe(payload)
+    # The trusted auto track and every price-derived block still render.
+    assert payload["ticker"]["spot"] is not None
+    assert payload["chart"]["candles"]
+    assert payload["chain"]["rows"]
+    assert payload["phases"] == payload["tracks"]["auto"]["phases"]
+    assert payload["paper"] == payload["tracks"]["auto"]["paper"]
+    assert payload["tracks"]["enabled"] == ["auto"]
+    assert payload["tracks"]["order"] == ["auto"]
+    assert "curated" not in payload["tracks"]
+    # The level-editor block degrades to the empty shape plus a note.
+    levels_state = payload["levels_state"]
+    assert levels_state["session"] is None
+    assert levels_state["curated"]["items"] == []
+    assert levels_state["counts"]["curated"] == 0
+    assert levels_state["note"]
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("Curated level store unavailable" in text for text in messages)
+    assert any("Curated level state unavailable" in text for text in messages)
+
+    # Mutations still fail closed: the strict read keeps raising (S1/S14).
+    with pytest.raises(StateReadError):
+        levels_mod.current_revision()
+
+
+def test_fetch_backoff_does_not_label_yesterdays_frame_as_live(monkeypatch):
+    """D4: the reused in-memory frame is yesterday's, so source stays 'cache'."""
+    today = datetime.now(IST).date()
+    yesterday = today - timedelta(days=1)
+    frame = _synthetic_days(days=1, seed=137)
+    target = pd.Timestamp(yesterday, tz=IST) + pd.Timedelta(
+        hours=15, minutes=30
+    )
+    shifted = frame.copy()
+    shifted["timestamp"] = shifted["timestamp"] + (
+        target - frame["timestamp"].iloc[-1]
+    )
+    frame = prepare_candles(shifted)
+    assert frame["timestamp"].iloc[-1].date() == yesterday
+
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    monkeypatch.setattr(desk, "token_status", lambda: "found")
+    monkeypatch.setattr(desk, "_market_open", lambda now=None: True)
+    monkeypatch.setattr(desk, "fetch_expiries", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        desk, "fetch_intraday", lambda *args, **kwargs: desk._empty_frame()
+    )
+    with desk._CACHE_LOCK:
+        desk._INTRADAY_STATE.update(
+            {
+                "date": yesterday,
+                "frame": frame,
+                "fetched_at": None,
+                "attempt_at": None,
+                "attempt_failed": False,
+            }
+        )
+
+    # First poll: the open-of-day fetch fails, the desk falls back to the cache.
+    first = desk.live_payload()
+    assert first["ok"] is True, first.get("error")
+    assert first["ticker"]["candle_source"] == "cache"
+    assert first["ticker"]["spot"] is not None
+
+    # Second poll is inside the 120 s backoff and reuses the in-memory frame.
+    second = desk.live_payload()
+    assert second["ok"] is True, second.get("error")
+    assert second["source"] == "cache"
+    assert second["ticker"]["candle_source"] == "cache"
+    assert second["ticker"]["candle_as_of"].startswith(yesterday.isoformat())
+    assert second["ticker"]["candle_stale"] is True
 

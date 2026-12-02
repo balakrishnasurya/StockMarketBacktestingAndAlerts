@@ -47,7 +47,7 @@
     </div>
 
     <!-- 2b · TELEGRAM TRIGGER NOTIFICATIONS -->
-    <div class="desk-card telegram-strip" id="niftyTelegramStrip">
+    <div class="desk-card telegram-strip">
       <div class="telegram-strip-left">
         <span class="telegram-strip-title"><i class="fa-brands fa-telegram"></i> Telegram alerts</span>
         <label class="control-toggle">
@@ -70,6 +70,7 @@
           </select>
         </label>
         <button type="button" class="btn btn-sm" id="niftyTelegramTest"><i class="fa-solid fa-paper-plane"></i> Send test</button>
+        <a class="btn btn-sm" href="#/telegram" data-page="telegram" title="Open Telegram settings, previews and filters">⚙ Advanced</a>
       </div>
       <span class="soft-pill {{ 'pos' if telegram.configured else 'warn' }}" id="niftyTelegramState">
         {{ 'Ready' if telegram.configured else 'Add Telegram keys to .env' }}
@@ -166,7 +167,7 @@
         </div>
 
         <div class="chart-viewport-box nifty-chart-box">
-          <div class="chart-hud" id="chartHud">
+          <div class="chart-hud">
             <span>O: <b id="hudO">—</b></span>
             <span>H: <b class="pos" id="hudH">—</b></span>
             <span>L: <b class="neg" id="hudL">—</b></span>
@@ -174,8 +175,9 @@
             <span>Vol: <b class="info" id="hudV">—</b></span>
             <span>Chg: <b class="pos" id="hudChg">—</b></span>
           </div>
-          <div class="nifty-chart-host" id="niftyChart"></div>
+          <div class="nifty-chart-host" id="niftyChart" role="figure" aria-label="NIFTY 50 · 5-minute candlestick chart" aria-describedby="niftyChartHint"></div>
         </div>
+        <p class="chart-hint nifty-chart-hint" id="niftyChartHint">Drag to pan · scroll to zoom · hover for the OHLC HUD. The chart is pointer-only; the same bar is summarised as text: <span class="chart-ohlc-live" id="niftyChartOhlcSummary" role="status" aria-live="polite">latest bar OHLC —</span></p>
       </div>
 
       <div class="desk-card nifty-chain-card">
@@ -228,7 +230,7 @@
               <button type="button" class="track-btn active" id="trackAutoBtn" data-track="auto" aria-pressed="true" title="Use the automatic ladder">AUTO</button>
               <button type="button" class="track-btn" id="trackCuratedBtn" data-track="curated" aria-pressed="false" title="Use the editable curated ladder">CURATED</button>
             </div>
-            <button type="button" class="icon-btn track-edit-btn" id="levelEditorBtn" title="Edit curated levels" aria-label="Edit curated levels"><i class="fa-solid fa-pen-to-square"></i></button>
+            <button type="button" class="icon-btn track-edit-btn" id="levelEditorBtn" title="Edit curated levels" aria-label="Edit curated levels" aria-controls="levelEditorCard" aria-expanded="false"><i class="fa-solid fa-pen-to-square"></i></button>
           </div>
         </div>
         <div class="phase-bodies">
@@ -398,21 +400,21 @@
           </div>
         </div>
         <div class="phase-log-stack" id="eventLogContainer">
-          <details class="phase-log" data-phase="1">
+          <details class="phase-log">
             <summary>
               <span class="phase-log-title"><i class="phase-dot sky"></i> 01 Levels</span>
               <span class="phase-log-right"><span class="phase-log-meta" id="phaseLogMeta1">No events</span><i class="fa-solid fa-chevron-right phase-log-caret"></i></span>
             </summary>
             <div class="event-log" id="phaseLog1"><div class="event-empty">Waiting for the desk feed…</div></div>
           </details>
-          <details class="phase-log" data-phase="2">
+          <details class="phase-log">
             <summary>
               <span class="phase-log-title"><i class="phase-dot violet"></i> 02 Pattern Trigger</span>
               <span class="phase-log-right"><span class="phase-log-meta" id="phaseLogMeta2">No events</span><i class="fa-solid fa-chevron-right phase-log-caret"></i></span>
             </summary>
             <div class="event-log" id="phaseLog2"><div class="event-empty">Waiting for the desk feed…</div></div>
           </details>
-          <details class="phase-log" data-phase="3">
+          <details class="phase-log">
             <summary>
               <span class="phase-log-title"><i class="phase-dot amber"></i> 03 OI Gate</span>
               <span class="phase-log-right"><span class="phase-log-meta" id="phaseLogMeta3">No events</span><i class="fa-solid fa-chevron-right phase-log-caret"></i></span>
@@ -503,8 +505,16 @@
           <p class="nifty-card-sub">Backtest candle-by-candle price action &amp; synthetic OI gate triggers</p>
         </div>
         <div class="replay-actions">
-          <select class="input select compact-select" id="replayScenarioSelect" aria-label="Replay scenario">
+          <select class="input select compact-select" id="replayScenarioSelect" aria-label="Replay session date">
             <option value="">Loading sessions…</option>
+          </select>
+          <select class="input select compact-select" id="replayScenarioPicker" aria-label="Replay OI scenario">
+            <option value="mixed" selected>Mixed</option>
+            <option value="put_buildup">Put buildup</option>
+            <option value="call_buildup">Call buildup</option>
+            <option value="unwind">Unwind</option>
+            <option value="expiry_pin">Expiry pin</option>
+            <option value="shock">Shock</option>
           </select>
           <button type="button" class="btn btn-primary btn-sm" id="replayLoadBtn"><i class="fa-solid fa-play"></i> Load Replay</button>
         </div>
@@ -518,7 +528,7 @@
               <span>Bar: <b id="replayBarNum">—</b></span>
               <span>Price: <b class="pos" id="replayPriceNum">—</b></span>
             </div>
-            <div class="nifty-chart-host" id="replayChart"></div>
+            <div class="nifty-chart-host" id="replayChart" role="figure" aria-label="Replay · 5-minute candlestick chart, bar by bar"></div>
           </div>
 
           <div class="replay-controls">
@@ -529,7 +539,7 @@
             </div>
             <div class="replay-scrubber">
               <span class="num" id="replayStartLabel">09:15</span>
-              <input type="range" id="replayScrubber" min="0" max="1" value="0" step="1">
+              <input type="range" id="replayScrubber" min="0" max="1" value="0" step="1" aria-label="Replay position" aria-describedby="replayStartLabel replayEndLabel">
               <span class="num" id="replayEndLabel">15:30</span>
             </div>
             <div class="replay-speed">
@@ -604,6 +614,7 @@
           <div class="phase-card-head">
             <span><i class="phase-dot amber"></i> 03 OI Gate Validation</span>
             <div class="phase-card-head-right">
+              <span class="phase-meta" id="replayPhaseGateScope">—</span>
               <span class="soft-pill warn" id="replayPhase3Threshold">—</span>
               <span class="phase-meta accent" id="replayPhasePcr">PCR: —</span>
             </div>

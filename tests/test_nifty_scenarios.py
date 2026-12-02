@@ -21,7 +21,15 @@ import pandas as pd
 
 import nifty_scenarios as sc
 from config import IST
-from nifty_three_phase import CE, PE, Nifty3PConfig, Trade, run_nifty_three_phase
+from nifty_three_phase import (
+    CE,
+    PE,
+    Nifty3PConfig,
+    Signal,
+    Trade,
+    evaluate_oi_gate,
+    run_nifty_three_phase,
+)
 
 
 def _synthetic_trend(days: int = 8, drift: float = 0.01) -> pd.DataFrame:
@@ -79,6 +87,24 @@ def _trade(
         mae_points=0.0,
         bars_held=12,
         level=entry,
+    )
+
+
+def _signal(side: str, level: float, idx: int = 0) -> Signal:
+    ts = pd.Timestamp("2026-01-01 09:30:00", tz=IST) + pd.Timedelta(days=idx)
+    entry = level + 5.0 if side == CE else level - 5.0
+    return Signal(
+        side=side,
+        signal_idx=idx,
+        signal_time=ts,
+        level=level,
+        entry=entry,
+        stop=entry - 10.0 if side == CE else entry + 10.0,
+        target=entry + 15.0 if side == CE else entry - 15.0,
+        risk=10.0,
+        breakout_idx=idx,
+        pullback_idx=idx,
+        entry_timing="Bar close",
     )
 
 
@@ -211,6 +237,54 @@ def test_oi_scenarios_and_gate_stress():
     print("✅ test_oi_scenarios_and_gate_stress PASSED")
 
 
+def test_oi_gate_stress_uses_option_strike_grid():
+    """Scenario strikes must sit on the gate's grid or every gate lookup misses (E1)."""
+    # Off-grid signal level (25,821.8) and the default 50-point option grid.
+    level = 25_821.8
+    ladder = sc.scenario_oi_ladder(level, "mild_put", base_oi=30.0, step=50)
+    assert len(ladder) == 17, len(ladder)
+    for row in ladder:
+        assert math.isclose(row.strike % 50, 0.0, abs_tol=1e-9), row.strike
+    gate = evaluate_oi_gate(
+        CE,
+        level,
+        Nifty3PConfig(
+            oi_mode="Manual ladder",
+            oi_threshold=1.0,
+            oi_strike_step=50,
+            oi_require_near=True,
+        ),
+        ladder,
+    )
+    assert gate.near_ok is True, gate
+    assert gate.reason == "passed", gate
+
+    # End-to-end: off-grid signal levels through the stress layer must produce
+    # non-zero pass rates instead of the old all-blocked 0 % / 0 R table.
+    levels = [25_821.8 + 7.0 * i for i in range(4)]
+    levels += [25_850.0 + 13.0 * i for i in range(4)]
+    signals = [
+        _signal(CE if index < 4 else PE, lvl, index) for index, lvl in enumerate(levels)
+    ]
+    trades = [
+        _trade(signal.side, signal.entry, signal.target, day=signal.signal_idx)
+        for signal in signals
+    ]
+    rows = sc.synthetic_oi_rows(25000, width=10)
+    table = sc.oi_gate_stress(
+        signals,
+        trades,
+        rows,
+        25000.0,
+        Nifty3PConfig(oi_mode="Manual ladder", oi_threshold=7.0),
+    )
+    stressed = table[~table["scenario"].str.startswith("off")]
+    assert (stressed["pass_rate_pct"] > 0.0).any(), table
+    assert (stressed["passed_trades"] > 0).any(), table
+    assert stressed["total_r"].abs().sum() > 0.0, table
+    print("✅ test_oi_gate_stress_uses_option_strike_grid PASSED")
+
+
 def test_synthetic_scenarios_summary():
     candles = _synthetic_trend(40, 0.01)
     profile = sc.intraday_vol_profile(candles)
@@ -241,6 +315,7 @@ if __name__ == "__main__":
         test_black_scholes_parity_and_limits,
         test_option_simulation_direction,
         test_oi_scenarios_and_gate_stress,
+        test_oi_gate_stress_uses_option_strike_grid,
         test_synthetic_scenarios_summary,
     ):
         try:

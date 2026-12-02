@@ -16,6 +16,7 @@ later. Replay traces use the exact synthetic gate for the replay bar.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import threading
 from datetime import date, datetime
@@ -34,7 +35,9 @@ from nifty_three_phase import (
     Trade,
     evaluate_oi_gate,
 )
-from services.common import iso, read_json, write_json
+from services.common import StateReadError, iso, read_json, write_json
+
+_LOG = logging.getLogger(__name__)
 
 TRACE_STORE_FILE = STATE_DIR / "nifty_setup_traces.json"
 TRACE_STORE_VERSION = 1
@@ -552,10 +555,16 @@ def build_setup_traces(
             if signal is not None:
                 trade = trades_by_key.get((side, int(signal.signal_idx)))
             if trade is not None:
+                # ``end_of_data`` is the engine's mark-to-market sentinel for a
+                # position that never hit its stop/target: it is still open, so
+                # its R is an unrealised mark and never a closed result.
+                marked_open = (
+                    str(getattr(trade, "reason", "") or "") == "end_of_data"
+                )
                 state = (
-                    "closed"
-                    if int(trade.exit_idx) <= latest_global
-                    else "open"
+                    "open"
+                    if marked_open or int(trade.exit_idx) > latest_global
+                    else "closed"
                 )
                 setup["paper"] = {
                     "entry": _round(trade.entry),
@@ -684,8 +693,38 @@ def trace_counts(items: Sequence[dict]) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _store_version(value: Any) -> float:
+    """Numeric schema version; anything malformed counts as a corrupt store."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        # ``10**400`` overflows float(); a string/dict/list/null is not a version.
+        raise StateReadError(
+            f"{TRACE_STORE_FILE.name} has an invalid schema version."
+        )
+    if not math.isfinite(number):
+        # e.g. a JSON ``1e999`` literal decodes to ``inf``.
+        raise StateReadError(
+            f"{TRACE_STORE_FILE.name} has an invalid schema version."
+        )
+    return number
+
+
 def _load_store() -> dict:
-    data = read_json(TRACE_STORE_FILE, {})
+    # ``strict``: an existing-but-unreadable store raises instead of looking
+    # empty, so a merge can never overwrite it with an empty view.
+    data = read_json(TRACE_STORE_FILE, {}, strict=True)
+    if isinstance(data, dict) and "version" in data:
+        # Parse defensively: a hand-edited store must raise only StateReadError
+        # here (never OverflowError/TypeError into the desk read path), and an
+        # unknown or absurd version is treated like an unreadable store.
+        version = _store_version(data.get("version"))
+        if version > TRACE_STORE_VERSION:
+            # A newer build owns this file: refuse to merge (and rewrite) it.
+            raise StateReadError(
+                f"{TRACE_STORE_FILE.name} has version {version:g} > "
+                f"{TRACE_STORE_VERSION}; written by a newer build."
+            )
     sessions = data.get("sessions") if isinstance(data, dict) else None
     if not isinstance(sessions, dict):
         sessions = {}
@@ -741,7 +780,13 @@ def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") ->
         return payload
 
     with _TRACE_LOCK:
-        store = _load_store()
+        try:
+            store = _load_store()
+        except StateReadError as exc:
+            # Never merge into (and then write back) a store we could not read:
+            # that would replace it with this process's view.
+            _LOG.warning("Setup-trace store left untouched: %s", exc)
+            return payload
         sessions = store["sessions"]
         day = sessions.get(date_key)
         if not isinstance(day, dict):
@@ -793,11 +838,10 @@ def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") ->
             previous = stored_by_id.get(trace_id)
             if previous is not None:
                 previous_gate = previous.get("phase3") or {}
-                if (
-                    previous_gate.get("passed") is not None
-                    and previous_gate.get("source")
-                    in {"live", "late_snapshot"}
-                ):
+                # Keep the first trigger-time snapshot whatever it says: an
+                # UNKNOWN gate (live OI unavailable at trigger time) is the
+                # honest record and must not be back-filled by a later OI read.
+                if previous_gate.get("source") in {"live", "late_snapshot"}:
                     trace["phase3"] = previous_gate
                     trace["result"] = previous.get(
                         "result", trace.get("result")
@@ -830,7 +874,10 @@ def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") ->
             slot.get("traces", []), sort_keys=True, default=str
         )
         if persist and after != before:
-            write_json(TRACE_STORE_FILE, store)
+            if not write_json(TRACE_STORE_FILE, store):
+                _LOG.warning(
+                    "Could not persist setup traces to %s", TRACE_STORE_FILE
+                )
     return payload
 
 

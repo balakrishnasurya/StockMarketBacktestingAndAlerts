@@ -1,6 +1,9 @@
 """Nifty desk JSON routes (the heavy computation lives in test_nifty_desk.py)."""
 from __future__ import annotations
 
+import logging
+import sys
+
 import pandas as pd
 import pytest
 
@@ -98,6 +101,84 @@ def test_nifty_reload_route(client, fake_nifty):
     response = client.post("/api/nifty/reload")
     assert response.status_code == 200
     assert response.get_json()["ok"] is True
+
+
+def test_nifty_reload_route_reports_reload_failure(client, fake_nifty, monkeypatch, caplog):
+    def boom():
+        raise RuntimeError("secret cache detail")
+
+    monkeypatch.setattr(nifty_desk, "reload_caches", boom)
+    with caplog.at_level(logging.ERROR):
+        response = client.post("/api/nifty/reload")
+    assert response.status_code == 500
+    body = response.get_json()
+    assert body["ok"] is False
+    assert body["reload"] is False
+    assert "secret cache detail" not in body["error"]
+    assert "RuntimeError" not in body["error"]
+    assert any("nifty cache reload failed" in r.getMessage() for r in caplog.records)
+
+
+def test_nifty_live_route_hides_internal_error(client, fake_nifty, monkeypatch, caplog):
+    def boom(**kwargs):
+        raise RuntimeError("secret live detail /srv/app.py")
+
+    monkeypatch.setattr(nifty_desk, "live_payload", boom)
+    with caplog.at_level(logging.ERROR):
+        response = client.get("/api/nifty/live")
+    assert response.status_code == 500
+    body = response.get_json()
+    assert body["ok"] is False
+    assert "secret live detail" not in body["error"]
+    assert "RuntimeError" not in body["error"]
+    assert any("nifty live payload failed" in r.getMessage() for r in caplog.records)
+
+
+def test_api_500_handler_returns_fixed_json_message(client, monkeypatch):
+    import app as flask_app
+
+    def boom():
+        raise RuntimeError("secret handler detail /srv/app.py")
+
+    monkeypatch.setitem(flask_app.app.config, "PROPAGATE_EXCEPTIONS", False)
+    monkeypatch.setattr(flask_app, "market_state", boom)
+    response = client.get("/api/health")
+    assert response.status_code == 500
+    body = response.get_json()
+    assert body["ok"] is False
+    assert body["error"] == flask_app._INTERNAL_ERROR
+    assert "Internal error:" not in body["error"]
+    assert "Internal Server Error" not in body["error"]
+    assert "secret handler detail" not in body["error"]
+
+
+def test_as_bool_is_strict():
+    from app import _as_bool
+
+    assert _as_bool(True) is True
+    assert _as_bool(False) is False
+    for value in ("true", "TRUE", "1", "on", " on "):
+        assert _as_bool(value) is True
+    for value in ("false", "0", "no", "", None, 1, 0, [], {}):
+        assert _as_bool(value) is False
+
+
+def test_nifty_backend_import_failure_logged_once(client, caplog, monkeypatch):
+    import app as flask_app
+    import services
+
+    monkeypatch.setattr(flask_app, "_NIFTY_IMPORT_FAILED", False)
+    monkeypatch.delattr(services, "nifty_desk")
+    monkeypatch.setitem(sys.modules, "services.nifty_desk", None)
+    with caplog.at_level(logging.ERROR):
+        first = client.get("/api/nifty/live")
+        second = client.get("/api/nifty/replay/options")
+    assert first.status_code == 503
+    assert second.status_code == 503
+    assert first.get_json()["error"] == "Nifty desk backend is not available yet."
+    assert second.get_json()["error"] == "Nifty desk backend is not available yet."
+    logged = [r for r in caplog.records if "nifty desk backend import failed" in r.getMessage()]
+    assert len(logged) == 1
 
 
 # ── Phase-1 curated level routes ────────────────────────────────────────
@@ -203,6 +284,128 @@ def test_levels_routes_remove_restore_reset(client, fake_levels):
     assert reset.status_code == 200
     assert reset.get_json()["levels_state"]["counts"]["curated"] == 2
     assert reset.get_json()["levels_state"]["counts"]["edited"] == 0
+
+
+def test_levels_route_hides_internal_error(client, fake_levels, monkeypatch, caplog):
+    def boom(**kwargs):
+        raise RuntimeError("secret levels detail /srv/app.py")
+
+    monkeypatch.setattr(nifty_desk, "levels_context", boom)
+    with caplog.at_level(logging.ERROR):
+        response = client.get("/api/nifty/levels")
+    assert response.status_code == 500
+    body = response.get_json()
+    assert body["ok"] is False
+    assert "secret levels detail" not in body["error"]
+    assert any("nifty levels context failed" in r.getMessage() for r in caplog.records)
+
+
+def test_levels_routes_reject_huge_json_numbers(client, fake_levels):
+    state = client.get("/api/nifty/levels").get_json()
+    session = state["session"]
+    target = state["curated"]["items"][0]
+
+    added = client.post(
+        "/api/nifty/levels/add", json={"session": session, "price": 10**400}
+    )
+    assert added.status_code == 400
+    assert added.get_json()["ok"] is False
+
+    updated = client.post(
+        "/api/nifty/levels/update",
+        json={"session": session, "id": target["id"], "price": 10**400},
+    )
+    assert updated.status_code == 400
+    assert updated.get_json()["ok"] is False
+
+
+def test_client_spot_cannot_override_level_band(client, fake_levels):
+    state = client.get("/api/nifty/levels").get_json()
+    session = state["session"]
+
+    # A matching fake spot would let 50,000 through; the trusted desk reference
+    # (25,600) must still reject it via the ±10 % band.
+    rejected = client.post(
+        "/api/nifty/levels/add",
+        json={"session": session, "price": 50_000.0, "spot": 50_000.0},
+    )
+    assert rejected.status_code == 400
+    assert "10%" in rejected.get_json()["error"]
+
+    accepted = client.post(
+        "/api/nifty/levels/add",
+        json={"session": session, "price": 25_600.0, "spot": 50_000.0},
+    )
+    assert accepted.status_code == 200
+    assert accepted.get_json()["level"]["price"] == 25_600.0
+
+    # A huge client spot is ignored too, so it cannot crash the route.
+    huge_spot = client.post(
+        "/api/nifty/levels/add",
+        json={"session": session, "price": 25_620.0, "spot": 10**400},
+    )
+    assert huge_spot.status_code == 200
+
+
+def test_level_lock_parses_form_false_as_unlock(client, fake_levels):
+    state = client.get("/api/nifty/levels").get_json()
+    session = state["session"]
+    target = state["curated"]["items"][0]
+
+    locked = client.post(
+        "/api/nifty/levels/lock",
+        json={"session": session, "id": target["id"], "locked": True},
+    )
+    assert locked.get_json()["level"]["locked"] is True
+
+    unlocked = client.post(
+        "/api/nifty/levels/lock",
+        data={"session": session, "id": target["id"], "locked": "false"},
+    )
+    assert unlocked.status_code == 200
+    assert unlocked.get_json()["level"]["locked"] is False
+
+
+def test_level_seed_parses_form_force_strictly(client, fake_levels):
+    state = client.get("/api/nifty/levels").get_json()
+    session = state["session"]
+    target = state["curated"]["items"][0]
+    edited = client.post(
+        "/api/nifty/levels/update",
+        json={"session": session, "id": target["id"], "price": 25_520.0},
+    )
+    assert edited.status_code == 200
+
+    # Form "false" must not force-reseed (that would discard the edit).
+    kept = client.post(
+        "/api/nifty/levels/seed", data={"session": session, "force": "false"}
+    )
+    assert kept.status_code == 200
+    assert kept.get_json()["levels_state"]["counts"]["edited"] == 1
+
+    # Strict parsing: a JSON number 1 is not a boolean True.
+    numeric = client.post(
+        "/api/nifty/levels/seed", json={"session": session, "force": 1}
+    )
+    assert numeric.get_json()["levels_state"]["counts"]["edited"] == 1
+
+    # Form "true" does force-reseed.
+    reseeded = client.post(
+        "/api/nifty/levels/seed", data={"session": session, "force": "true"}
+    )
+    assert reseeded.status_code == 200
+    assert reseeded.get_json()["levels_state"]["counts"]["edited"] == 0
+
+
+def test_oversized_api_body_returns_json_413(client):
+    import app as flask_app
+
+    assert flask_app.app.config["MAX_CONTENT_LENGTH"] == 64 * 1024
+    response = client.post("/api/settings", json={"note": "x" * 70_000})
+    assert response.status_code == 413
+    body = response.get_json()
+    assert body["ok"] is False
+    assert "too large" in body["error"].lower()
 
 
 def test_settings_accepts_level_tracks(client, isolated_state):

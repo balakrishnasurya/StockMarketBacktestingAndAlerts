@@ -80,6 +80,9 @@
     setTimeout(remove, timeout);
     on(el, 'click', remove);
   }
+  // The dedicated Telegram settings page lives in telegram.js and uses the
+  // same toast presentation.
+  window.DeskToast = toast;
 
   // ── Modal ─────────────────────────────────────────────────────────────
   const modalHost = $('#modalHost');
@@ -226,6 +229,7 @@
 
   function showPage(id, { push = true } = {}) {
     if (!pageIds.includes(id)) id = pageIds[0];
+    const previousPage = document.body.dataset.page;
     $$('.page').forEach((page) => page.classList.toggle('is-active', page.dataset.page === id));
     $$('.nav-link').forEach((link) => link.classList.toggle('active', link.dataset.page === id));
     document.body.dataset.page = id;
@@ -244,6 +248,10 @@
     if (window.DeskCharts) window.DeskCharts.activatePage(id);
     renderMiniChartsIn(document.getElementById(`page-${id}`));
     if (id === 'nifty' && window.NiftyDesk) NiftyDesk.activate();
+    // Leaving the desk must stop replay playback: the play timer is not
+    // page-guarded and would keep re-mounting the replay chart off-screen.
+    if (previousPage === 'nifty' && id !== 'nifty' && window.NiftyDesk)
+      window.NiftyDesk.deactivate();
   }
 
   document.addEventListener('click', (event) => {
@@ -302,7 +310,11 @@
       // hover-expand would immediately undo the click.
       document.body.classList.add('hover-suppressed');
     }
-    if (persist) localStorage.setItem('desk.sidebarCollapsed', collapsed ? '1' : '0');
+    if (persist) {
+      try {
+        localStorage.setItem('desk.sidebarCollapsed', collapsed ? '1' : '0');
+      } catch (err) { /* storage blocked (private mode / webview): preference is session-only */ }
+    }
     syncSidebarControls();
   }
 
@@ -330,7 +342,11 @@
 
   (function restoreSidebar() {
     if (BOOT.theme && BOOT.theme.hover_sidebar) document.body.classList.add('sidebar-hover');
-    if (window.innerWidth > 1000 && localStorage.getItem('desk.sidebarCollapsed') === '1') {
+    let stored = null;
+    try {
+      stored = localStorage.getItem('desk.sidebarCollapsed');
+    } catch (err) { /* storage blocked: fall back to the expanded sidebar */ }
+    if (window.innerWidth > 1000 && stored === '1') {
       document.body.classList.add('sidebar-collapsed');
     }
     syncSidebarControls();
@@ -549,10 +565,17 @@
       instances.forEach((ctx) => ctx.syncToolbar());
     }
 
+    // Explicit selection (desk toolbar): clicking the active tool again keeps it
+    // active instead of silently disarming it while the button stays lit.
+    function select(tool) {
+      activeTool = tool;
+      instances.forEach((ctx) => ctx.syncToolbar());
+    }
+
     function register(ctx) { instances.add(ctx); }
     function unregister(ctx) { instances.delete(ctx); }
     const getActive = () => activeTool;
-    return { TOOLS, resetTool, setTool, register, unregister, getActive };
+    return { TOOLS, resetTool, setTool, select, register, unregister, getActive };
   })();
 
   const CandleChart = (() => {
@@ -681,6 +704,14 @@
       return bar;
     }
 
+    // Drawings are stored per symbol/timeframe. Read-only charts (the replay
+    // mirror) get their own namespace so live-desk drawings never bleed into a
+    // historical session and vice versa.
+    function drawingKeyFor(config) {
+      const base = `desk.drawings.${config.symbol}.${config.unit}${config.interval}`;
+      return config.showDrawings === false ? `${base}.replay` : base;
+    }
+
     function makeContext(el) {
       el.classList.add('chart-panel-mounted');
       el.innerHTML = '';
@@ -723,7 +754,7 @@
         fitPending: true,
         viewMeta: null,
       };
-      ctx.drawingKey = `desk.drawings.${config.symbol}.${config.unit}${config.interval}`;
+      ctx.drawingKey = drawingKeyFor(config);
       try {
         const raw = localStorage.getItem(ctx.drawingKey);
         if (raw) ctx.drawings = JSON.parse(raw) || [];
@@ -741,7 +772,9 @@
           });
         }
         if (ctx.canvas) {
-          const active = Boolean(tool || ctx.eraseMode);
+          // A chart with showDrawings:false (replay) never accepts pointer input.
+          const drawable = ctx.config.showDrawings !== false;
+          const active = drawable && Boolean(tool || ctx.eraseMode);
           ctx.canvas.style.pointerEvents = active ? 'auto' : 'none';
           ctx.canvas.style.cursor = ctx.eraseMode ? 'not-allowed' : active ? 'crosshair' : 'default';
         }
@@ -751,6 +784,18 @@
       Drawing.register(ctx);
       all.add(ctx);
       return ctx;
+    }
+
+    // The desk's recessed viewport box owns the plot height and the responsive
+    // breakpoints shrink it (460 → 400 → 330, replay 360 → 300); a stale
+    // hard-coded JS height gets clipped by the box's overflow:hidden. Other
+    // chart hosts keep the configured height.
+    function resolvedHeight(ctx) {
+      const stage = ctx.stage;
+      if (!stage) return ctx.config.height;
+      const box = typeof stage.closest === 'function' ? stage.closest('.chart-viewport-box') : null;
+      const height = box && box.clientHeight ? box.clientHeight : 0;
+      return height >= 120 ? Math.round(height) : ctx.config.height;
     }
 
     function createChart(ctx) {
@@ -768,9 +813,10 @@
       const borderColor = cssVar('--card-border', 'rgba(255,255,255,0.12)');
       const crosshairColor = cssVar('--accent', '#38bdf8');
 
+      const height = resolvedHeight(ctx);
       const chart = LWC.createChart(chartDiv, {
         width: ctx.stage.clientWidth || 600,
-        height: ctx.config.height,
+        height,
         layout: { background: { type: 'solid', color: chartBg }, textColor, fontSize: 11, fontFamily: "'Inter', sans-serif" },
         grid: { vertLines: { color: gridColor }, horzLines: { color: gridColor } },
         crosshair: {
@@ -810,6 +856,7 @@
       const ema50Series = chart.addLineSeries({ color: '#a855f7', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, visible: ctx.overlays.ema50 });
 
       ctx.chart = chart;
+      ctx.plotHeight = height;
       ctx.areaSeries = areaSeries;
       ctx.candleSeries = candleSeries;
       ctx.volumeSeries = volumeSeries;
@@ -836,7 +883,10 @@
       ctx.observer = new ResizeObserver(() => {
         if (!ctx.chart) return;
         const width = ctx.stage.clientWidth || 600;
-        ctx.chart.applyOptions({ width });
+        // Track the CSS box height too: the responsive breakpoints shrink it,
+        // and a stale JS height would clip the axis inside overflow:hidden.
+        ctx.plotHeight = resolvedHeight(ctx);
+        ctx.chart.applyOptions({ width, height: ctx.plotHeight });
         sizeCanvas(ctx);
         drawOverlay(ctx);
       });
@@ -850,10 +900,11 @@
       if (!ctx.canvas) return;
       const rect = ctx.stage.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
+      const height = ctx.plotHeight || ctx.config.height;
       ctx.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-      ctx.canvas.height = Math.max(1, Math.floor(ctx.config.height * dpr));
+      ctx.canvas.height = Math.max(1, Math.floor(height * dpr));
       ctx.canvas.style.width = `${rect.width}px`;
-      ctx.canvas.style.height = `${ctx.config.height}px`;
+      ctx.canvas.style.height = `${height}px`;
       const context = ctx.canvas.getContext('2d');
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
@@ -895,6 +946,7 @@
     }
 
     function handlePointer(ctx, event) {
+      if (ctx.config.showDrawings === false) return;
       event.preventDefault();
       const point = canvasPoint(ctx, event);
       const tool = Drawing.getActive();
@@ -1153,29 +1205,28 @@
       ctx.loadToken = token;
       ctx.loading = true;
       const stage = ctx.stage;
-      let message = $('.chart-loading', stage);
+      // Reuse whichever status node the stage already holds: a failed load
+      // renames it .chart-error, so looking only for .chart-loading used to
+      // stack a fresh card on every retry while the old error card stayed.
+      let message = $('.chart-loading, .chart-error', stage);
       if (!message) {
         message = document.createElement('div');
-        message.className = 'chart-loading';
-        message.innerHTML = '<span class="job-spinner"></span>';
         stage.appendChild(message);
-      } else {
-        message.innerHTML = '<span class="job-spinner"></span>';
-        message.classList.remove('chart-error');
       }
+      message.className = 'chart-loading';
+      message.innerHTML = '<span class="job-spinner"></span>';
       if (ctx.chartDiv) ctx.chartDiv.style.opacity = '0.35';
       try {
         const payload = await api(urlFor(ctx.config));
         if (token !== ctx.loadToken) return;
         if (!payload.ok) throw new Error(payload.error || 'No chart data.');
         applyPayload(ctx, payload);
-        if (message && message.parentNode) message.remove();
+        $$('.chart-loading, .chart-error', stage).forEach((node) => node.remove());
         ctx.loading = false;
       } catch (err) {
         if (token !== ctx.loadToken) return;
         if (!message) {
           message = document.createElement('div');
-          message.className = 'chart-loading';
           stage.appendChild(message);
         }
         message.className = 'chart-error';
@@ -1191,17 +1242,23 @@
       const allowed = ['candles', 'hollow', 'area'];
       ctx.chartStyle = allowed.includes(style) ? style : 'candles';
       const hollow = ctx.chartStyle === 'hollow';
+      const area = ctx.chartStyle === 'area';
+      // The bundled library only renders markers, price lines and the last-value
+      // label of a *visible* series. Area Glow therefore keeps the candle series
+      // visible with fully transparent bodies/wicks instead of hiding it, so
+      // setup markers and the Phase-1/gate price lines stay on screen.
       ctx.candleSeries.applyOptions({
-        visible: ctx.chartStyle !== 'area',
-        upColor: hollow ? 'rgba(0,0,0,0)' : '#10b981',
-        downColor: hollow ? 'rgba(0,0,0,0)' : '#f43f5e',
+        visible: true,
+        lastValueVisible: !area,
+        upColor: hollow || area ? 'rgba(0,0,0,0)' : '#10b981',
+        downColor: hollow || area ? 'rgba(0,0,0,0)' : '#f43f5e',
         borderVisible: hollow,
         borderUpColor: '#10b981',
         borderDownColor: '#f43f5e',
-        wickUpColor: '#10b981',
-        wickDownColor: '#f43f5e',
+        wickUpColor: area ? 'rgba(0,0,0,0)' : '#10b981',
+        wickDownColor: area ? 'rgba(0,0,0,0)' : '#f43f5e',
       });
-      if (ctx.areaSeries) ctx.areaSeries.applyOptions({ visible: ctx.chartStyle === 'area' });
+      if (ctx.areaSeries) ctx.areaSeries.applyOptions({ visible: area });
     }
 
     function syncOverlayButtons(ctx) {
@@ -1478,7 +1535,7 @@
     }
 
     function syncDrawingKey(ctx) {
-      const key = `desk.drawings.${ctx.config.symbol}.${ctx.config.unit}${ctx.config.interval}`;
+      const key = drawingKeyFor(ctx.config);
       if (ctx.drawingKey === key) return;
       ctx.drawingKey = key;
       ctx.drawings = [];
@@ -1514,7 +1571,8 @@
           el.prepend(ctx.toolbar);
         }
         if (ctx.chart && override && override.height) {
-          ctx.chart.applyOptions({ height: ctx.config.height });
+          ctx.plotHeight = resolvedHeight(ctx);
+          ctx.chart.applyOptions({ height: ctx.plotHeight });
         }
         ctx.syncToolbar();
         if (!ctx.config.minimal && !ctx.config.skipFetch && ctx.config.showReload !== false) load(ctx);
@@ -1561,7 +1619,8 @@
     function resizeAll() {
       all.forEach((ctx) => {
         if (!ctx.chart) return;
-        ctx.chart.applyOptions({ width: ctx.stage.clientWidth || 600 });
+        ctx.plotHeight = resolvedHeight(ctx);
+        ctx.chart.applyOptions({ width: ctx.stage.clientWidth || 600, height: ctx.plotHeight });
         sizeCanvas(ctx);
         drawOverlay(ctx);
       });
@@ -1609,7 +1668,10 @@
         ctx.toolbar = buildToolbar(el, ctx);
         el.prepend(ctx.toolbar);
       }
-      if (ctx.chart && config.height) ctx.chart.applyOptions({ height: config.height });
+      if (ctx.chart && config.height) {
+        ctx.plotHeight = resolvedHeight(ctx);
+        ctx.chart.applyOptions({ height: ctx.plotHeight });
+      }
       ctx.syncToolbar();
       if (!ctx.config.minimal) load(ctx);
       return ctx;
@@ -1639,7 +1701,7 @@
       ctx.eraseMode = false;
       ctx.pending = [];
       if (!tool || tool === 'cursor') Drawing.resetTool();
-      else Drawing.setTool(tool === 'zone' ? 'rect' : tool);
+      else Drawing.select(tool === 'zone' ? 'rect' : tool);
       ctx.redraw();
     }
 
@@ -2798,9 +2860,39 @@
     const light = luminance(bg) > 0.55;
     const atmosphere = theme.atmosphere
       || (theme.preset === 'Cyber Terminal' ? 'cyber' : theme.preset === 'Daylight Terminal' || light ? 'daylight' : 'midnight');
-    const semantic = light
-      ? { green: '#059669', greenSoft: '#10b981', red: '#e11d48', redSoft: '#e11d48', amber: '#d97706', amberSoft: '#b45309', purple: '#9333ea', purpleSoft: '#7e22ce' }
-      : { green: '#10b981', greenSoft: '#34d399', red: '#f43f5e', redSoft: '#fb7185', amber: '#f59e0b', amberSoft: '#fbbf24', purple: '#a855f7', purpleSoft: '#c084fc' };
+    // Fallback semantic table — must mirror ``semantic`` in services/theme.py.
+    // The light values are *text* colours (PASS/BLOCK/warn/info), so they are
+    // the darker tokens that clear WCAG AA 4.5:1 on the white card.
+    const fallbackSemantic = light
+      ? { green: '#065f46', greenSoft: '#047857', red: '#9f1239', redSoft: '#be123c', amber: '#92400e', amberSoft: '#a34d0a', purple: '#9333ea', purpleSoft: '#7e22ce' }
+      : { green: '#10b981', greenSoft: '#34d399', red: '#f43f5e', redSoft: '#fb7185', amber: '#f59e0b', amberSoft: '#fbbf24', purple: '#b07af7', purpleSoft: '#c084fc' };
+    // The server theme is authoritative: BOOT.theme.semantic ships the tokens in
+    // snake_case and setAtmosphere() -> DeskTheme.apply() re-applies them, so a
+    // stale client table would silently undo the server's contrast fix. A live
+    // studio preview can flip the background before the server re-derives the
+    // tokens, so they are only trusted while the payload's mode still matches.
+    const serverMode = theme.mode === 'light' || theme.mode === 'dark' ? theme.mode : null;
+    const serverTrusted = serverMode === null || serverMode === (light ? 'light' : 'dark');
+    const serverSemantic = serverTrusted && theme.semantic && typeof theme.semantic === 'object' ? theme.semantic : {};
+    const semanticFor = (snake, camel) => {
+      const supplied = serverSemantic[snake];
+      return typeof supplied === 'string' && supplied ? supplied : fallbackSemantic[camel];
+    };
+    const semantic = {
+      green: semanticFor('green', 'green'),
+      greenSoft: semanticFor('green_soft', 'greenSoft'),
+      red: semanticFor('red', 'red'),
+      redSoft: semanticFor('red_soft', 'redSoft'),
+      amber: semanticFor('amber', 'amber'),
+      amberSoft: semanticFor('amber_soft', 'amberSoft'),
+      purple: semanticFor('purple', 'purple'),
+      purpleSoft: semanticFor('purple_soft', 'purpleSoft'),
+    };
+    // ``--muted2`` / ``--text-dim`` mix ratio mirrors services/theme.py
+    // (mix(text, surface, 0.36) light / 0.42 dark); the server value wins.
+    const muted2 = serverTrusted && typeof theme.muted2 === 'string' && theme.muted2
+      ? theme.muted2
+      : mixHex(text, surface, light ? 0.36 : 0.42);
     return {
       '--bg': bg,
       '--bg-rgb': rgb(bg),
@@ -2818,11 +2910,11 @@
       '--text-strong': text,
       '--text-soft': mixHex(text, surface, 0.16),
       '--muted': mixHex(text, surface, 0.38),
-      '--muted2': mixHex(text, surface, 0.66),
+      '--muted2': muted2,
       '--on-accent': luminance(accent) >= 0.3 ? '#0b1220' : '#f8fafc',
       '--text-main': text,
       '--text-muted': mixHex(text, surface, 0.38),
-      '--text-dim': mixHex(text, surface, 0.66),
+      '--text-dim': muted2,
       '--card-bg': surface,
       '--card-border': light ? 'rgba(148,163,184,0.28)' : 'rgba(148,163,184,0.16)',
       '--control-bg': light ? '#f1f5f9' : mixHex(surface, accent, 0.10),
@@ -2916,6 +3008,10 @@
   function previewThemeFromInputs() {
     const palette = themeFromInputs();
     const theme = { ...ThemeStudio.theme, ...palette, preset: 'Custom' };
+    // The preview edits text/surface, so the server's --muted2 mix is stale:
+    // let themeCss() recompute it from the edited palette instead of freezing
+    // the dim text token at the last saved value.
+    delete theme.muted2;
     const vars = themeCss(theme);
     const atmosphere = vars.__atmosphere || 'midnight';
     const mode = vars.__mode || 'dark';
@@ -3086,6 +3182,32 @@
     gap_down: 'Gap down',
     high_vol: 'High volatility',
   };
+  // Replay scenario ids served by ``_SCENARIOS`` in services/nifty_desk.py.
+  // The payload also ships the same labels in ``options.scenarios``; this map is
+  // the fallback for a payload without the embedded catalog.
+  const SCENARIO_LABELS = {
+    mixed: 'Mixed',
+    put_buildup: 'Put buildup',
+    call_buildup: 'Call buildup',
+    unwind: 'Unwind',
+    expiry_pin: 'Expiry pin',
+    shock: 'Shock',
+  };
+  // Session count each chart range pill promises; ``all`` covers whatever the
+  // payload carries. The server caps the number of bars it returns, so a pill
+  // may ask for more sessions than are loaded.
+  const NIFTY_RANGE_SESSIONS = { today: 1, '2d': 2, '4d': 4, '8d': 8, all: Infinity };
+
+  function niftyRangeSessions(range) {
+    const value = NIFTY_RANGE_SESSIONS[range];
+    return value === undefined ? Infinity : value;
+  }
+
+  function niftyMaybeNumber(value) {
+    if (value == null || value === '') return NaN;
+    const n = Number(value);
+    return isFinite(n) ? n : NaN;
+  }
 
   function niftyNumber(value, digits = 2) {
     if (value == null || value === '') return '—';
@@ -3112,7 +3234,11 @@
 
   function niftyStamp(value) {
     if (!value) return '—';
-    const date = new Date(value);
+    // Python's ISO formatter emits microseconds (six fractional digits) and
+    // ``new Date(string)`` is only specified for three: truncate to
+    // milliseconds before parsing so non-V8 engines do not return Invalid Date.
+    const text = typeof value === 'number' ? value : String(value).replace(/(\.\d{3})\d+/, '$1');
+    const date = new Date(text);
     if (!isFinite(date.getTime())) return '—';
     return new Intl.DateTimeFormat('en-IN', {
       timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short',
@@ -3128,31 +3254,37 @@
     if (tone) el.classList.add(tone);
   }
 
+  function niftyDayKey(time) {
+    if (typeof time === 'string') return time;
+    const epoch = Number(time);
+    return isFinite(epoch) ? new Date(epoch * 1000).toISOString().slice(0, 10) : '';
+  }
+
+  // A true session-anchored VWAP needs traded volume. The NIFTY index feed
+  // reports zero volume for every bar, so bars whose session has (yet) no
+  // volume are skipped instead of falling back to a plain cumulative mean —
+  // a cumulative average is not a VWAP and must not be labelled as one.
   function computeNiftyVwap(candles, volume) {
     const volByTime = new Map();
     (volume || []).forEach((bar) => { volByTime.set(String(bar.time), Math.max(0, Number(bar.value) || 0)); });
     let session = null;
     let pv = 0;
     let vol = 0;
-    let typicalSum = 0;
-    let count = 0;
-    return candles.map((bar) => {
-      const day = typeof bar.time === 'string' ? 'all' : Math.floor(Number(bar.time) / 86400);
+    const points = [];
+    candles.forEach((bar) => {
+      const day = niftyDayKey(bar.time);
       if (day !== session) {
         session = day;
         pv = 0;
         vol = 0;
-        typicalSum = 0;
-        count = 0;
       }
       const typical = (bar.high + bar.low + bar.close) / 3;
       const barVolume = volByTime.get(String(bar.time)) || 0;
       pv += typical * barVolume;
       vol += barVolume;
-      typicalSum += typical;
-      count += 1;
-      return { time: bar.time, value: Number((vol > 0 ? pv / vol : typicalSum / count).toFixed(2)) };
+      if (vol > 0) points.push({ time: bar.time, value: Number((pv / vol).toFixed(2)) });
     });
+    return points;
   }
 
   function computeNiftyEma(candles, period) {
@@ -3172,10 +3304,30 @@
     const seen = new Set();
     const order = [];
     candles.forEach((bar) => {
-      const day = typeof bar.time === 'string' ? bar.time : new Date(Number(bar.time) * 1000).toISOString().slice(0, 10);
+      const day = niftyDayKey(bar.time);
       if (!seen.has(day)) { seen.add(day); order.push(day); }
     });
     return order;
+  }
+
+  // The server accepts the public ids from ``_SCENARIOS`` in
+  // services/nifty_desk.py (`_normalise_scenario` falls back to 'mixed' for
+  // anything else). 'pin' is the *internal* key, so a picker that sends it would
+  // silently replay 'mixed'; normalise it to the public 'expiry_pin' instead.
+  const REPLAY_SCENARIO_ALIASES = { pin: 'expiry_pin' };
+
+  function normaliseReplayScenario(value) {
+    const key = String(value || '').trim().toLowerCase();
+    if (!key) return 'mixed';
+    return REPLAY_SCENARIO_ALIASES[key] || key;
+  }
+
+  function replayScenarioLabel(replay, options) {
+    const key = String((replay && replay.scenario) || '').trim().toLowerCase();
+    if (!key) return '—';
+    const catalog = (options && Array.isArray(options.scenarios)) ? options.scenarios : [];
+    const entry = catalog.find((item) => String(item && item.id).toLowerCase() === key);
+    return String((entry && entry.label) || SCENARIO_LABELS[key] || key);
   }
 
   function nearestNiftyLevels(levels, price, count = 6) {
@@ -3201,9 +3353,13 @@
     options: null,
     replay: null,
     replayIndex: 0,
+    // Replay scenario id (services/nifty_desk.py `_SCENARIOS`); the markup has
+    // no picker yet, so the transport uses this state and defaults to 'mixed'.
+    replayScenario: 'mixed',
     initialized: false,
     loading: false,
     pendingLive: false,
+    pendingLiveForce: false,
     pollTimer: null,
     playTimer: null,
     eventFilter: 'all',
@@ -3249,7 +3405,9 @@
           try {
             localStorage.setItem('niftyTriggerBasis', this.triggerBasis);
           } catch (err) { /* private mode */ }
-          this.loadLive({ force: true });
+          // Selector change is a pure recompute over the cached frame; only the
+          // Refresh button should force an Upstox refetch.
+          this.loadLive({ force: false });
         });
       }
       const thresholdSelect = $('#phase3Threshold');
@@ -3261,7 +3419,8 @@
           try {
             localStorage.setItem('niftyOiThreshold', String(this.oiThreshold));
           } catch (err) { /* private mode */ }
-          this.loadLive({ force: true });
+          // Threshold change is a recompute only — do not refetch the feed.
+          this.loadLive({ force: false });
         });
       }
 
@@ -3343,14 +3502,16 @@
       });
       on(document, 'desk:drawing-complete', () => this.syncDrawingButtons('cursor'));
       on(document, 'desk:drawing-tool-reset', () => this.syncDrawingButtons('cursor'));
-      $$('[data-range]').forEach((button) => {
+      // Scope every desk toolbar query to #page-nifty: the generic chart panels
+      // of other pages also use data-range / data-tool attributes.
+      $$('#page-nifty [data-range]').forEach((button) => {
         on(button, 'click', () => this.setRange(button.dataset.range));
       });
 
-      $$('[data-event-filter]').forEach((button) => {
+      $$('#page-nifty [data-event-filter]').forEach((button) => {
         on(button, 'click', () => {
           this.eventFilter = button.dataset.eventFilter;
-          $$('[data-event-filter]').forEach((item) => item.classList.toggle('active', item === button));
+          this.syncEventFilterButtons();
           this.renderEvents();
         });
       });
@@ -3400,8 +3561,27 @@
       $$('[data-speed]').forEach((button) => {
         on(button, 'click', () => this.setSpeed(Number(button.dataset.speed) || 1));
       });
+      // Optional replay OI scenario picker (#replayScenarioPicker, distinct from
+      // the #replayScenarioSelect session picker); changing it only re-runs a
+      // session that is already loaded — it never auto-loads one.
+      const scenarioPicker = $('#replayScenarioPicker');
+      if (scenarioPicker) {
+        on(scenarioPicker, 'change', () => {
+          this.replayScenario = normaliseReplayScenario(scenarioPicker.value || 'mixed');
+          if (this.replay) this.loadReplay();
+        });
+      }
+      this.syncReplayScenarioPicker();
 
       this.syncAtmosphere();
+      this.syncChartGroups();
+      this.syncChartButtons();
+      this.syncRangeButtons();
+      this.syncDrawingButtons(this.drawingTool);
+      this.syncEventFilterButtons();
+      this.syncSpeedButtons();
+      this.syncVwapToggle();
+      this.syncLevelEditorButton();
       this.loadOptions();
       this.loadLive();
       this.refreshTelegramStatus();
@@ -3409,8 +3589,20 @@
     },
 
     activate() {
-      if (this.initialized && !this.live) this.loadLive();
+      // init() already starts the first desk load, and the cold build is the
+      // most expensive request the desk makes. Re-entering while it is in
+      // flight must not queue a second copy (that also left the first payload
+      // un-reconciled because pendingLive was set).
+      if (this.initialized && !this.live && !this.loading) this.loadLive();
+      this.syncChartGroups();
+      this.syncReplayScenarioPicker();
       this.syncPolling();
+    },
+
+    // Leaving the page must stop the replay transport: the play timer is not
+    // page-guarded and would keep stepping/mounting the hidden replay chart.
+    deactivate() {
+      this.stopPlay();
     },
 
     readTriggerBasis() {
@@ -3521,7 +3713,12 @@
 
     async loadLive({ force = false, silent = false } = {}) {
       if (this.loading) {
-        if (force) this.pendingLive = true;
+        // A refresh requested while a poll is in flight (level edit, track
+        // toggle, explicit Refresh) must not be dropped: queue it and replay it
+        // in the finally. A non-forced call during the *first* load is the
+        // activate()/boot double-fire — never stack a second cold build.
+        if (this.live || force) this.pendingLive = true;
+        if (force) this.pendingLiveForce = true;
         return;
       }
       this.loading = true;
@@ -3544,8 +3741,10 @@
         this.loading = false;
         if (refreshIcon) refreshIcon.classList.remove('fa-spin');
         if (this.pendingLive) {
+          const forceNext = this.pendingLiveForce;
           this.pendingLive = false;
-          setTimeout(() => this.loadLive({ force: true }), 0);
+          this.pendingLiveForce = false;
+          setTimeout(() => this.loadLive({ force: forceNext }), 0);
         }
       }
     },
@@ -3597,7 +3796,9 @@
       this.levelsState = payload.levels_state || null;
       this.syncTrackControls();
 
-      const spot = Number(payload.ticker?.spot);
+      // Keep the raw value: Number(null) would become 0 and fabricate a
+      // proximity reading; renderPhasePanels() treats null as missing.
+      const spot = payload.ticker?.spot;
       if (trackMap && (trackMap.auto || trackMap.curated)) {
         const autoPayload = trackMap.auto || null;
         const curatedPayload = trackMap.curated || null;
@@ -3628,11 +3829,7 @@
 
     syncTrackControls() {
       const active = Array.isArray(this.tracks) ? this.tracks : ['auto'];
-      $$('.track-btn[data-track]').forEach((button) => {
-        const isOn = active.includes(button.dataset.track);
-        button.classList.toggle('active', isOn);
-        button.setAttribute('aria-pressed', isOn ? 'true' : 'false');
-      });
+      this.syncPressedState('#page-nifty .track-btn[data-track]', (button) => active.includes(button.dataset.track));
       $$('.track-panel[data-track-panel]').forEach((panel) => {
         panel.hidden = !active.includes(panel.dataset.trackPanel);
       });
@@ -3641,6 +3838,11 @@
       });
       $$('.phase-bodies').forEach((body) => {
         body.classList.toggle('single-track', active.length === 1);
+      });
+      // The paper grid needs the same collapse as the phase grid, otherwise the
+      // surviving account keeps a half-width column (CSS: .paper-tracks.single-track).
+      $$('.paper-tracks').forEach((tracks) => {
+        tracks.classList.toggle('single-track', active.length === 1);
       });
       const autoOption = $('#eventTrackFilter')?.querySelector('option[value="auto"]');
       const curatedOption = $('#eventTrackFilter')?.querySelector('option[value="curated"]');
@@ -3700,6 +3902,7 @@
       }
       this.levelEditorOpen = true;
       card.hidden = false;
+      this.syncLevelEditorButton();
       this.renderLevelsState(true);
       try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (err) { /* older browsers */ }
     },
@@ -3708,6 +3911,15 @@
       this.levelEditorOpen = false;
       const card = $('#levelEditorCard');
       if (card) card.hidden = true;
+      this.syncLevelEditorButton();
+    },
+
+    // Disclosure state for the level-editor toggle (markup owns the label).
+    syncLevelEditorButton() {
+      const button = $('#levelEditorBtn');
+      if (!button) return;
+      button.setAttribute('aria-controls', 'levelEditorCard');
+      button.setAttribute('aria-expanded', this.levelEditorOpen ? 'true' : 'false');
     },
 
     renderLevelsState(force = false) {
@@ -3955,10 +4167,21 @@
 
     /* ── chart ────────────────────────────────────────────────────────── */
     normalizeChart(chart, label = 'NIFTY 50') {
-      const candles = ((chart && chart.candles) || [])
-        .map((bar) => ({ time: bar.time, open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close) }))
-        .filter((bar) => isFinite(bar.close));
       const volume = ((chart && chart.volume) || []).map((bar) => ({ time: bar.time, value: Number(bar.value) || 0, color: bar.color }));
+      const volByTime = new Map(volume.map((bar) => [String(bar.time), bar.value]));
+      // Volume rides on the candle so the OHLCV HUD can read it; zero stays 0
+      // and niftyVolume() renders '—'.
+      const candles = ((chart && chart.candles) || [])
+        .map((bar) => ({
+          time: bar.time,
+          open: Number(bar.open),
+          high: Number(bar.high),
+          low: Number(bar.low),
+          close: Number(bar.close),
+          volume: Number(bar.volume) || volByTime.get(String(bar.time)) || 0,
+        }))
+        .filter((bar) => isFinite(bar.close));
+      const vwapAvailable = volume.some((bar) => Number(bar.value) > 0);
       const first = candles.length ? candles[0].close : null;
       const last = candles.length ? candles[candles.length - 1].close : null;
       const highs = candles.map((bar) => bar.high).filter((value) => isFinite(value));
@@ -3973,7 +4196,8 @@
         volume,
         levels: (chart && chart.levels) || [],
         markers: (chart && chart.markers) || [],
-        vwap: computeNiftyVwap(candles, volume),
+        vwap: vwapAvailable ? computeNiftyVwap(candles, volume) : [],
+        vwapAvailable,
         ema20: computeNiftyEma(candles, 20),
         ema50: computeNiftyEma(candles, 50),
         meta: {
@@ -3993,14 +4217,9 @@
       const host = $('#niftyChart');
       if (!host) return;
       const sessions = niftySessions(this.chartFull.candles);
-      let keep = sessions.length;
-      if (this.chartRange === 'today') keep = 1;
-      else if (this.chartRange === '2d') keep = Math.min(2, sessions.length);
+      const keep = Math.min(niftyRangeSessions(this.chartRange), sessions.length);
       const cutoff = keep >= sessions.length ? null : new Set(sessions.slice(-keep));
-      const candles = cutoff ? this.chartFull.candles.filter((bar) => {
-        const day = typeof bar.time === 'string' ? bar.time : new Date(Number(bar.time) * 1000).toISOString().slice(0, 10);
-        return cutoff.has(day);
-      }) : this.chartFull.candles;
+      const candles = cutoff ? this.chartFull.candles.filter((bar) => cutoff.has(niftyDayKey(bar.time))) : this.chartFull.candles;
       if (!candles.length) {
         host.innerHTML = '<div class="chart-error">No NIFTY candles available.</div>';
         return;
@@ -4030,6 +4249,7 @@
       Object.entries(this.overlays).forEach(([key, value]) => DeskCharts.setOverlay(host, key, value));
       if (this.pinnedStrike !== null) DeskCharts.pinStrike(host, this.pinnedStrike);
       this.updateHud(candles[candles.length - 1]);
+      this.syncVwapToggle();
       this.syncChartButtons();
       this.syncRangeButtons();
     },
@@ -4045,6 +4265,11 @@
       setTonedText('hudC', niftyNumber(close, 2), chg >= 0 ? 'pos' : 'neg');
       setTonedText('hudV', niftyVolume(candle.volume), 'info');
       setTonedText('hudChg', fmt.pct(chg), chg >= 0 ? 'pos' : 'neg');
+      // Accessible text alternative to the pointer-only HUD (markup: #niftyChartHint).
+      const summary = document.getElementById('niftyChartOhlcSummary');
+      if (summary) {
+        summary.textContent = `O ${niftyNumber(open, 2)} · H ${niftyNumber(candle.high, 2)} · L ${niftyNumber(candle.low, 2)} · C ${niftyNumber(close, 2)} · Vol ${niftyVolume(candle.volume)}`;
+      }
     },
 
     setChartStyle(style) {
@@ -4055,6 +4280,10 @@
 
     toggleOverlay(key) {
       if (!(key in this.overlays)) return;
+      if (key === 'vwap' && this.chartFull && this.chartFull.vwapAvailable === false) {
+        toast('VWAP needs traded volume; this index feed reports none, so the line is unavailable.', 'warn', 5200);
+        return;
+      }
       this.overlays[key] = !this.overlays[key];
       DeskCharts.setOverlay($('#niftyChart'), key, this.overlays[key]);
       this.syncChartButtons();
@@ -4062,18 +4291,94 @@
 
     setRange(range) {
       if (this.selectedTraceId) this.clearTraceView({ silent: true });
+      const wanted = niftyRangeSessions(range);
+      const sessions = niftySessions((this.chartFull || {}).candles || []);
+      if (isFinite(wanted) && sessions.length && sessions.length < wanted) {
+        const pill = $(`#page-nifty [data-range="${range}"]`);
+        const label = pill ? pill.textContent.trim() : range;
+        toast(`${label} needs ${wanted} sessions; the loaded chart window has ${sessions.length}. Showing all loaded sessions.`, 'warn', 5200);
+        range = 'all';
+      }
       this.chartRange = range;
       // Switching the visible window is an explicit view change, so re-fit.
       this.renderChart({ fit: true });
     },
 
+    /* Toggle buttons expose their state: one helper keeps aria-pressed (and the
+       .active styling) in sync with the desk state at init and on every change. */
+    syncPressedState(selector, isActive, attribute = 'aria-pressed') {
+      $$(selector).forEach((button) => {
+        const on = Boolean(isActive(button));
+        button.classList.toggle('active', on);
+        button.setAttribute(attribute, on ? 'true' : 'false');
+      });
+    },
+
     syncChartButtons() {
-      $$('[data-chart-style]').forEach((button) => button.classList.toggle('active', button.dataset.chartStyle === this.chartStyle));
-      $$('[data-overlay]').forEach((button) => button.classList.toggle('active', Boolean(this.overlays[button.dataset.overlay])));
+      this.syncPressedState('#page-nifty [data-chart-style]', (button) => button.dataset.chartStyle === this.chartStyle);
+      this.syncPressedState('#page-nifty [data-overlay]', (button) => Boolean(this.overlays[button.dataset.overlay]));
+    },
+
+    /* The two `.segmented` toggle clusters have no group semantics in the
+       markup (owned elsewhere), so name the groups programmatically for AT. */
+    syncChartGroups() {
+      $$('#page-nifty .segmented').forEach((group) => {
+        const label = group.querySelector('[data-chart-style]') ? 'Chart style'
+          : group.querySelector('[data-overlay]') ? 'Chart overlays'
+            : '';
+        if (!label) return;
+        if (!group.hasAttribute('role')) group.setAttribute('role', 'group');
+        if (!group.hasAttribute('aria-label')) group.setAttribute('aria-label', label);
+      });
     },
 
     syncRangeButtons() {
-      $$('[data-range]').forEach((button) => button.classList.toggle('active', button.dataset.range === this.chartRange));
+      const sessions = niftySessions((this.chartFull || {}).candles || []);
+      // Before the first payload there is no coverage to judge: show the default
+      // range as selected, keep the pills enabled and say the chart is loading.
+      // (Otherwise every pill claimed "needs 1 sessions" and none was active.)
+      if (!this.chartFull) {
+        $$('#page-nifty [data-range]').forEach((button) => {
+          button.title = 'Loading chart…';
+          button.setAttribute('aria-disabled', 'false');
+        });
+        this.syncPressedState('#page-nifty [data-range]', (button) => button.dataset.range === this.chartRange);
+        return;
+      }
+      const coverable = {};
+      $$('#page-nifty [data-range]').forEach((button) => {
+        const wanted = niftyRangeSessions(button.dataset.range);
+        const available = !isFinite(wanted) || sessions.length >= wanted;
+        coverable[button.dataset.range] = available;
+        button.title = available
+          ? ''
+          : `${button.textContent.trim()} needs ${wanted} session${wanted === 1 ? '' : 's'}; the loaded window has ${sessions.length}.`;
+        button.setAttribute('aria-disabled', available ? 'false' : 'true');
+      });
+      // A pill is only "active" when the payload can actually cover it.
+      this.syncPressedState('#page-nifty [data-range]', (button) => Boolean(coverable[button.dataset.range]) && button.dataset.range === this.chartRange);
+    },
+
+    // The VWAP toggle is pointless without traded volume: grey it out and say
+    // why instead of drawing a cumulative mean labelled "VWAP".
+    syncVwapToggle() {
+      const button = $('#page-nifty [data-overlay="vwap"]');
+      if (!button) return;
+      const available = !(this.chartFull && this.chartFull.vwapAvailable === false);
+      button.disabled = !available;
+      button.style.opacity = available ? '' : '0.45';
+      button.title = available
+        ? 'Session-anchored VWAP on the typical price'
+        : 'VWAP unavailable: the NIFTY index feed carries no traded volume.';
+      button.setAttribute('aria-disabled', available ? 'false' : 'true');
+    },
+
+    syncEventFilterButtons() {
+      this.syncPressedState('#page-nifty [data-event-filter]', (button) => button.dataset.eventFilter === this.eventFilter);
+    },
+
+    syncSpeedButtons() {
+      this.syncPressedState('#page-nifty [data-speed]', (button) => Number(button.dataset.speed) === this.speed);
     },
 
     setDrawingTool(tool) {
@@ -4084,7 +4389,7 @@
 
     syncDrawingButtons(tool) {
       this.drawingTool = tool;
-      $$('[data-draw-tool]').forEach((button) => button.classList.toggle('active', button.dataset.drawTool === tool));
+      this.syncPressedState('#page-nifty [data-draw-tool]', (button) => button.dataset.drawTool === tool);
     },
 
     /* ── option chain ─────────────────────────────────────────────────── */
@@ -4136,7 +4441,7 @@
     /* ── phases / events / paper ──────────────────────────────────────── */
     renderPhases(phases) {
       this.renderPhasePanels(phases || {}, {
-        spot: Number(this.live?.ticker?.spot),
+        spot: this.live?.ticker?.spot,
         levels: (this.live?.chart || {}).levels || [],
       });
     },
@@ -4154,10 +4459,12 @@
         el.className = `phase-flag ${tone || ''}`.trim();
       };
       const levelList = Array.isArray(levels) ? levels : [];
-      const spotNum = Number(spot);
+      const spotNum = niftyMaybeNumber(spot);
       const phase1 = payload.phase1 || {};
-      const support = Number(phase1.support);
-      const resistance = Number(phase1.resistance);
+      // A genuinely missing level is JSON null; Number(null) is 0, which used to
+      // print a fabricated "0.00" support/resistance and a bogus proximity.
+      const support = niftyMaybeNumber(phase1.support);
+      const resistance = niftyMaybeNumber(phase1.resistance);
       set('phaseSupport', isFinite(support) ? niftyNumber(support, 2) : '—', 'pos');
       set('phaseResistance', isFinite(resistance) ? niftyNumber(resistance, 2) : '—', 'neg');
       set('phaseBuild', phase1.build_ms != null ? `Build: ${niftyNumber(phase1.build_ms, 0)} ms` : 'Build: —');
@@ -4173,12 +4480,20 @@
       const resistanceTag = document.getElementById(idFor('phaseResistanceTag'));
       if (resistanceTag) resistanceTag.textContent = tagFor(resistance) ? `(${tagFor(resistance)})` : '';
       if (isFinite(support)) set('phaseSupportLabel', `Support (${niftyNumber(support, 0)})`);
+      else set('phaseSupportLabel', 'Support');
       if (isFinite(resistance)) set('phaseResistanceLabel', `Resistance (${niftyNumber(resistance, 0)})`);
-      if (isFinite(support) && isFinite(resistance) && isFinite(spotNum) && resistance > support) {
-        const pct = Math.max(0, Math.min(100, ((spotNum - support) / (resistance - support)) * 100));
-        const dot = document.getElementById(idFor('phaseProximityDot'));
-        if (dot) dot.style.left = `${pct.toFixed(1)}%`;
+      else set('phaseResistanceLabel', 'Resistance');
+      const proximity = isFinite(support) && isFinite(resistance) && isFinite(spotNum) && resistance > support;
+      const pct = proximity ? Math.max(0, Math.min(100, ((spotNum - support) / (resistance - support)) * 100)) : null;
+      const dot = document.getElementById(idFor('phaseProximityDot'));
+      if (dot) {
+        dot.style.display = proximity ? '' : 'none';
+        if (proximity) dot.style.left = `${pct.toFixed(1)}%`;
       }
+      // The track fill mirrors the dot for all three prefixes (live auto, live
+      // curated, replay); it used to be a static 100% bar carrying no value.
+      const fill = document.getElementById(idFor('phaseProximityFill'));
+      if (fill) fill.style.width = proximity ? `${pct.toFixed(1)}%` : '0%';
 
       const phase2 = payload.phase2 || {};
       const stateTone = (state) => {
@@ -4342,7 +4657,7 @@
             <span class="track-badge ${fmt.esc(variant)}" title="${fmt.esc(trackLabel(variant))}">${trackShort(variant)}</span>
             <time>${fmt.esc(event.time || '—')} IST</time>
             <span class="event-text">${fmt.esc(event.text || '')}</span>
-            <span class="event-tag ${fmt.esc(itemTag.tone)}">${itemTag.label}</span>
+            <span class="event-tag ${fmt.esc(itemTag.tone)}">${fmt.esc(itemTag.label)}</span>
           </div>`;
         }).join('');
       });
@@ -4617,7 +4932,10 @@
         ];
       });
       const cell = (value) => {
-        const text = value == null ? '' : String(value);
+        let text = value == null ? '' : String(value);
+        // User-editable level tags/notes reach this export: neutralise leading
+        // spreadsheet formula characters so Excel/Sheets do not evaluate them.
+        if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
         return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
       };
       const csv = `\uFEFF${[header, ...rows].map((row) => row.map(cell).join(',')).join('\n')}`;
@@ -4640,15 +4958,7 @@
       if (!day) return true;
       const sessions = niftySessions((this.chartFull || {}).candles || []);
       if (!sessions.length) return false;
-      const keep = this.chartRange === 'today'
-        ? 1
-        : this.chartRange === '2d'
-          ? 2
-          : this.chartRange === '4d'
-            ? 4
-            : this.chartRange === '8d'
-              ? 8
-              : sessions.length;
+      const keep = Math.min(niftyRangeSessions(this.chartRange), sessions.length);
       return sessions.slice(-keep).includes(day);
     },
 
@@ -4948,6 +5258,27 @@
     },
 
     /* ── replay ───────────────────────────────────────────────────────── */
+    // The replay OI scenario picker (#replayScenarioPicker, markup-owned) is
+    // optional, so every access is null-guarded and the desk falls back to
+    // `this.replayScenario`. NB: #replayScenarioSelect is the *session* select.
+    readReplayScenario() {
+      const picker = $('#replayScenarioPicker');
+      if (!picker) return normaliseReplayScenario(this.replayScenario);
+      return normaliseReplayScenario(picker.value || this.replayScenario);
+    },
+
+    syncReplayScenarioPicker() {
+      const picker = $('#replayScenarioPicker');
+      if (!picker) return;
+      const scenario = normaliseReplayScenario(this.replayScenario);
+      if (picker.value === scenario) return;
+      const options = Array.from(picker.options || []);
+      // Accept an option that spells the internal alias (e.g. value="pin").
+      const match = options.find((option) => option.value === scenario)
+        || options.find((option) => normaliseReplayScenario(option.value) === scenario);
+      if (match) picker.value = match.value;
+    },
+
     async loadReplay({ initial = false, silent = false } = {}) {
       const select = $('#replayScenarioSelect');
       const sessionDate = select?.value;
@@ -4957,12 +5288,17 @@
       const button = $('#replayLoadBtn');
       if (button) button.disabled = true;
       try {
-        const params = new URLSearchParams({ session: sessionDate, character, scenario: 'mixed' });
+        const scenario = this.readReplayScenario();
+        this.replayScenario = scenario;
+        const params = new URLSearchParams({ session: sessionDate, character, scenario });
         const data = await api(`/api/nifty/replay?${params.toString()}`);
         if (!data.ok) throw new Error(data.error || 'Replay unavailable.');
         this.stopPlay();
         this.replay = data;
         this.replayIndex = 0;
+        // Reflect the server's canonical id in the picker/telemetry.
+        this.replayScenario = normaliseReplayScenario(data.scenario || scenario);
+        this.syncReplayScenarioPicker();
         this.selectedReplayTraceId = null;
         DeskCharts.clearFocus($('#replayChart'));
         this.syncReplayTraceFocusChip();
@@ -5005,7 +5341,12 @@
       setTonedText('replayBarNum', `${bounded + 1} / ${steps.length}`);
       setTonedText('replayPriceNum', step.price != null ? niftyNumber(step.price, 2) : '—', 'pos');
       const scrubber = $('#replayScrubber');
-      if (scrubber) scrubber.value = bounded;
+      if (scrubber) {
+        scrubber.value = bounded;
+        // U4: the scrubber's accessible name lives in the markup; its value text
+        // is the simulated bar time, updated as the replay moves.
+        scrubber.setAttribute('aria-valuetext', step.time ? `${step.time} IST` : `${bounded + 1}`);
+      }
       if (steps.length) {
         setTonedText('replayStartLabel', steps[0].time || '09:15');
         setTonedText('replayEndLabel', steps[steps.length - 1].time || '15:30');
@@ -5013,7 +5354,11 @@
       const phase3 = step.phases?.phase3 || {};
       const gateCE = String(phase3.ce?.gate || 'WAITING').toUpperCase();
       const gatePE = String(phase3.pe?.gate || 'WAITING').toUpperCase();
-      setTonedText('telemetryScenario', this.replay.session_label || this.replay.session || '—', 'violet');
+      // R4/W5: the row shows the replay *scenario* label (payload scenario id
+      // through the options catalog) and keeps the session date visible.
+      const scenarioLabel = replayScenarioLabel(this.replay, this.options || this.replay.options);
+      const sessionLabel = this.replay.session_label || this.replay.session || '';
+      setTonedText('telemetryScenario', [scenarioLabel, sessionLabel].filter(Boolean).join(' · ') || '—', 'violet');
       setTonedText('telemetryTime', step.time ? `${step.time} IST` : '—');
       setTonedText('telemetryPrice', step.price != null ? niftyNumber(step.price, 2) : '—', 'pos');
       setTonedText('telemetryCeGate', gateCE, gateCE === 'PASS' ? 'pos' : gateCE === 'BLOCK' ? 'neg' : 'warn');
@@ -5027,40 +5372,51 @@
         pnlEl.classList.toggle('neg', isFinite(realized) && realized < 0);
       }
       this.renderReplayPhases(step);
-      const playButton = $('#replayPlayBtn');
-      if (playButton) playButton.innerHTML = this.playTimer ? '<i class="fa-solid fa-pause"></i>' : '<i class="fa-solid fa-play"></i>';
+      this.setPlayButton(Boolean(this.playTimer));
       if (bounded >= steps.length - 1) this.stopPlay();
+    },
+
+    /* U5: the play/pause icon and the accessible name must change together. */
+    setPlayButton(playing) {
+      const playButton = $('#replayPlayBtn');
+      if (!playButton) return;
+      playButton.innerHTML = playing ? '<i class="fa-solid fa-pause"></i>' : '<i class="fa-solid fa-play"></i>';
+      playButton.setAttribute('aria-label', playing ? 'Pause replay' : 'Play replay');
+      playButton.setAttribute('aria-pressed', playing ? 'true' : 'false');
     },
 
     togglePlay() {
       if (this.playTimer) { this.stopPlay(); return; }
       if (!this.replay) { this.loadReplay(); return; }
+      const steps = this.replay.steps || [];
+      if (!steps.length) return;
+      // Play from the last bar restarts the session instead of flickering to a
+      // no-op (the first tick used to hit stopPlay immediately).
+      if (this.replayIndex >= steps.length - 1) this.stepReplay(0);
       const delay = { 1: 1000, 2: 500, 5: 200 }[this.speed] || 1000;
       this.playTimer = setInterval(() => {
         if (this.replayIndex >= (this.replay?.steps || []).length - 1) { this.stopPlay(); return; }
         this.stepReplay(this.replayIndex + 1);
       }, delay);
-      const playButton = $('#replayPlayBtn');
-      if (playButton) playButton.innerHTML = '<i class="fa-solid fa-pause"></i>';
+      this.setPlayButton(true);
     },
 
     stopPlay() {
       if (this.playTimer) clearInterval(this.playTimer);
       this.playTimer = null;
-      const playButton = $('#replayPlayBtn');
-      if (playButton) playButton.innerHTML = '<i class="fa-solid fa-play"></i>';
+      this.setPlayButton(false);
     },
 
     setSpeed(speed) {
       this.speed = speed;
-      $$('[data-speed]').forEach((button) => button.classList.toggle('active', Number(button.dataset.speed) === speed));
+      this.syncSpeedButtons();
       if (this.playTimer) { this.stopPlay(); this.togglePlay(); }
     },
 
     /* ── atmosphere ───────────────────────────────────────────────────── */
     syncAtmosphere() {
       const active = BOOT.theme?.atmosphere || 'midnight';
-      $$('.atmo-btn[data-atmosphere]').forEach((button) => button.classList.toggle('active', button.dataset.atmosphere === active));
+      this.syncPressedState('#page-nifty .atmo-btn[data-atmosphere]', (button) => button.dataset.atmosphere === active);
       document.body.dataset.themeAtmosphere = active;
     },
 
@@ -5081,6 +5437,18 @@
   };
   window.NiftyDesk = NiftyDesk;
   pageInit.nifty = () => NiftyDesk.init();
+
+  // The Telegram settings page is self-contained in static/telegram.js.
+  pageInit.telegram = () => {
+    if (window.TelegramPage && typeof window.TelegramPage.init === 'function') {
+      window.TelegramPage.init();
+    }
+  };
+  pageInit.telegram.refresh = () => {
+    if (window.TelegramPage && typeof window.TelegramPage.refresh === 'function') {
+      window.TelegramPage.refresh();
+    }
+  };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();

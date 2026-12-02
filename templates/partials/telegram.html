@@ -1,0 +1,221 @@
+{% from 'partials/_macros.html' import chip, pill, empty, section_head %}
+<section class="page {{ 'is-active' if active == 'telegram' else '' }}" id="page-telegram" data-page="telegram">
+  {{ section_head(
+      '✈️ Telegram Alerts',
+      'Preview and control NIFTY Live Desk CE/PE notifications · changes apply to the server-side scheduler',
+      '<span class="soft-pill ' ~ ('pos' if telegram.configured else 'warn') ~ '" id="tgHeaderState">' ~ ('Configured' if telegram.configured else 'Add Telegram keys to .env') ~ '</span>'
+  ) }}
+
+  <div class="telegram-layout">
+    <div class="telegram-rules">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">📡 Delivery status</h2>
+            <p class="panel-sub">Telegram transport and the in-process notification scheduler</p>
+          </div>
+          <div class="panel-actions">
+            <button class="btn btn-sm" type="button" id="tgTestBtn">Send connection test</button>
+            <button class="btn btn-sm" type="button" id="tgSampleBtn">Send sample</button>
+          </div>
+        </div>
+        <div class="tg-status-grid">
+          <div class="tg-stat"><span>Bot</span><b id="tgBotState">—</b></div>
+          <div class="tg-stat"><span>Scheduler</span><b id="tgSchedulerState">—</b></div>
+          <div class="tg-stat"><span>Market</span><b id="tgMarketState">—</b></div>
+          <div class="tg-stat"><span>Last check</span><b id="tgLastCheck">—</b></div>
+          <div class="tg-stat"><span>Last send</span><b id="tgLastSend">—</b></div>
+          <div class="tg-stat"><span>Next check</span><b id="tgNextCheck">—</b></div>
+        </div>
+        <div class="row-actions tg-delivery-actions">
+          <button class="btn btn-sm" type="button" id="tgCheckBtn">Check now</button>
+          <select class="input select compact-select" id="tgPauseSelect" aria-label="Pause duration">
+            <option value="30">30 minutes</option>
+            <option value="60">1 hour</option>
+            <option value="day">Rest of day</option>
+          </select>
+          <button class="btn btn-sm" type="button" id="tgPauseBtn">Pause</button>
+          <button class="btn btn-sm" type="button" id="tgResumeBtn">Resume</button>
+        </div>
+        <p class="hint" id="tgStatusMessage">Checking connection…</p>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">🔔 What to notify</h2>
+            <p class="panel-sub">Every rule is applied before a message is sent; suppressed triggers are recorded below.</p>
+          </div>
+        </div>
+
+        <div class="tg-field-block">
+          <span class="field-label">Phase-1 tracks <small>also controls the NIFTY desk computation</small></span>
+          <div class="tg-check-row">
+            <label class="tg-check"><input type="checkbox" name="tgTrack" value="auto" {{ 'checked' if 'auto' in (settings.nifty_level_tracks or ['auto']) }}> Auto</label>
+            <label class="tg-check"><input type="checkbox" name="tgTrack" value="curated" {{ 'checked' if 'curated' in (settings.nifty_level_tracks or ['auto']) }}> Curated</label>
+          </div>
+        </div>
+
+        <div class="tg-field-block">
+          <span class="field-label">Signal side</span>
+          <div class="tg-check-row">
+            <label class="tg-check"><input type="checkbox" name="tgSide" value="ce" {{ 'checked' if 'ce' in settings.nifty_notify_sides }}> CE</label>
+            <label class="tg-check"><input type="checkbox" name="tgSide" value="pe" {{ 'checked' if 'pe' in settings.nifty_notify_sides }}> PE</label>
+          </div>
+        </div>
+
+        <div class="tg-field-block">
+          <span class="field-label">OI gate outcome</span>
+          <div class="tg-check-row">
+            <label class="tg-check"><input type="checkbox" name="tgGate" value="pass" {{ 'checked' if 'pass' in settings.nifty_notify_gate_outcomes }}> PASS</label>
+            <label class="tg-check"><input type="checkbox" name="tgGate" value="block" {{ 'checked' if 'block' in settings.nifty_notify_gate_outcomes }}> BLOCK</label>
+            <label class="tg-check"><input type="checkbox" name="tgGate" value="unknown" {{ 'checked' if 'unknown' in settings.nifty_notify_gate_outcomes }}> UNKNOWN</label>
+          </div>
+        </div>
+
+        <div class="form-grid three">
+          <label class="field">
+            <span class="field-label">Trigger basis</span>
+            <select class="input select" id="tgBasis">
+              <option value="intrabar" {{ 'selected' if settings.nifty_notify_basis == 'intrabar' }}>Intrabar</option>
+              <option value="close" {{ 'selected' if settings.nifty_notify_basis == 'close' }}>Bar close</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">If both tracks fire</span>
+            <select class="input select" id="tgDuplicateMode">
+              <option value="all" {{ 'selected' if settings.nifty_notify_duplicate_mode == 'all' }}>Send both</option>
+              <option value="prefer_curated" {{ 'selected' if settings.nifty_notify_duplicate_mode == 'prefer_curated' }}>Prefer Curated</option>
+              <option value="prefer_auto" {{ 'selected' if settings.nifty_notify_duplicate_mode == 'prefer_auto' }}>Prefer Auto</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Check every</span>
+            <select class="input select" id="tgInterval">
+              {% for minutes in [1, 2, 5, 10, 15, 30] %}
+              <option value="{{ minutes }}" {{ 'selected' if settings.nifty_notify_interval_minutes == minutes }}>{{ minutes }} min</option>
+              {% endfor %}
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">⏱ When &amp; how often</h2>
+            <p class="panel-sub">The scheduler runs inside <code>python app.py</code>; these guards apply to it and to manual checks.</p>
+          </div>
+        </div>
+        <div class="form-grid three">
+          <label class="field">
+            <span class="field-label">Window start (IST)</span>
+            <input class="input" id="tgWindowStart" type="time" value="{{ settings.nifty_notify_window_start }}">
+          </label>
+          <label class="field">
+            <span class="field-label">Window end (IST)</span>
+            <input class="input" id="tgWindowEnd" type="time" value="{{ settings.nifty_notify_window_end }}">
+          </label>
+          <label class="field">
+            <span class="field-label">Maximum alerts / day</span>
+            <input class="input" id="tgMaxPerDay" type="number" min="0" max="50" value="{{ settings.nifty_notify_max_per_day }}">
+          </label>
+        </div>
+        <div class="form-grid three">
+          <label class="field">
+            <span class="field-label">Minimum gap (minutes)</span>
+            <input class="input" id="tgCooldown" type="number" min="0" max="60" value="{{ settings.nifty_notify_cooldown_minutes }}">
+          </label>
+          <label class="switch-row tg-master">
+            <input type="checkbox" id="tgEnabled" {{ 'checked' if settings.nifty_telegram_enabled }}>
+            <span>Notifications enabled</span>
+          </label>
+          <label class="switch-row tg-master">
+            <input type="checkbox" id="tgFooter" {{ 'checked' if settings.nifty_notify_include_footer }}>
+            <span>Include “no auto-order” footer</span>
+          </label>
+        </div>
+        <p class="hint">Zero = no daily limit / no minimum gap. UNKNOWN gate means live OI was unavailable; the message omits the gate block.</p>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">💬 Message style</h2>
+            <p class="panel-sub">The preview on the right uses the production formatter.</p>
+          </div>
+        </div>
+        <div class="form-grid three">
+          <label class="field">
+            <span class="field-label">Ticket style</span>
+            <select class="input select" id="tgStyle">
+              <option value="c1" {{ 'selected' if settings.nifty_notify_style == 'c1' }}>C1 · Full ticket</option>
+              <option value="c2" {{ 'selected' if settings.nifty_notify_style == 'c2' }}>C2 · Compact gate</option>
+              <option value="c3" {{ 'selected' if settings.nifty_notify_style == 'c3' }}>C3 · Literal gate</option>
+            </select>
+          </label>
+        </div>
+        <div class="tg-save-row">
+          <span class="hint" id="tgDirtyState">All changes saved</span>
+          <div class="row-actions">
+            <button class="btn btn-primary" type="button" id="tgSaveBtn">Save changes</button>
+            <button class="btn" type="button" id="tgResetBtn">Reset</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="telegram-preview-column">
+      <div class="panel tg-preview-panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">📱 Message preview</h2>
+            <p class="panel-sub">Sample data · not a live alert</p>
+          </div>
+        </div>
+        <div class="tg-tabs" id="tgStyleTabs">
+          <button class="seg-btn active" type="button" data-tg-style="c1">C1</button>
+          <button class="seg-btn" type="button" data-tg-style="c2">C2</button>
+          <button class="seg-btn" type="button" data-tg-style="c3">C3</button>
+        </div>
+        <div class="tg-tabs tg-scenario-tabs" id="tgScenarioTabs">
+          <button class="seg-btn" type="button" data-tg-scenario="pe_block_curated">PE · BLOCK</button>
+          <button class="seg-btn" type="button" data-tg-scenario="ce_pass_auto">CE · PASS</button>
+          <button class="seg-btn" type="button" data-tg-scenario="ce_unknown_auto">Gate UNKNOWN</button>
+        </div>
+        <div class="tg-phone">
+          <div class="tg-chat-head">
+            <span class="tg-avatar">✈️</span>
+            <div><b>NSE Strategy Desk</b><small>NIFTY notifications</small></div>
+            <span class="tg-time" id="tgPreviewTime">14:25</span>
+          </div>
+          <div class="tg-bubble" id="tgPreview">Loading preview…</div>
+        </div>
+        <div class="row-actions tg-preview-actions">
+          <button class="btn btn-primary btn-sm" type="button" id="tgPreviewSampleBtn">Send this sample</button>
+          <span class="hint" id="tgPreviewLabel">PE · BLOCK · Curated</span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">🧭 Today's plan</h2>
+            <p class="panel-sub">What the notifier saw, sent and suppressed today.</p>
+          </div>
+          <div class="panel-actions">
+            <button class="btn btn-sm" type="button" id="tgDryRunBtn">Test rules on latest snapshot</button>
+          </div>
+        </div>
+        <div class="tg-counts" id="tgCounts"></div>
+        <div class="tg-dryrun" id="tgDryRunResult" hidden></div>
+        <div class="table-wrap tg-activity-wrap">
+          <table class="data-table compact-table">
+            <thead><tr><th>Time</th><th>Side</th><th>Track</th><th>Gate</th><th>Status</th><th>Reason</th></tr></thead>
+            <tbody id="tgActivityBody"><tr><td colspan="6" class="muted">No activity yet today.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

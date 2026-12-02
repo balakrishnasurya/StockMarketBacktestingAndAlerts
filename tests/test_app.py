@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PAGES = [
     "command-center",
     "nifty",
+    "telegram",
     "pnl",
     "alerts",
     "backtest",

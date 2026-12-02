@@ -88,6 +88,100 @@ def test_check_route_returns_notifier_summary(client, isolated_state, monkeypatc
     assert body["sent"] == 1
 
 
+def test_check_route_parses_force_strictly(client, isolated_state, monkeypatch):
+    seen: dict = {}
+
+    def fake_check(force=False):
+        seen["force"] = force
+        return {"ok": True, "triggers": 0, "sent": 0, "error": None}
+
+    monkeypatch.setattr(nifty_notifier, "check", fake_check)
+    client.post("/api/telegram/check", data={"force": "false"})
+    assert seen["force"] is False
+    client.post("/api/telegram/check", data={"force": "on"})
+    assert seen["force"] is True
+    client.post("/api/telegram/check", json={"force": True})
+    assert seen["force"] is True
+
+
+def test_check_route_returns_503_for_desk_unavailable(client, isolated_state, monkeypatch):
+    monkeypatch.setattr(
+        nifty_notifier,
+        "check",
+        lambda force=False: {
+            "ok": False,
+            "triggers": 0,
+            "sent": 0,
+            "error": "Live desk payload unavailable.",
+        },
+    )
+    response = client.post("/api/telegram/check", json={})
+    assert response.status_code == 503
+    assert response.get_json()["error"] == "Live desk payload unavailable."
+
+
+def test_check_route_returns_502_for_delivery_failure(client, isolated_state, monkeypatch):
+    monkeypatch.setattr(
+        nifty_notifier,
+        "check",
+        lambda force=False: {
+            "ok": False,
+            "triggers": 2,
+            "sent": 0,
+            "error": "Telegram send failed",
+        },
+    )
+    response = client.post("/api/telegram/check", json={})
+    assert response.status_code == 502
+    assert response.get_json()["error"] == "Telegram send failed"
+
+
+def test_check_route_returns_500_for_state_save_failure(client, isolated_state, monkeypatch):
+    # Quiet check: the save failed although nothing was sent.
+    monkeypatch.setattr(
+        nifty_notifier,
+        "check",
+        lambda force=False: {
+            "ok": False,
+            "triggers": 0,
+            "sent": 0,
+            "error": "Could not save notification state.",
+        },
+    )
+    response = client.post("/api/telegram/check", json={})
+    assert response.status_code == 500
+
+    # Trigger-bearing check: the save failed after the triggers were parsed,
+    # which must not be mistaken for a Telegram delivery failure (502).
+    monkeypatch.setattr(
+        nifty_notifier,
+        "check",
+        lambda force=False: {
+            "ok": False,
+            "triggers": 2,
+            "sent": 1,
+            "error": "Could not save notification state.",
+        },
+    )
+    response = client.post("/api/telegram/check", json={})
+    assert response.status_code == 500
+
+
+def test_check_route_returns_500_for_state_read_failure(client, isolated_state, monkeypatch):
+    monkeypatch.setattr(
+        nifty_notifier,
+        "check",
+        lambda force=False: {
+            "ok": False,
+            "triggers": 2,
+            "sent": 0,
+            "error": "StateReadError: could not read nifty_telegram_state.json",
+        },
+    )
+    response = client.post("/api/telegram/check", json={})
+    assert response.status_code == 500
+
+
 def test_settings_round_trip_notification_keys(client, isolated_state):
     response = client.post(
         "/api/settings",
