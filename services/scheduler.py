@@ -72,6 +72,24 @@ def _last_check_at() -> datetime | None:
         return None
 
 
+def _bar_close_check_due(now: datetime, last: datetime | None) -> bool:
+    """True in the first ~35s after a 5-minute boundary since the last check.
+
+    The desk confirms Phase-2 state on closed 5-minute bars. Without this, a
+    1-minute poll can land just before the close and the next poll lands almost
+    a minute after it; this lets the scheduler pick up the fresh bar promptly.
+    """
+    if now.minute % 5 != 0 or now.second > 35:
+        return False
+    if last is None:
+        return True
+    boundary = now.replace(second=0, microsecond=0)
+    try:
+        return last < boundary
+    except TypeError:  # naive/aware mismatch from a hand-edited state file
+        return False
+
+
 def _due(now: datetime, *, force: bool = False) -> tuple[bool, str]:
     settings = load_settings()
     if not settings.get("nifty_telegram_enabled"):
@@ -90,10 +108,15 @@ def _due(now: datetime, *, force: bool = False) -> tuple[bool, str]:
         return False, "paused"
     if not is_within_window(now, settings):
         return False, "window_closed"
+    interval = _interval_seconds(settings)
     last = _last_check_at()
+    # A fresh 5-minute bar is worth a check even if the normal interval has not
+    # elapsed (only for intervals at or below 5 minutes).
+    if interval <= 300 and _bar_close_check_due(now, last):
+        return True, ""
     if last is not None:
         try:
-            if (now - last).total_seconds() < _interval_seconds(settings):
+            if (now - last).total_seconds() < interval:
                 return False, "not_due"
         except TypeError:  # naive/aware mismatch from a hand-edited state file
             pass

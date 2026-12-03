@@ -150,6 +150,29 @@ def test_tick_sends_and_respects_interval(sched_env):
     assert len(recorder.sent) == 2
 
 
+def test_bar_close_check_bypasses_normal_interval(sched_env):
+    scheduler._LAST_TICK = datetime(2026, 11, 29, 10, 34, 58, tzinfo=IST)
+    recorder = Recorder()
+    payload = live_payload(events=[trigger_event("CE", "10:30")])
+    result = scheduler.tick(
+        now=datetime(2026, 11, 29, 10, 35, 5, tzinfo=IST),
+        payload=payload,
+        send=recorder,
+    )
+    assert result["notified"]["sent"] == 1
+    assert len(recorder.sent) == 1
+
+
+def test_bar_close_check_does_not_force_mid_bar(sched_env):
+    scheduler._LAST_TICK = datetime(2026, 11, 29, 10, 36, 30, tzinfo=IST)
+    result = scheduler.tick(
+        now=datetime(2026, 11, 29, 10, 37, 5, tzinfo=IST),
+        payload=live_payload(events=[trigger_event("CE", "10:30")]),
+        send=Recorder(),
+    )
+    assert result["skipped"] == "not_due"
+
+
 def test_force_bypasses_market_and_interval(sched_env, monkeypatch):
     monkeypatch.setattr(scheduler, "market_is_open", lambda now=None: False)
     recorder = Recorder()

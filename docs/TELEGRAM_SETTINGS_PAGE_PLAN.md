@@ -7,7 +7,9 @@ configured and planned, instead of the current three controls hidden in the NIFT
 Implementation notes: the page lives at `/?page=telegram`; the API is `/api/telegram/config`,
 `/preview`, `/sample` and `/pause`; notification rules live in the extended `nifty_notify_*`
 settings; suppression and activity are recorded by `services/nifty_notifier.py`. The shared
-`nifty_level_tracks` setting drives both the desk and notifications.
+`nifty_level_tracks` setting drives both the desk and notifications. A separate early ARMED alert
+(triggered before the existing trigger alert) is implemented in
+[`NIFTY_EARLY_ARMED_ALERT_PLAN.md`](NIFTY_EARLY_ARMED_ALERT_PLAN.md).
 
 ---
 

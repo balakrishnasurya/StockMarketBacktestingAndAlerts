@@ -150,6 +150,83 @@ def test_trace_groups_phase1_phase2_and_gate():
     json.dumps(payload, allow_nan=False)
 
 
+def test_trace_captures_breakout_and_armed_oi_snapshots():
+    payload = trace_mod.build_setup_traces(
+        _events_triggered()[:-1],  # breakout + armed, no trigger yet
+        _bars(),
+        _ladder(),
+        session_date=date(2026, 11, 25),
+        trigger_basis="intrabar",
+        gate_rows=[n3.OIRow(100.0, 40.0, 60.0)],
+        gate_cfg=_oi_config(),
+        start_local=0,
+        latest_local=4,
+    )
+    item = payload["items"][0]
+    for key in ("phase3_breakout", "phase3_armed"):
+        gate = item[key]
+        assert gate["gate"] == "PASS"
+        assert gate["source"] == "live"
+        assert gate["diff"] == pytest.approx(20.0)  # PE: call 60 - put 40
+        assert gate["put_oi"] == pytest.approx(40.0)
+        assert gate["call_oi"] == pytest.approx(60.0)
+        assert gate["observed_at"]
+    json.dumps(payload, allow_nan=False)
+
+
+def test_merge_live_traces_freezes_first_breakout_and_armed_gate(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        trace_mod, "TRACE_STORE_FILE", tmp_path / "nifty_setup_traces.json"
+    )
+
+    def payload(diff: float) -> dict:
+        gate = {
+            "gate": "BLOCK",
+            "passed": False,
+            "available": True,
+            "strike": 100.0,
+            "diff": diff,
+            "threshold": 12.0,
+            "put_oi": 10.0,
+            "call_oi": 10.0 + diff,
+            "pcr": 1.0,
+            "source": "live",
+            "observed_at": "09:25",
+        }
+        return {
+            "date": "2026-11-25",
+            "trigger_basis": "intrabar",
+            "items": [
+                {
+                    "id": "trace-early-1",
+                    "seq": 1,
+                    "date": "2026-11-25",
+                    "side": "PE",
+                    "variant": "auto",
+                    "result": "PENDING",
+                    "phase2": {
+                        "breakout": {"time": "09:20"},
+                        "armed": {"time": "09:25"},
+                        "outcome": "pending",
+                    },
+                    "phase3": {"gate": "NOT_REACHED", "source": "none"},
+                    "phase3_breakout": dict(gate),
+                    "phase3_armed": dict(gate),
+                    "paper": None,
+                }
+            ],
+            "counts": {},
+        }
+
+    first = trace_mod.merge_live_traces(payload(3.0), persist=True)
+    assert first["items"][0]["phase3_breakout"]["diff"] == pytest.approx(3.0)
+    second = trace_mod.merge_live_traces(payload(9.0), persist=True)
+    assert second["items"][0]["phase3_breakout"]["diff"] == pytest.approx(3.0)
+    assert second["items"][0]["phase3_armed"]["diff"] == pytest.approx(3.0)
+
+
 def test_trace_marks_expired_setup_and_wick():
     events = _events_triggered()[:-1] + [
         _event(
@@ -249,6 +326,101 @@ def test_trace_links_paper_trade_and_blocked_gate():
     assert item["paper"]["reason"] == "target"
     assert item["paper"]["state"] == "closed"
     assert item["paper"]["gate_applied"] is False
+
+
+def test_trace_trigger_level_follows_the_latest_rearm():
+    """A re-armed pullback moves the trigger; the trace must not stay stale.
+
+    Dec 3 repro: arm on the 10:15 pullback low 25,594.30 (trigger 25,593.30),
+    re-arm on the 10:25 pullback low 25,597.20 (trigger 25,596.20). The setup
+    row must report 25,596.20, matching the armed node and the fired trigger.
+    """
+    bars = _bars()
+    events = [
+        _event(0, "09:15", "levels", "", "Levels built", phase=1),
+        _event(1, "09:20", "breakout", "PE", "PE breakdown below 100", level=100.0),
+        _event(
+            2,
+            "09:25",
+            "armed",
+            "PE",
+            "PE pullback armed @ 98.00",
+            level=100.0,
+            price=98.0,
+        ),
+        _event(
+            3,
+            "09:30",
+            "armed",
+            "PE",
+            "PE pullback armed @ 98.60",
+            level=100.0,
+            price=98.6,
+        ),
+        _event(
+            4,
+            "09:35",
+            "trigger",
+            "PE",
+            "PE trigger @ 97.40",
+            level=100.0,
+            price=97.4,
+        ),
+    ]
+    payload = trace_mod.build_setup_traces(
+        events,
+        bars,
+        _ladder(),
+        session_date=date(2026, 11, 25),
+        trigger_basis="close",
+        start_local=0,
+        latest_local=4,
+    )
+    item = payload["items"][0]
+    assert item["phase2"]["armed"]["pullback"] == pytest.approx(98.6)
+    assert item["phase2"]["armed"]["trigger_level"] == pytest.approx(97.6)
+    assert item["phase2"]["trigger_level"] == pytest.approx(97.6)
+    assert item["phase2"]["trigger"]["entry"] == pytest.approx(97.4)
+    print("✅ test_trace_trigger_level_follows_the_latest_rearm PASSED")
+
+
+def test_trace_trigger_level_keeps_single_arm_value():
+    """Without a re-arm the first (and only) pullback still defines the trigger."""
+    bars = _bars()
+    events = [
+        _event(0, "09:15", "levels", "", "Levels built", phase=1),
+        _event(1, "09:20", "breakout", "PE", "PE breakdown below 100", level=100.0),
+        _event(
+            2,
+            "09:25",
+            "armed",
+            "PE",
+            "PE pullback armed @ 98.00",
+            level=100.0,
+            price=98.0,
+        ),
+        _event(
+            3,
+            "09:30",
+            "trigger",
+            "PE",
+            "PE trigger @ 97.40",
+            level=100.0,
+            price=97.4,
+        ),
+    ]
+    payload = trace_mod.build_setup_traces(
+        events,
+        bars,
+        _ladder(),
+        session_date=date(2026, 11, 25),
+        trigger_basis="close",
+        start_local=0,
+        latest_local=4,
+    )
+    item = payload["items"][0]
+    assert item["phase2"]["trigger_level"] == pytest.approx(97.0)
+    print("✅ test_trace_trigger_level_keeps_single_arm_value PASSED")
 
 
 def test_trace_marks_end_of_data_trade_open():

@@ -17,6 +17,10 @@ Phase 2 — breakout → pullback → trigger
     CE: a green candle breaks above a level, a later red candle holds the
     level, and the next candle closes through the red candle's high.
     PE: the mirror image below a level.
+    A confirmed trigger puts *its own level* on a ``cooldown_bars`` cooldown;
+    cooling levels are filtered out before the breakout scan, so a different
+    level's breakdown is still detected and a gate-blocked or min-risk
+    rejected trigger never starts one.
 
 Phase 3 — option-chain OI gate
     Manual ladder (``strike:putOI:callOI`` in lakh contracts) or two live OI
@@ -255,6 +259,10 @@ class Nifty3PConfig:
     max_wait_pb: int = 6
     max_wait_trig: int = 0  # 0 = unlimited attempts until triggered/invalidated/EOD
     inval_buf: float = 5.0
+    # Bars a *level* must wait after its own confirmed trigger before it can
+    # start a new setup. The cooldown is per level, not per side: a breakdown
+    # of one level never suppresses a setup on a different level. A trigger
+    # rejected by the Phase-3 OI gate or by ``min_risk_pts`` arms nothing.
     cooldown_bars: int = 5
     rr_target: float = 1.5
     min_risk_pts: float = 5.0
@@ -1231,6 +1239,30 @@ def _find_break_down(
     return best
 
 
+def _level_key(price: float) -> float:
+    """Stable per-level cooldown key (two-decimal prices hash consistently)."""
+    return round(float(price), 2)
+
+
+def _eligible_levels(
+    levels: Sequence[float],
+    cooldowns: Mapping[float, int],
+    idx: int,
+) -> list[float]:
+    """Levels whose per-level cooldown has expired on bar ``idx``.
+
+    Cooling levels are removed *before* the breakout scan, so a candle that
+    crosses both a cooling level and an eligible one still arms the eligible
+    level instead of handing the setup to the cooling (more extreme) level.
+    A level without an entry is always eligible.
+    """
+    return [
+        float(price)
+        for price in levels
+        if idx >= int(cooldowns.get(_level_key(price), 0))
+    ]
+
+
 def simulate_patterns(
     df: pd.DataFrame,
     config: Nifty3PConfig | None = None,
@@ -1276,7 +1308,8 @@ def simulate_patterns(
     ce_pb_low = float("nan")
     ce_brk_bar = -1
     ce_pb_bar = -1
-    ce_cool = 0
+    # Per-level cooldown: price -> first bar index that may start a new setup.
+    ce_cool: dict[float, int] = {}
 
     # PE state
     pe_state = 0
@@ -1285,7 +1318,7 @@ def simulate_patterns(
     pe_pb_low = float("nan")
     pe_brk_bar = -1
     pe_pb_bar = -1
-    pe_cool = 0
+    pe_cool: dict[float, int] = {}
 
     current_date: date | None = None
     build_window_start: pd.Timestamp | None = None
@@ -1301,7 +1334,8 @@ def simulate_patterns(
             ce_level = pe_level = float("nan")
             ce_pb_high = ce_pb_low = float("nan")
             pe_pb_high = pe_pb_low = float("nan")
-            ce_cool = pe_cool = 0
+            ce_cool.clear()
+            pe_cool.clear()
             override = overrides.get(bar_date)
             if override is not None:
                 ladder = override
@@ -1402,6 +1436,9 @@ def simulate_patterns(
                             "level": _finite_or_none(ce_level),
                             "price": float(entry),
                         }
+                        # Only a confirmed signal starts this level's
+                        # cooldown; a blocked/rejected trigger arms nothing.
+                        ce_cool[_level_key(ce_level)] = i + int(cfg.cooldown_bars)
                     else:
                         blocked_ce += 1
                         ce_event = {
@@ -1422,7 +1459,6 @@ def simulate_patterns(
                     }
                 ce_state = 0
                 ce_level = ce_pb_high = ce_pb_low = float("nan")
-                ce_cool = i + int(cfg.cooldown_bars)
                 ce_fired = True
 
         # ── PE trigger ────────────────────────────────────────────────────
@@ -1489,6 +1525,9 @@ def simulate_patterns(
                             "level": _finite_or_none(pe_level),
                             "price": float(entry),
                         }
+                        # Only a confirmed signal starts this level's
+                        # cooldown; a blocked/rejected trigger arms nothing.
+                        pe_cool[_level_key(pe_level)] = i + int(cfg.cooldown_bars)
                     else:
                         blocked_pe += 1
                         pe_event = {
@@ -1509,15 +1548,18 @@ def simulate_patterns(
                     }
                 pe_state = 0
                 pe_level = pe_pb_high = pe_pb_low = float("nan")
-                pe_cool = i + int(cfg.cooldown_bars)
                 pe_fired = True
 
         # ── CE state transitions (skipped on a CE trigger bar) ───────────
         if not ce_fired:
             if ce_state == 0:
-                if cfg.enable_ce and i >= ce_cool and i > 0:
+                if cfg.enable_ce and i > 0:
                     broken = _find_break_up(
-                        bar_open, bar_close, prev_close, ladder.prices(), cfg
+                        bar_open,
+                        bar_close,
+                        prev_close,
+                        _eligible_levels(ladder.prices(), ce_cool, i),
+                        cfg,
                     )
                     if broken is not None:
                         ce_state = 1
@@ -1626,9 +1668,13 @@ def simulate_patterns(
         # ── PE state transitions (skipped on a PE trigger bar) ───────────
         if not pe_fired:
             if pe_state == 0:
-                if cfg.enable_pe and i >= pe_cool and i > 0:
+                if cfg.enable_pe and i > 0:
                     broken = _find_break_down(
-                        bar_open, bar_close, prev_close, ladder.prices(), cfg
+                        bar_open,
+                        bar_close,
+                        prev_close,
+                        _eligible_levels(ladder.prices(), pe_cool, i),
+                        cfg,
                     )
                     if broken is not None:
                         pe_state = 1

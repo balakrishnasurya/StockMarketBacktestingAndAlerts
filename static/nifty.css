@@ -637,6 +637,22 @@ body.theme-light .nifty-terminal .desk-card {
   justify-content: space-between;
 }
 .replay-telemetry h3 { margin: 0 0 7px; padding-bottom: 6px; border-bottom: 1px solid var(--card-border); font-size: 0.74rem; font-weight: 700; color: var(--text-main); }
+.replay-right { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.replay-chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.replay-chart-head .nifty-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.replay-chart-head h3 { margin: 0; font-size: 0.82rem; font-weight: 700; color: var(--text-main); }
+.replay-chart-head .chart-style-controls { flex-wrap: wrap; }
+.replay-chain-card { padding: 11px 12px; }
+.replay-chain-card .chain-scroll { max-height: 300px; }
+.replay-level-editor-card,
+.replay-bottom-grid { margin-top: 12px; }
 .telemetry-rows { display: flex; flex-direction: column; gap: 6px; font-size: 0.65rem; }
 .telemetry-rows > div { display: flex; justify-content: space-between; gap: 8px; }
 .telemetry-rows span { color: var(--text-muted); }

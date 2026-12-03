@@ -6,6 +6,8 @@ exactly what Telegram would receive.
 """
 from __future__ import annotations
 
+import copy
+
 from services import nifty_notifier as notifier
 
 SESSION = "2026-12-02"
@@ -34,7 +36,21 @@ SCENARIOS: tuple[dict[str, str], ...] = (
     },
 )
 
+EARLY_SCENARIOS: tuple[dict[str, str], ...] = (
+    {
+        "id": "pe_armed_improving",
+        "label": "PE · ARMED · BLOCK → PASS",
+        "description": "Pullback complete; OI gate improves from BLOCK to PASS before the trigger.",
+    },
+    {
+        "id": "ce_armed_improving",
+        "label": "CE · ARMED · BLOCK → BLOCK",
+        "description": "OI improves in the trade direction but stays below the pass threshold.",
+    },
+)
+
 _SCENARIO_IDS = {item["id"] for item in SCENARIOS}
+_EARLY_SCENARIO_IDS = {item["id"] for item in EARLY_SCENARIOS}
 
 
 def _sample(
@@ -154,13 +170,152 @@ _SAMPLES = {
 }
 
 
+def _gate_sample(
+    gate: str,
+    diff: float,
+    put_oi: float,
+    call_oi: float,
+    *,
+    strike: float = 25_650,
+    threshold: float = 12.0,
+    observed_at: str,
+) -> dict:
+    return {
+        "gate": gate,
+        "passed": gate == "PASS",
+        "available": True,
+        "strike": strike,
+        "diff": diff,
+        "threshold": threshold,
+        "put_oi": put_oi,
+        "call_oi": call_oi,
+        "pcr": round(put_oi / call_oi, 3) if call_oi else None,
+        "reason": "passed" if gate == "PASS" else "below threshold",
+        "source": "live",
+        "observed_at": observed_at,
+    }
+
+
+def _early_payload(
+    *,
+    side: str,
+    variant: str,
+    breakout_level: float,
+    pullback: float,
+    trigger_level: float,
+    breakout_gate: dict,
+    armed_gate: dict,
+    spot: float,
+) -> dict:
+    session = SESSION
+    breakout_time = "14:05"
+    armed_time = "14:20"
+    trace_id = f"{session}-{side}-{variant}-EARLY"
+    trace = {
+        "id": trace_id,
+        "date": session,
+        "session_date": session,
+        "side": side,
+        "variant": variant,
+        "reached_phase3": False,
+        "phase1": {
+            "level": round(breakout_level, 2),
+            "tag": "R3" if side == notifier.CE else "S3",
+            "kind": "resistance" if side == notifier.CE else "support",
+        },
+        "phase2": {
+            "breakout": {
+                "time": breakout_time,
+                "level": round(breakout_level, 2),
+                "text": f"{side} breakout",
+            },
+            "armed": {
+                "time": armed_time,
+                "pullback": round(pullback, 2),
+                "trigger_level": round(trigger_level, 2),
+                "text": f"{side} pullback armed",
+            },
+            "trigger": None,
+            "end": None,
+            "outcome": "pending",
+            "trigger_level": round(trigger_level, 2),
+        },
+        "phase3_breakout": dict(breakout_gate),
+        "phase3_armed": dict(armed_gate),
+        "phase3": {
+            "gate": "NOT_REACHED",
+            "passed": None,
+            "available": None,
+            "strike": None,
+            "diff": None,
+            "threshold": 12.0,
+            "put_oi": None,
+            "call_oi": None,
+            "pcr": None,
+            "reason": "Phase 2 did not trigger",
+            "source": "none",
+            "observed_at": "",
+        },
+    }
+    return {
+        "ok": True,
+        "generated_at": f"{session}T{armed_time}:00+05:30",
+        "trigger": {"basis": "intrabar", "label": "Intrabar"},
+        "ticker": {"spot": round(spot, 2)},
+        "events": [],
+        "traces": {"session_date": session, "items": [trace]},
+        "tracks": {
+            "enabled": [variant],
+            variant: {
+                "variant": variant,
+                "signals": [],
+                "phases": {"phase3": {side.lower(): armed_gate}},
+            },
+        },
+    }
+
+
+_EARLY_SAMPLES = {
+    "pe_armed_improving": _early_payload(
+        side=notifier.PE,
+        variant="curated",
+        breakout_level=25_648.0,
+        pullback=25_640.2,
+        trigger_level=25_639.2,
+        breakout_gate=_gate_sample(
+            "BLOCK", 3.41, 14.79, 18.20, observed_at="14:06"
+        ),
+        armed_gate=_gate_sample(
+            "PASS", 12.80, 13.30, 26.10, observed_at="14:20"
+        ),
+        spot=25_642.10,
+    ),
+    "ce_armed_improving": _early_payload(
+        side=notifier.CE,
+        variant="auto",
+        breakout_level=25_655.0,
+        pullback=25_663.4,
+        trigger_level=25_664.4,
+        breakout_gate=_gate_sample(
+            "BLOCK", 2.10, 16.30, 14.20, observed_at="13:06"
+        ),
+        armed_gate=_gate_sample(
+            "BLOCK", 5.40, 19.10, 13.70, observed_at="13:20"
+        ),
+        spot=25_660.30,
+    ),
+}
+
+
 def sample_payload(scenario: str) -> dict:
     """Return the deterministic payload for one scenario id.
 
     Unknown ids fall back to the PE/BLOCK scenario instead of failing the page.
     """
     key = str(scenario or "").strip().lower()
-    return _SAMPLES.get(key, _SAMPLES["pe_block_curated"])
+    if key in _EARLY_SCENARIO_IDS:
+        return copy.deepcopy(_EARLY_SAMPLES[key])
+    return copy.deepcopy(_SAMPLES.get(key, _SAMPLES["pe_block_curated"]))
 
 
 def scenario_trigger(scenario: str) -> dict:
@@ -205,16 +360,56 @@ def preview_matrix(*, footer: bool = False) -> list[dict]:
     ]
 
 
+def early_preview_message(
+    scenario: str = "pe_armed_improving", *, footer: bool = False
+) -> dict:
+    """Render one armed-setup preview through the production formatter."""
+    setup_id = str(scenario or "").strip().lower()
+    if setup_id not in _EARLY_SCENARIO_IDS:
+        setup_id = "pe_armed_improving"
+    payload = sample_payload(setup_id)
+    setups = notifier.extract_early_setups(payload)
+    meta = next(item for item in EARLY_SCENARIOS if item["id"] == setup_id)
+    if not setups:
+        return {
+            "kind": "early",
+            "scenario": setup_id,
+            "label": meta["label"],
+            "description": meta["description"],
+            "html": "No early setup preview available.",
+        }
+    return {
+        "kind": "early",
+        "scenario": setup_id,
+        "label": meta["label"],
+        "description": meta["description"],
+        "html": notifier.format_early_setup(
+            setups[0], payload, footer=bool(footer)
+        ),
+    }
+
+
+def early_preview_matrix(*, footer: bool = False) -> list[dict]:
+    return [
+        early_preview_message(scenario["id"], footer=footer)
+        for scenario in EARLY_SCENARIOS
+    ]
+
+
 def options() -> dict:
     return {
         "styles": [dict(item) for item in STYLES],
         "scenarios": [dict(item) for item in SCENARIOS],
+        "early_scenarios": [dict(item) for item in EARLY_SCENARIOS],
     }
 
 
 __all__ = [
+    "EARLY_SCENARIOS",
     "SCENARIOS",
     "STYLES",
+    "early_preview_matrix",
+    "early_preview_message",
     "options",
     "preview_matrix",
     "preview_message",

@@ -181,6 +181,8 @@ def _gate_snapshot(
             "strike": None,
             "diff": None,
             "threshold": round(float(threshold), 2),
+            "put_oi": None,
+            "call_oi": None,
             "pcr": None,
             "reason": "OI snapshot unavailable",
             "source": str(source or "none"),
@@ -201,11 +203,46 @@ def _gate_snapshot(
         "strike": _round(getattr(result, "ref_strike", None), 0),
         "diff": _round(getattr(result, "diff", None), 2),
         "threshold": round(float(threshold), 2),
+        "put_oi": _round(getattr(result, "put_oi", None), 2),
+        "call_oi": _round(getattr(result, "call_oi", None), 2),
         "pcr": _round(getattr(result, "pcr", None), 3),
         "reason": str(getattr(result, "reason", "") or ""),
         "source": str(source),
         "observed_at": observed_at or "",
     }
+
+
+def _live_gate_snapshot(
+    side: str,
+    level: Any,
+    gate_rows: Sequence[OIRow] | None,
+    gate_cfg: Nifty3PConfig | None,
+    *,
+    observed_at: str,
+) -> dict | None:
+    """Evaluate the OI gate at ``level`` with the current live ladder.
+
+    Only live/desk builds pass ``gate_rows``; replay builds do not, so no
+    breakout/armed snapshots are fabricated for replay sessions.
+    """
+    price = _finite(level)
+    if price is None or gate_rows is None or gate_cfg is None:
+        return None
+    result = None
+    try:
+        result = evaluate_oi_gate(side, price, gate_cfg, list(gate_rows))
+    except Exception:  # noqa: BLE001 - a snapshot must never break the trace
+        result = None
+    threshold = float(getattr(gate_cfg, "oi_threshold", 7.0))
+    available = bool(result is not None and getattr(result, "available", False))
+    return _gate_snapshot(
+        result,
+        threshold,
+        # A missing ladder is not a usable breakout reading; leave it
+        # unfrozen so a later live poll can fill it.
+        source="live" if available else "none",
+        observed_at=observed_at or "",
+    )
 
 
 def _not_reached_gate(threshold: float) -> dict:
@@ -216,6 +253,8 @@ def _not_reached_gate(threshold: float) -> dict:
         "strike": None,
         "diff": None,
         "threshold": round(float(threshold), 2),
+        "put_oi": None,
+        "call_oi": None,
         "pcr": None,
         "reason": "Phase 2 did not trigger",
         "source": "none",
@@ -397,6 +436,15 @@ def build_setup_traces(
             "bar": index,
             "epoch": _bar_epoch(bars, index),
         }
+        breakout_gate = _live_gate_snapshot(
+            side,
+            level,
+            gate_rows,
+            gate_cfg,
+            observed_at=datetime.now(IST).strftime("%H:%M"),
+        )
+        if breakout_gate is not None:
+            setup["phase3_breakout"] = breakout_gate
         setup["phase2"]["events"].append(
             {
                 "time": breakout_time,
@@ -446,8 +494,21 @@ def build_setup_traces(
                 "bar": index,
                 "epoch": _bar_epoch(bars, index),
             }
-            if phase2["trigger_level"] is None:
-                phase2["trigger_level"] = _round(trigger_level)
+            # The state machine re-arms on the newest pullback bar, so every
+            # ARM moves the trigger (CE above the latest pullback high, PE
+            # below the latest pullback low). Keep the setup-level trigger in
+            # step with the armed node instead of freezing the first pullback,
+            # otherwise the trace reports a trigger the engine never used.
+            phase2["trigger_level"] = _round(trigger_level)
+            armed_gate = _live_gate_snapshot(
+                side,
+                setup["phase1"].get("level"),
+                gate_rows,
+                gate_cfg,
+                observed_at=datetime.now(IST).strftime("%H:%M"),
+            )
+            if armed_gate is not None:
+                setup["phase3_armed"] = armed_gate
         elif kind == "wick":
             phase2["wick"] = {
                 "time": stamp,
@@ -763,6 +824,27 @@ def _sort_key(trace: dict) -> tuple:
     )
 
 
+def _freeze_optional_gate(trace: dict, previous: dict, key: str) -> None:
+    """Keep the first useful breakout/armed OI snapshot across merges.
+
+    A first capture with no usable ladder (``source=none``) may be replaced by
+    a later live read, so a restart or quiet first poll does not permanently
+    lose the comparison. Once a live/late snapshot exists, it is frozen.
+    """
+    previous_gate = previous.get(key)
+    if not isinstance(previous_gate, dict):
+        return
+    current_gate = trace.get(key)
+    current_source = (
+        str(current_gate.get("source") or "") if isinstance(current_gate, dict) else ""
+    )
+    previous_source = str(previous_gate.get("source") or "")
+    if previous_source in {"live", "late_snapshot"}:
+        trace[key] = previous_gate
+    elif current_source not in {"live", "late_snapshot"}:
+        trace[key] = previous_gate
+
+
 def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") -> dict:
     """Merge freshly built traces with the session store.
 
@@ -858,6 +940,8 @@ def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") ->
                         )
                     )
                     trace["gate_locked"] = True
+                _freeze_optional_gate(trace, previous, "phase3_breakout")
+                _freeze_optional_gate(trace, previous, "phase3_armed")
             merged.append(trace)
         for previous in stored:
             if str(previous.get("id")) not in current_ids:

@@ -136,6 +136,21 @@
           </label>
         </div>
         <p class="hint">Zero = no daily limit / no minimum gap. UNKNOWN gate means live OI was unavailable; the message omits the gate block.</p>
+        <div class="tg-field-block tg-early-block">
+          <label class="switch-row tg-master">
+            <input type="checkbox" id="tgEarly" {{ 'checked' if settings.nifty_notify_early_enabled }}>
+            <span>Early setup alerts when Phase 2 becomes ARMED</span>
+          </label>
+          <label class="switch-row tg-master">
+            <input type="checkbox" id="tgLive" {{ 'checked' if settings.nifty_notify_live_enabled }}>
+            <span>Live (intrabar) alerts from the still-forming 5-minute bar</span>
+          </label>
+          <label class="switch-row tg-master">
+            <input type="checkbox" id="tgReclaim" {{ 'checked' if settings.nifty_notify_reclaim_enabled }}>
+            <span>Level-reclaim watch alerts while the bar is still open</span>
+          </label>
+          <p class="hint">Live alerts are deliberately unconfirmed: the forming bar can still close differently. Reclaim alerts fire within seconds of a Phase-1 level cross; ARMED and TRIGGER alerts also use the forming bar so a wick trigger is not five minutes late. A setup whose price is already far from the trigger is suppressed.</p>
+        </div>
       </div>
 
       <div class="panel">
@@ -173,6 +188,10 @@
             <p class="panel-sub">Sample data · not a live alert</p>
           </div>
         </div>
+        <div class="tg-tabs" id="tgTypeTabs">
+          <button class="seg-btn active" type="button" data-tg-type="trigger">Trigger</button>
+          <button class="seg-btn" type="button" data-tg-type="early">Early setup</button>
+        </div>
         <div class="tg-tabs" id="tgStyleTabs">
           <button class="seg-btn active" type="button" data-tg-style="c1">C1</button>
           <button class="seg-btn" type="button" data-tg-style="c2">C2</button>
@@ -182,6 +201,10 @@
           <button class="seg-btn" type="button" data-tg-scenario="pe_block_curated">PE · BLOCK</button>
           <button class="seg-btn" type="button" data-tg-scenario="ce_pass_auto">CE · PASS</button>
           <button class="seg-btn" type="button" data-tg-scenario="ce_unknown_auto">Gate UNKNOWN</button>
+        </div>
+        <div class="tg-tabs tg-scenario-tabs" id="tgEarlyScenarioTabs" hidden>
+          <button class="seg-btn" type="button" data-tg-early-scenario="pe_armed_improving">PE · BLOCK → PASS</button>
+          <button class="seg-btn" type="button" data-tg-early-scenario="ce_armed_improving">CE · BLOCK → BLOCK</button>
         </div>
         <div class="tg-phone">
           <div class="tg-chat-head">
@@ -211,8 +234,8 @@
         <div class="tg-dryrun" id="tgDryRunResult" hidden></div>
         <div class="table-wrap tg-activity-wrap">
           <table class="data-table compact-table">
-            <thead><tr><th>Time</th><th>Side</th><th>Track</th><th>Gate</th><th>Status</th><th>Reason</th></tr></thead>
-            <tbody id="tgActivityBody"><tr><td colspan="6" class="muted">No activity yet today.</td></tr></tbody>
+            <thead><tr><th>Time</th><th>Type</th><th>Side</th><th>Track</th><th>Gate</th><th>Status</th><th>Reason</th></tr></thead>
+            <tbody id="tgActivityBody"><tr><td colspan="7" class="muted">No activity yet today.</td></tr></tbody>
           </table>
         </div>
       </div>

@@ -501,8 +501,9 @@
           <div class="nifty-title-row">
             <h2>Replay Mode Studio</h2>
             <span class="soft-pill violet">Synthetic OI Simulator</span>
+            <span class="soft-pill" id="replayLevelCount">0 Levels Active</span>
           </div>
-          <p class="nifty-card-sub">Backtest candle-by-candle price action &amp; synthetic OI gate triggers</p>
+          <p class="nifty-card-sub">The live desk, replayed candle by candle: Phase-1 Auto / Curated levels, the Phase-2 trigger basis, the Phase-3 OI gate and the paper account all re-run over a historical session. <span class="trace-footnote">Replay OI is a deterministic synthetic ladder, never the live snapshot.</span></p>
         </div>
         <div class="replay-actions">
           <select class="input select compact-select" id="replayScenarioSelect" aria-label="Replay session date">
@@ -522,14 +523,53 @@
 
       <div class="replay-grid">
         <div class="replay-left">
+          <div class="replay-chart-head">
+            <div class="nifty-card-title"><h3>NIFTY 50 · 5-minute replay</h3></div>
+            <div class="chart-style-controls">
+              <div class="segmented small" role="group" aria-label="Replay chart style">
+                <button type="button" class="seg-btn active" data-replay-chart-style="candles">Candles</button>
+                <button type="button" class="seg-btn" data-replay-chart-style="hollow">Hollow</button>
+                <button type="button" class="seg-btn" data-replay-chart-style="area">Area Glow</button>
+              </div>
+              <div class="segmented small" role="group" aria-label="Replay chart overlays">
+                <button type="button" class="seg-btn overlay-sky" data-replay-overlay="vwap">VWAP</button>
+                <button type="button" class="seg-btn overlay-sky" data-replay-overlay="ema20">EMA20</button>
+                <button type="button" class="seg-btn overlay-violet" data-replay-overlay="ema50">EMA50</button>
+                <button type="button" class="seg-btn active overlay-pos" data-replay-overlay="zones">Zones</button>
+                <button type="button" class="seg-btn overlay-info" data-replay-overlay="volume">Vol</button>
+              </div>
+              <button type="button" class="btn btn-sm" id="replayChartReset"><i class="fa-solid fa-maximize"></i> Reset</button>
+            </div>
+          </div>
+
+          <div class="chart-toolrow">
+            <span class="toolrow-label">Tools:</span>
+            <button type="button" class="tool-btn active" data-replay-draw-tool="cursor" aria-pressed="true"><i class="fa-solid fa-mouse-pointer"></i> Select</button>
+            <button type="button" class="tool-btn" data-replay-draw-tool="trend" aria-pressed="false"><i class="fa-solid fa-slash"></i> Trend</button>
+            <button type="button" class="tool-btn" data-replay-draw-tool="hline" aria-pressed="false"><i class="fa-solid fa-grip-lines"></i> H-Line</button>
+            <button type="button" class="tool-btn" data-replay-draw-tool="rect" aria-pressed="false"><i class="fa-regular fa-square"></i> Zone Box</button>
+            <button type="button" class="tool-btn pos" data-replay-draw-tool="long" aria-pressed="false"><i class="fa-solid fa-arrow-trend-up"></i> Long setup</button>
+            <button type="button" class="tool-btn neg" data-replay-draw-tool="short" aria-pressed="false"><i class="fa-solid fa-arrow-trend-down"></i> Short setup</button>
+            <span class="tool-sep"></span>
+            <button type="button" class="icon-btn" id="replayDrawUndo" title="Undo replay drawing" aria-label="Undo replay drawing"><i class="fa-solid fa-rotate-left"></i></button>
+            <button type="button" class="tool-btn neg" id="replayDrawClear"><i class="fa-solid fa-trash-can"></i> Clear</button>
+          </div>
+
           <div class="chart-viewport-box replay-viewport">
             <div class="chart-hud replay-hud">
               <span class="violet">REPLAY</span>
               <span>Bar: <b id="replayBarNum">—</b></span>
               <span>Price: <b class="pos" id="replayPriceNum">—</b></span>
+              <span>O: <b id="replayHudO">—</b></span>
+              <span>H: <b class="pos" id="replayHudH">—</b></span>
+              <span>L: <b class="neg" id="replayHudL">—</b></span>
+              <span>C: <b class="pos" id="replayHudC">—</b></span>
+              <span>Vol: <b class="info" id="replayHudV">—</b></span>
+              <span>Chg: <b class="pos" id="replayHudChg">—</b></span>
             </div>
-            <div class="nifty-chart-host" id="replayChart" role="figure" aria-label="Replay · 5-minute candlestick chart, bar by bar"></div>
+            <div class="nifty-chart-host" id="replayChart" role="figure" aria-label="Replay · 5-minute candlestick chart, bar by bar" aria-describedby="replayChartHint"></div>
           </div>
+          <p class="chart-hint nifty-chart-hint" id="replayChartHint">Drag to pan · scroll to zoom · draw with the same tools as the live desk. The same bar is summarised as text: <span class="chart-ohlc-live" id="replayChartOhlcSummary" role="status" aria-live="polite">latest bar OHLC —</span></p>
 
           <div class="replay-controls">
             <div class="replay-buttons">
@@ -551,85 +591,298 @@
           </div>
         </div>
 
-        <div class="replay-telemetry">
-          <h3>Replay Telemetry</h3>
-          <div class="telemetry-rows">
-            <div><span>Session Scenario:</span><b class="violet" id="telemetryScenario">—</b></div>
-            <div><span>Simulated Time:</span><b class="num" id="telemetryTime">—</b></div>
-            <div><span>Current Price:</span><b class="num pos" id="telemetryPrice">—</b></div>
-            <div><span>CE Gate State:</span><b class="pos" id="telemetryCeGate">—</b></div>
-            <div><span>PE Gate State:</span><b class="warn" id="telemetryPeGate">—</b></div>
-            <div><span>Active Replay Trade:</span><b class="pos" id="telemetryTrade">—</b></div>
+        <div class="replay-right">
+          <div class="replay-telemetry">
+            <h3>Replay Telemetry</h3>
+            <div class="telemetry-rows">
+              <div><span>Session Scenario:</span><b class="violet" id="telemetryScenario">—</b></div>
+              <div><span>Simulated Time:</span><b class="num" id="telemetryTime">—</b></div>
+              <div><span>Current Price:</span><b class="num pos" id="telemetryPrice">—</b></div>
+              <div><span>CE Gate State:</span><b class="pos" id="telemetryCeGate">—</b></div>
+              <div><span>PE Gate State:</span><b class="warn" id="telemetryPeGate">—</b></div>
+              <div><span>Active Replay Trade:</span><b class="pos" id="telemetryTrade">—</b></div>
+            </div>
+            <div class="telemetry-pnl">
+              <span>Simulated Session P&amp;L:</span>
+              <b class="num" id="telemetryPnl">—</b>
+            </div>
           </div>
-          <div class="telemetry-pnl">
-            <span>Simulated Session P&amp;L:</span>
-            <b class="num" id="telemetryPnl">—</b>
+
+          <div class="desk-card nifty-chain-card replay-chain-card">
+            <div class="nifty-card-head">
+              <div>
+                <h3 id="replayChainTitle">Synthetic Option Chain</h3>
+                <p class="nifty-card-sub" id="replayChainExpirySub">— · OI in lakh contracts · Click strike to highlight</p>
+              </div>
+              <span class="soft-pill warn" id="replayChainMaxPainChip">Max Pain: —</span>
+            </div>
+            <div class="chain-scroll">
+              <table class="reference-chain">
+                <thead>
+                  <tr>
+                    <th class="left">CALL OI (Δ)</th>
+                    <th>CALL LTP</th>
+                    <th class="strike-col">STRIKE</th>
+                    <th class="left">PUT LTP</th>
+                    <th class="right">PUT OI (Δ)</th>
+                  </tr>
+                </thead>
+                <tbody id="replayChainTbody">
+                  <tr><td colspan="5" class="chain-empty">Load a replay session to see its synthetic chain.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="chain-footer">
+              <div class="chain-totals">
+                <span class="neg">Total Call OI: <b id="replayChainCallTotal">—</b></span>
+                <span class="muted">PCR: <b class="pos" id="replayChainPcr">—</b></span>
+                <span class="pos">Total Put OI: <b id="replayChainPutTotal">—</b></span>
+              </div>
+              <div class="call-put-bar">
+                <i class="call-bar" id="replayChainRatioCall" style="width:50%"></i>
+                <i class="put-bar" id="replayChainRatioPut" style="width:50%"></i>
+              </div>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- Replay three-phase mirror: the same Phase 1/2/3 readouts as the live desk. -->
+      <!-- Replay three-phase mirror: the same Auto / Curated pipeline as the live desk. -->
       <div class="nifty-phase-grid replay-phase-grid">
-        <div class="desk-card phase-card">
+        <div class="desk-card phase-card phase-card-tracks">
           <div class="phase-card-head">
             <span><i class="phase-dot sky"></i> 01 Levels</span>
-            <span class="phase-meta" id="replayPhaseBuild">Build: —</span>
+            <div class="phase-card-head-right">
+              <div class="track-switch" role="group" aria-label="Replay Phase-1 level tracks">
+                <button type="button" class="track-btn active" id="replayTrackAutoBtn" data-replay-track="auto" aria-pressed="true" title="Use the automatic ladder">AUTO</button>
+                <button type="button" class="track-btn" id="replayTrackCuratedBtn" data-replay-track="curated" aria-pressed="false" title="Use the editable curated ladder">CURATED</button>
+              </div>
+              <button type="button" class="icon-btn track-edit-btn" id="replayLevelEditorBtn" title="Edit replay curated levels" aria-label="Edit replay curated levels" aria-controls="replayLevelEditorCard" aria-expanded="false"><i class="fa-solid fa-pen-to-square"></i></button>
+            </div>
           </div>
-          <div class="phase-body">
-            <div class="phase-line"><span>Nearest Support:</span><b class="pos num" id="replayPhaseSupport">—</b><small id="replayPhaseSupportTag"></small></div>
-            <div class="phase-line"><span>Nearest Resistance:</span><b class="neg num" id="replayPhaseResistance">—</b><small id="replayPhaseResistanceTag"></small></div>
-            <div class="phase-line"><span>Total Phase-1 Levels:</span><b class="num" id="replayPhaseLevelCount">—</b></div>
-            <div class="phase-proximity">
-              <div class="phase-proximity-labels"><span id="replayPhaseSupportLabel">Support</span><span id="replayPhaseResistanceLabel">Resistance</span></div>
-              <div class="proximity-track"><i id="replayPhaseProximityFill"></i><b id="replayPhaseProximityDot"></b></div>
+          <div class="phase-bodies replay-phase-bodies">
+            <div class="phase-body track-panel" data-replay-track-panel="auto">
+              <div class="track-panel-head"><span class="track-badge auto">AUTO</span><span class="phase-meta" id="replayPhaseBuild">Build: —</span></div>
+              <div class="phase-line"><span>Nearest Support:</span><b class="pos num" id="replayPhaseSupport">—</b><small id="replayPhaseSupportTag"></small></div>
+              <div class="phase-line"><span>Nearest Resistance:</span><b class="neg num" id="replayPhaseResistance">—</b><small id="replayPhaseResistanceTag"></small></div>
+              <div class="phase-line"><span>Total Phase-1 Levels:</span><b class="num" id="replayPhaseLevelCount">—</b></div>
+              <div class="phase-proximity">
+                <div class="phase-proximity-labels"><span id="replayPhaseSupportLabel">Support</span><span id="replayPhaseResistanceLabel">Resistance</span></div>
+                <div class="proximity-track"><i id="replayPhaseProximityFill"></i><b id="replayPhaseProximityDot"></b></div>
+              </div>
+            </div>
+            <div class="phase-body track-panel" data-replay-track-panel="curated" hidden>
+              <div class="track-panel-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="replayCuratedPhaseBuild">Build: —</span></div>
+              <div class="phase-line"><span>Nearest Support:</span><b class="pos num" id="replayCuratedPhaseSupport">—</b><small id="replayCuratedPhaseSupportTag"></small></div>
+              <div class="phase-line"><span>Nearest Resistance:</span><b class="neg num" id="replayCuratedPhaseResistance">—</b><small id="replayCuratedPhaseResistanceTag"></small></div>
+              <div class="phase-line"><span>Total Phase-1 Levels:</span><b class="num" id="replayCuratedPhaseLevelCount">—</b></div>
+              <div class="phase-proximity">
+                <div class="phase-proximity-labels"><span id="replayCuratedPhaseSupportLabel">Support</span><span id="replayCuratedPhaseResistanceLabel">Resistance</span></div>
+                <div class="proximity-track"><i id="replayCuratedPhaseProximityFill"></i><b id="replayCuratedPhaseProximityDot"></b></div>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="desk-card phase-card">
+        <div class="desk-card phase-card phase-card-tracks">
           <div class="phase-card-head">
             <span><i class="phase-dot violet"></i> 02 Pattern Trigger</span>
             <div class="phase-card-head-right">
+              <select class="input select compact-select phase-trigger-select" id="replayPhase2Trigger" aria-label="Replay trigger basis" title="Intrabar fires when the wick breaks the pullback level. Bar close waits for the 5-minute candle to close beyond it.">
+                <option value="close" selected>Bar close</option>
+                <option value="intrabar">Intrabar</option>
+              </select>
               <span class="soft-pill" id="replayPhase2Basis">Bar close</span>
-              <span class="soft-pill" id="replayPhase2Status">Waiting</span>
             </div>
           </div>
-          <div class="phase-body">
-            <div class="phase-tile-grid">
-              <div class="phase-tile">
-                <div class="phase-tile-head"><span>CE Setup</span><i class="phase-flag" id="replayPatternCEFlag"></i></div>
-                <b id="replayPatternCEState">Idle</b>
-                <small id="replayPatternCEDetail">No active breakout</small>
+          <div class="phase-bodies replay-phase-bodies">
+            <div class="phase-body track-panel" data-replay-track-panel="auto">
+              <div class="track-panel-head"><span class="track-badge auto">AUTO</span><span class="soft-pill" id="replayPhase2Status">Scanning</span></div>
+              <div class="phase-tile-grid">
+                <div class="phase-tile">
+                  <div class="phase-tile-head"><span>CE Setup</span><i class="phase-flag" id="replayPatternCEFlag"></i></div>
+                  <b id="replayPatternCEState">Idle</b>
+                  <small id="replayPatternCEDetail">No active breakout</small>
+                </div>
+                <div class="phase-tile">
+                  <div class="phase-tile-head"><span>PE Setup</span><i class="phase-flag" id="replayPatternPEFlag"></i></div>
+                  <b id="replayPatternPEState">Idle</b>
+                  <small id="replayPatternPEDetail">No active breakout</small>
+                </div>
               </div>
-              <div class="phase-tile">
-                <div class="phase-tile-head"><span>PE Setup</span><i class="phase-flag" id="replayPatternPEFlag"></i></div>
-                <b id="replayPatternPEState">Idle</b>
-                <small id="replayPatternPEDetail">No active breakout</small>
+            </div>
+            <div class="phase-body track-panel" data-replay-track-panel="curated" hidden>
+              <div class="track-panel-head"><span class="track-badge curated">CURATED</span><span class="soft-pill" id="replayCuratedPhase2Status">Scanning</span></div>
+              <div class="phase-tile-grid">
+                <div class="phase-tile">
+                  <div class="phase-tile-head"><span>CE Setup</span><i class="phase-flag" id="replayCuratedPatternCEFlag"></i></div>
+                  <b id="replayCuratedPatternCEState">Idle</b>
+                  <small id="replayCuratedPatternCEDetail">No active breakout</small>
+                </div>
+                <div class="phase-tile">
+                  <div class="phase-tile-head"><span>PE Setup</span><i class="phase-flag" id="replayCuratedPatternPEFlag"></i></div>
+                  <b id="replayCuratedPatternPEState">Idle</b>
+                  <small id="replayCuratedPatternPEDetail">No active breakout</small>
+                </div>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="desk-card phase-card">
+        <div class="desk-card phase-card phase-card-tracks">
           <div class="phase-card-head">
             <span><i class="phase-dot amber"></i> 03 OI Gate Validation</span>
             <div class="phase-card-head-right">
-              <span class="phase-meta" id="replayPhaseGateScope">—</span>
+              <select class="input select compact-select phase-trigger-select" id="replayPhase3Select" aria-label="Replay OI gate threshold" title="Minimum OI difference in lakh contracts for the gate to pass.">
+                <option value="12" selected>12L</option>
+                <option value="15">15L</option>
+              </select>
               <span class="soft-pill warn" id="replayPhase3Threshold">—</span>
               <span class="phase-meta accent" id="replayPhasePcr">PCR: —</span>
             </div>
           </div>
-          <div class="phase-body">
-            <div class="phase-tile-grid">
-              <div class="phase-tile">
-                <div class="phase-tile-head"><span>CE Gate State</span><i class="phase-flag" id="replayGateCEFlag"></i></div>
-                <b id="replayGateCEState">WAITING</b>
-                <small id="replayGateCEDetail">—</small>
+          <div class="phase-bodies replay-phase-bodies">
+            <div class="phase-body track-panel" data-replay-track-panel="auto">
+              <div class="track-panel-head"><span class="track-badge auto">AUTO</span><span class="phase-meta" id="replayPhaseGateScope">—</span></div>
+              <div class="phase-tile-grid">
+                <div class="phase-tile">
+                  <div class="phase-tile-head"><span>CE Gate State</span><i class="phase-flag" id="replayGateCEFlag"></i></div>
+                  <b id="replayGateCEState">WAITING</b>
+                  <small id="replayGateCEDetail">—</small>
+                </div>
+                <div class="phase-tile">
+                  <div class="phase-tile-head"><span>PE Gate State</span><i class="phase-flag" id="replayGatePEFlag"></i></div>
+                  <b id="replayGatePEState">WAITING</b>
+                  <small id="replayGatePEDetail">—</small>
+                </div>
               </div>
-              <div class="phase-tile">
-                <div class="phase-tile-head"><span>PE Gate State</span><i class="phase-flag" id="replayGatePEFlag"></i></div>
-                <b id="replayGatePEState">WAITING</b>
-                <small id="replayGatePEDetail">—</small>
+            </div>
+            <div class="phase-body track-panel" data-replay-track-panel="curated" hidden>
+              <div class="track-panel-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="replayCuratedPhaseGateScope">—</span></div>
+              <div class="phase-tile-grid">
+                <div class="phase-tile">
+                  <div class="phase-tile-head"><span>CE Gate State</span><i class="phase-flag" id="replayCuratedGateCEFlag"></i></div>
+                  <b id="replayCuratedGateCEState">WAITING</b>
+                  <small id="replayCuratedGateCEDetail">—</small>
+                </div>
+                <div class="phase-tile">
+                  <div class="phase-tile-head"><span>PE Gate State</span><i class="phase-flag" id="replayCuratedGatePEFlag"></i></div>
+                  <b id="replayCuratedGatePEState">WAITING</b>
+                  <small id="replayCuratedGatePEDetail">—</small>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Replay Phase-1 level editor (curated track for the replay session) -->
+      <div class="desk-card level-editor-card replay-level-editor-card" id="replayLevelEditorCard" hidden>
+        <div class="phase-card-head level-editor-head">
+          <div>
+            <div class="nifty-title-row">
+              <h2>Phase 1 · Replay Level Editor</h2>
+              <span class="soft-pill" id="replayLevelEditorRevision">rev 0</span>
+              <span class="soft-pill violet" id="replayLevelEditorSeeded">Not seeded</span>
+            </div>
+            <p class="nifty-card-sub">Edit the curated ladder for the replayed session only: lock, re-price, add and remove levels, then replay the same session against them. The Auto ladder is read-only.</p>
+          </div>
+          <div class="setup-trace-actions">
+            <button type="button" class="btn btn-sm" id="replayLevelSyncBtn"><i class="fa-solid fa-arrows-rotate"></i> Sync from auto</button>
+            <button type="button" class="btn btn-sm" id="replayLevelResetBtn"><i class="fa-solid fa-rotate-left"></i> Reset</button>
+            <button type="button" class="icon-btn" id="replayLevelEditorClose" aria-label="Close replay level editor"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+        </div>
+        <div class="level-editor-grid">
+          <div class="level-column level-column-auto">
+            <div class="level-column-head"><span class="track-badge auto">AUTO</span><span class="phase-meta" id="replayAutoLevelMeta">—</span></div>
+            <div class="level-list" id="replayAutoLevelList"><div class="event-empty">Open the editor to load levels…</div></div>
+          </div>
+          <div class="level-column level-column-curated">
+            <div class="level-column-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="replayCuratedLevelMeta">—</span></div>
+            <div class="level-list" id="replayCuratedLevelList"><div class="event-empty">Curated levels are not seeded yet.</div></div>
+            <form class="level-add-row" id="replayLevelAddForm">
+              <input class="input level-price-input" id="replayLevelAddPrice" type="number" step="0.05" min="1" placeholder="Add price" aria-label="New replay level price">
+              <input class="input level-tag-input" id="replayLevelAddTag" type="text" maxlength="8" placeholder="TAG" aria-label="New replay level tag">
+              <button class="btn btn-sm" type="submit"><i class="fa-solid fa-plus"></i> Add</button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- Replay Phase event log + paper simulation, same two cards as the live desk. -->
+      <div class="nifty-bottom-grid replay-bottom-grid">
+        <div class="desk-card event-card">
+          <div class="phase-card-head">
+            <h2>Replay Phase Event Log</h2>
+            <div class="event-filters">
+              <select class="input select compact-select track-filter" id="replayEventTrackFilter" aria-label="Replay event track filter">
+                <option value="all">All tracks</option>
+                <option value="auto">Auto</option>
+                <option value="curated">Curated</option>
+              </select>
+              <button type="button" class="event-filter active" data-replay-event-filter="all">All</button>
+              <button type="button" class="event-filter" data-replay-event-filter="breakout">Breakouts</button>
+              <button type="button" class="event-filter" data-replay-event-filter="armed">Armed</button>
+              <button type="button" class="event-filter" data-replay-event-filter="trigger">Triggers</button>
+              <button type="button" class="event-filter" data-replay-event-filter="gate">Gates</button>
+            </div>
+          </div>
+          <div class="phase-log-stack" id="replayEventLogContainer">
+            <details class="phase-log">
+              <summary>
+                <span class="phase-log-title"><i class="phase-dot sky"></i> 01 Levels</span>
+                <span class="phase-log-right"><span class="phase-log-meta" id="replayPhaseLogMeta1">No events</span><i class="fa-solid fa-chevron-right phase-log-caret"></i></span>
+              </summary>
+              <div class="event-log" id="replayPhaseLog1"><div class="event-empty">Load a replay session to see its events.</div></div>
+            </details>
+            <details class="phase-log">
+              <summary>
+                <span class="phase-log-title"><i class="phase-dot violet"></i> 02 Pattern Trigger</span>
+                <span class="phase-log-right"><span class="phase-log-meta" id="replayPhaseLogMeta2">No events</span><i class="fa-solid fa-chevron-right phase-log-caret"></i></span>
+              </summary>
+              <div class="event-log" id="replayPhaseLog2"><div class="event-empty">Load a replay session to see its events.</div></div>
+            </details>
+            <details class="phase-log">
+              <summary>
+                <span class="phase-log-title"><i class="phase-dot amber"></i> 03 OI Gate</span>
+                <span class="phase-log-right"><span class="phase-log-meta" id="replayPhaseLogMeta3">No events</span><i class="fa-solid fa-chevron-right phase-log-caret"></i></span>
+              </summary>
+              <div class="event-log" id="replayPhaseLog3"><div class="event-empty">Load a replay session to see its events.</div></div>
+            </details>
+          </div>
+        </div>
+
+        <div class="desk-card paper-card">
+          <div class="phase-card-head">
+            <h2>Replay Paper Simulation</h2>
+            <span class="soft-pill" id="replayPaperPnlChip">P&amp;L: —</span>
+          </div>
+          <div class="paper-tracks replay-paper-tracks">
+            <div class="paper-track" data-replay-paper-track="auto">
+              <div class="track-panel-head"><span class="track-badge auto">AUTO</span><span class="phase-meta" id="replayPaperAutoR">—</span></div>
+              <div class="paper-kpis">
+                <div class="paper-kpi"><span>Open Trade</span><b id="replayPaperOpen">—</b></div>
+                <div class="paper-kpi"><span>Realised R</span><b id="replayPaperRealized">—</b></div>
+                <div class="paper-kpi"><span>Closed Trades</span><b id="replayPaperClosed">—</b></div>
+              </div>
+              <div id="replayPaperRecent"></div>
+              <div class="paper-equity">
+                <span>Equity Curve (R-Multiples)</span>
+                <div class="paper-equity-box" id="replayPaperEquity"></div>
+              </div>
+            </div>
+            <div class="paper-track" data-replay-paper-track="curated" hidden>
+              <div class="track-panel-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="replayCuratedPaperR">—</span></div>
+              <div class="paper-kpis">
+                <div class="paper-kpi"><span>Open Trade</span><b id="replayCuratedPaperOpen">—</b></div>
+                <div class="paper-kpi"><span>Realised R</span><b id="replayCuratedPaperRealized">—</b></div>
+                <div class="paper-kpi"><span>Closed Trades</span><b id="replayCuratedPaperClosed">—</b></div>
+              </div>
+              <div id="replayCuratedPaperRecent"></div>
+              <div class="paper-equity">
+                <span>Equity Curve (R-Multiples)</span>
+                <div class="paper-equity-box" id="replayCuratedPaperEquity"></div>
               </div>
             </div>
           </div>
@@ -649,6 +902,11 @@
           <div class="setup-trace-actions">
             <span class="soft-pill violet trace-focus-chip" id="replayTraceFocusChip" hidden>—</span>
             <button type="button" class="btn btn-sm" id="replayTraceClearBtn" hidden><i class="fa-solid fa-xmark"></i> Clear view</button>
+            <select class="input select compact-select" id="replayTraceTrackFilter" aria-label="Replay trace track filter">
+              <option value="all">All tracks</option>
+              <option value="auto">Auto</option>
+              <option value="curated">Curated</option>
+            </select>
             <select class="input select compact-select" id="replayTraceFilter" aria-label="Replay trace filter">
               <option value="all">All results</option>
               <option value="pass">Passed</option>

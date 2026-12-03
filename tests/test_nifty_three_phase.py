@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import sys
+from datetime import date
 from pathlib import Path
 
 if sys.platform == "win32":
@@ -544,6 +545,224 @@ def test_cooldown_blocks_back_to_back_signals():
     print("✅ test_cooldown_blocks_back_to_back_signals PASSED")
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Per-level cooldown: one level's trigger never freezes another level
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def make_ladder(prices: list[float], *, close: float = 100.0) -> n3.Ladder:
+    """A deterministic ladder override holding exactly the given levels."""
+    return n3.Ladder(
+        levels=[
+            n3.Level(
+                price=float(price),
+                tag="WM",
+                depth=2,
+                touches=5,
+                major=True,
+            )
+            for price in prices
+        ],
+        aux=[],
+        close=float(close),
+        built_at=pd.Timestamp("2026-12-03 09:15:00", tz=IST),
+        tree_count=0,
+        anchors=n3.Anchors(300.0, 200.0, 120.0, 80.0, 110.0, 90.0),
+    )
+
+
+def test_per_level_cooldown_keeps_a_second_level_alive():
+    """Dec 3 repro: the 09:35 PE cools 25,776.55 only.
+
+    The 25,646 breakdown at 09:50 must still arm, pull back at 09:55 and
+    trigger at 10:00 even though 25,776.55 was triggered five bars earlier.
+    """
+    rows = [
+        (25779.85, 25820.00, 25754.65, 25776.55),  # 09:15
+        (25778.75, 25791.95, 25723.10, 25727.05),  # 09:20 breakdown 25,776.55
+        (25729.65, 25764.95, 25726.50, 25764.40),  # 09:25 pullback
+        (25766.65, 25785.10, 25751.60, 25753.90),  # 09:30
+        (25756.00, 25760.45, 25711.95, 25717.40),  # 09:35 trigger -> cool 25,776.55
+        (25720.05, 25726.85, 25676.65, 25687.75),  # 09:40
+        (25690.70, 25706.40, 25646.20, 25655.15),  # 09:45
+        (25656.15, 25656.20, 25622.25, 25624.15),  # 09:50 breakdown 25,646
+        (25627.15, 25661.30, 25622.20, 25653.30),  # 09:55 pullback
+        (25654.75, 25654.75, 25606.85, 25611.20),  # 10:00 trigger
+    ]
+    day = date(2026, 12, 3)
+    pattern = n3.simulate_patterns(
+        make_candles(rows, start="2026-12-03 09:15:00"),
+        base_config(cooldown_bars=5),
+        track_states=True,
+        ladder_overrides={day: make_ladder([25_646.0, 25_776.55])},
+    )
+    pe = [signal for signal in pattern.signals if signal.side == n3.PE]
+    assert [signal.signal_time.strftime("%H:%M") for signal in pe] == [
+        "09:35",
+        "10:00",
+    ], pe
+    assert math.isclose(pe[0].level, 25_776.55)
+    assert math.isclose(pe[1].level, 25_646.0)
+    assert pe[1].breakout_idx == 7, "the 09:50 breakdown must open the setup"
+    assert pe[1].pullback_idx == 8
+    assert math.isclose(pe[1].entry, 25_611.20)
+    assert math.isclose(pe[1].stop, 25_666.30)
+    assert pattern.states[7].pe_event["kind"] == "breakout"
+    assert math.isclose(pattern.states[7].pe_event["level"], 25_646.0)
+    print("✅ test_per_level_cooldown_keeps_a_second_level_alive PASSED")
+
+
+def test_same_level_cooldown_suppresses_then_releases():
+    """A second setup on the *same* level waits for cooldown_bars."""
+    ce_rows = [
+        (99.0, 100.0, 98.0, 99.5),      # 09:15
+        (99.5, 104.0, 99.0, 103.5),     # 09:20 breakout
+        (103.5, 104.0, 101.0, 101.5),   # 09:25 pullback
+        (101.5, 105.6, 101.2, 105.5),   # 09:30 trigger -> cool until bar 8
+        (105.5, 106.0, 100.0, 100.2),   # 09:35 back below the level
+        (100.2, 104.5, 100.0, 104.0),   # 09:40 breakout inside cooldown
+        (104.0, 105.0, 99.5, 99.8),     # 09:45 back below
+        (99.8, 103.9, 99.6, 103.8),     # 09:50 breakout inside cooldown
+        (103.8, 104.2, 99.9, 100.1),    # 09:55 back below
+        (100.1, 104.6, 100.0, 104.2),   # 10:00 breakout allowed
+        (104.2, 104.6, 101.0, 101.4),   # 10:05 pullback
+        (101.4, 106.0, 101.2, 105.8),   # 10:10 trigger
+    ]
+    pe_rows = [
+        (101.0, 102.0, 100.0, 100.5),   # 09:15
+        (100.5, 101.0, 96.0, 96.5),     # 09:20 breakdown
+        (96.5, 99.0, 96.2, 98.5),       # 09:25 pullback
+        (98.5, 98.8, 94.6, 94.8),       # 09:30 trigger -> cool until bar 8
+        (94.8, 95.0, 99.0, 98.9),       # 09:35 back above the level
+        (98.9, 99.5, 96.0, 96.2),       # 09:40 breakdown inside cooldown
+        (96.2, 98.0, 95.0, 97.9),       # 09:45 back above
+        (97.9, 98.5, 95.5, 95.8),       # 09:50 breakdown inside cooldown
+        (95.8, 96.5, 99.0, 98.7),       # 09:55 back above
+        (98.7, 99.0, 96.5, 96.7),       # 10:00 breakdown allowed
+        (96.7, 98.2, 96.4, 98.0),       # 10:05 pullback
+        (98.0, 98.3, 94.2, 94.4),       # 10:10 trigger
+    ]
+    ce_pattern = n3.simulate_patterns(
+        make_candles(ce_rows), base_config(cooldown_bars=5), track_states=True
+    )
+    ce = [signal for signal in ce_pattern.signals if signal.side == n3.CE]
+    assert [signal.signal_idx for signal in ce] == [3, 11], ce
+    assert ce_pattern.states[5].ce_event is None, "09:40 is still cooling"
+    assert ce_pattern.states[7].ce_event is None, "09:50 is still cooling"
+
+    pe_pattern = n3.simulate_patterns(
+        make_candles(pe_rows), base_config(cooldown_bars=5), track_states=True
+    )
+    pe = [signal for signal in pe_pattern.signals if signal.side == n3.PE]
+    assert [signal.signal_idx for signal in pe] == [3, 11], pe
+    assert pe_pattern.states[5].pe_event is None, "09:40 is still cooling"
+    assert pe_pattern.states[7].pe_event is None, "09:50 is still cooling"
+    print("✅ test_same_level_cooldown_suppresses_then_releases PASSED")
+
+
+def test_multi_level_candle_skips_the_cooling_extreme():
+    """A candle crossing two levels arms the eligible one, not the cool one."""
+    rows = [
+        (106.00, 106.50, 105.50, 106.00),  # 09:15
+        (106.00, 106.20, 95.50, 96.00),    # 09:20 breakdown of 100 only
+        (96.00, 99.50, 95.80, 98.50),      # 09:25 pullback
+        (98.50, 98.80, 94.20, 94.50),      # 09:30 trigger on 100 -> cooling
+        (94.50, 108.60, 94.40, 108.00),    # 09:35 rally above both levels
+        (108.00, 108.20, 96.00, 96.20),    # 09:40 breaks 110 *and* 100
+    ]
+    pattern = n3.simulate_patterns(
+        make_candles(rows, start="2026-12-03 09:15:00"),
+        base_config(cooldown_bars=5),
+        track_states=True,
+        ladder_overrides={date(2026, 12, 3): make_ladder([100.0, 110.0])},
+    )
+    pe = [signal for signal in pattern.signals if signal.side == n3.PE]
+    assert len(pe) == 1, pe
+    assert math.isclose(pe[0].level, 100.0)
+    event = pattern.states[5].pe_event
+    assert event is not None and event["kind"] == "breakout"
+    assert math.isclose(event["level"], 110.0), "the cooling 100 level must be skipped"
+    print("✅ test_multi_level_candle_skips_the_cooling_extreme PASSED")
+
+
+def test_oi_blocked_trigger_arms_no_cooldown():
+    """A Phase-3 block is not a trade: it must not cool the level down."""
+    rows = [
+        (99.0, 100.0, 98.0, 99.5),      # 09:15
+        (99.5, 104.0, 99.0, 103.5),     # 09:20 breakout
+        (103.5, 104.0, 101.0, 101.5),   # 09:25 pullback
+        (101.5, 105.6, 101.2, 105.5),   # 09:30 trigger -> OI BLOCK
+        (105.5, 106.0, 100.0, 100.2),   # 09:35 back below
+        (100.2, 104.5, 100.0, 104.0),   # 09:40 fresh breakout must be seen
+        (104.0, 104.2, 101.0, 101.4),   # 09:45 pullback
+        (101.4, 106.0, 101.2, 105.8),   # 09:50 trigger -> OI BLOCK again
+    ]
+    cfg = base_config(
+        cooldown_bars=5,
+        oi_mode=n3.OI_MODE_LADDER,
+        oi_ladder="100:10:10",
+        oi_threshold=12.0,
+    )
+    pattern = n3.simulate_patterns(make_candles(rows), cfg, track_states=True)
+    assert pattern.signals == [], pattern.signals
+    assert pattern.blocked_ce == 2, "both attempts must reach the gate"
+    assert pattern.states[3].ce_event["kind"] == "blocked"
+    assert pattern.states[5].ce_event["kind"] == "breakout"
+    print("✅ test_oi_blocked_trigger_arms_no_cooldown PASSED")
+
+
+def test_min_risk_rejection_arms_no_cooldown():
+    """A trigger rejected by ``min_risk_pts`` must not cool the level down."""
+    rows = [
+        (99.0, 100.0, 98.0, 99.5),      # 09:15
+        (99.5, 104.0, 99.0, 103.5),     # 09:20 breakout
+        (104.0, 104.2, 104.0, 103.5),   # 09:25 tight red pullback
+        (103.5, 105.6, 103.2, 105.5),   # 09:30 trigger, risk 6.5 < 10
+        (105.5, 106.0, 100.0, 100.2),   # 09:35 back below
+        (100.2, 104.5, 100.0, 104.0),   # 09:40 fresh breakout must be seen
+    ]
+    pattern = n3.simulate_patterns(
+        make_candles(rows),
+        base_config(cooldown_bars=5, min_risk_pts=10.0),
+        track_states=True,
+    )
+    assert pattern.signals == [], pattern.signals
+    rejected = pattern.states[3].ce_event
+    assert rejected is not None and rejected["kind"] == "blocked"
+    assert "risk" in rejected["reason"]
+    assert pattern.states[5].ce_event["kind"] == "breakout"
+    print("✅ test_min_risk_rejection_arms_no_cooldown PASSED")
+
+
+def test_cooldown_resets_on_a_new_session():
+    """The per-level cooldown maps must not leak into the next trading day."""
+    day_one = make_candles(
+        [
+            (99.0, 100.0, 98.0, 99.5),
+            (99.5, 104.0, 99.0, 103.5),    # 09:20 breakout
+            (103.5, 104.0, 101.0, 101.5),  # 09:25 pullback
+            (101.5, 105.6, 101.2, 105.5),  # 09:30 trigger -> cooldown past EOD
+            (105.5, 106.0, 104.0, 105.0),
+        ],
+        start="2026-11-16 09:15:00",
+    )
+    day_two = make_candles(
+        [
+            (99.0, 100.0, 98.0, 99.5),
+            (99.5, 104.0, 99.0, 103.5),    # 09:20 breakout on the new day
+            (103.5, 104.0, 101.0, 101.5),  # 09:25 pullback
+            (101.5, 105.6, 101.2, 105.5),  # 09:30 trigger
+        ],
+        start="2026-11-17 09:15:00",
+    )
+    frame = pd.concat([day_one, day_two], ignore_index=True)
+    pattern = n3.simulate_patterns(frame, base_config(cooldown_bars=5), track_states=True)
+    ce = [signal for signal in pattern.signals if signal.side == n3.CE]
+    assert [signal.signal_idx for signal in ce] == [3, 8], ce
+    assert pattern.states[6].ce_event["kind"] == "breakout"
+    print("✅ test_cooldown_resets_on_a_new_session PASSED")
+
+
 def test_require_retest():
     """A pullback that stays far above the level fails the retest filter."""
     rows = [
@@ -1001,6 +1220,12 @@ if __name__ == "__main__":
         test_breakout_invalidation,
         test_session_filter_blocks_entries,
         test_cooldown_blocks_back_to_back_signals,
+        test_per_level_cooldown_keeps_a_second_level_alive,
+        test_same_level_cooldown_suppresses_then_releases,
+        test_multi_level_candle_skips_the_cooling_extreme,
+        test_oi_blocked_trigger_arms_no_cooldown,
+        test_min_risk_rejection_arms_no_cooldown,
+        test_cooldown_resets_on_a_new_session,
         test_require_retest,
         test_same_bar_stop_wins,
         test_gap_through_stop_fills_at_open,

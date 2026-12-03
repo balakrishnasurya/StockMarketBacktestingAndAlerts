@@ -77,6 +77,29 @@ def test_nifty_replay_route(client, fake_nifty):
     assert payload["session"] == "2026-11-20"
 
 
+def test_nifty_replay_route_forwards_the_desk_knobs(client, monkeypatch):
+    captured: dict = {}
+
+    def fake_replay(**kwargs):
+        captured.update(kwargs)
+        return {"ok": True, "bars": [], "steps": [], "session": None}
+
+    monkeypatch.setattr(nifty_desk, "replay_payload", fake_replay)
+    response = client.get(
+        "/api/nifty/replay?session=2026-11-20&character=trend_up"
+        "&scenario=shock&trigger=intrabar&oi_threshold=15&tracks=auto,curated"
+    )
+    assert response.status_code == 200
+    assert captured == {
+        "session_date": "2026-11-20",
+        "character": "trend_up",
+        "scenario": "shock",
+        "trigger_basis": "intrabar",
+        "oi_threshold": "15",
+        "tracks": "auto,curated",
+    }
+
+
 def test_nifty_live_route_passes_trigger_basis(client, fake_nifty, monkeypatch):
     captured = {}
 
@@ -205,7 +228,7 @@ def fake_levels(monkeypatch, isolated_state):
         ),
     )
 
-    def fake_context(session_date=None, spot=None, force=False):
+    def fake_context(session_date=None, spot=None, force=False, source="live"):
         return {
             "ok": True,
             "session": "2026-11-30",
@@ -216,6 +239,39 @@ def fake_levels(monkeypatch, isolated_state):
 
     monkeypatch.setattr(nifty_desk, "levels_context", fake_context)
     return ladder
+
+
+def test_levels_route_forwards_the_replay_source(client, fake_levels, monkeypatch):
+    captured: dict = {}
+
+    def fake_context(session_date=None, spot=None, force=False, source="live"):
+        captured.update(session_date=session_date, source=source)
+        return {
+            "ok": True,
+            "session": "2026-11-30",
+            "ladder": fake_levels,
+            "spot": 25_600.0,
+            "source": "cache",
+        }
+
+    monkeypatch.setattr(nifty_desk, "levels_context", fake_context)
+    response = client.get("/api/nifty/levels?session=2026-11-30&source=replay")
+    assert response.status_code == 200
+    assert captured == {"session_date": "2026-11-30", "source": "replay"}
+
+    captured.clear()
+    added = client.post(
+        "/api/nifty/levels/add",
+        json={
+            "session": "2026-11-30",
+            "source": "replay",
+            "price": 25_650.0,
+            "tag": "UI",
+        },
+    )
+    assert added.status_code == 200, added.get_json()
+    assert captured == {"session_date": "2026-11-30", "source": "replay"}
+    assert added.get_json()["levels_state"]["counts"]["manual"] == 1
 
 
 def test_levels_routes_seed_lock_edit_add(client, fake_levels):

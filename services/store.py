@@ -57,6 +57,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "nifty_notify_cooldown_minutes": 0,
     "nifty_notify_style": "c1",
     "nifty_notify_include_footer": False,
+    "nifty_notify_early_enabled": True,
+    "nifty_notify_live_enabled": True,
+    "nifty_notify_reclaim_enabled": True,
     "nifty_notify_paused_until": None,
 }
 
@@ -165,6 +168,15 @@ def _apply_notify_settings(settings: dict) -> None:
     )
     settings["nifty_notify_include_footer"] = bool(
         settings.get("nifty_notify_include_footer")
+    )
+    settings["nifty_notify_early_enabled"] = bool(
+        settings.get("nifty_notify_early_enabled", True)
+    )
+    settings["nifty_notify_live_enabled"] = bool(
+        settings.get("nifty_notify_live_enabled", True)
+    )
+    settings["nifty_notify_reclaim_enabled"] = bool(
+        settings.get("nifty_notify_reclaim_enabled", True)
     )
     paused = settings.get("nifty_notify_paused_until")
     if paused:

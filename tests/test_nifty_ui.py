@@ -38,6 +38,67 @@ REPLAY_IDS = (    "replayPhaseBuild",
     "replayTraceFilter",
     "replayTraceCsvBtn",
     "replayTraceList",
+    "replayTraceTrackFilter",
+)
+
+# Replay now mirrors the live desk's interactive controls end to end: Phase-1
+# tracks + level editor, Phase-2 basis, Phase-3 gate, chart head/tools, option
+# chain, paper account and phase event log.
+REPLAY_PARITY_IDS = (
+    "replayTrackAutoBtn",
+    "replayTrackCuratedBtn",
+    "replayLevelEditorBtn",
+    "replayLevelEditorCard",
+    "replayLevelEditorRevision",
+    "replayLevelEditorSeeded",
+    "replayLevelSyncBtn",
+    "replayLevelResetBtn",
+    "replayLevelEditorClose",
+    "replayAutoLevelMeta",
+    "replayAutoLevelList",
+    "replayCuratedLevelMeta",
+    "replayCuratedLevelList",
+    "replayLevelAddForm",
+    "replayLevelAddPrice",
+    "replayLevelAddTag",
+    "replayPhase2Trigger",
+    "replayPhase3Select",
+    "replayCuratedPhaseBuild",
+    "replayCuratedPhaseSupport",
+    "replayCuratedPhaseResistance",
+    "replayCuratedPhaseLevelCount",
+    "replayCuratedPhaseProximityDot",
+    "replayCuratedPhase2Status",
+    "replayCuratedPatternCEState",
+    "replayCuratedPatternPEDetail",
+    "replayCuratedPhaseGateScope",
+    "replayCuratedGateCEState",
+    "replayCuratedGatePEDetail",
+    "replayLevelCount",
+    "replayChartReset",
+    "replayHudO",
+    "replayHudChg",
+    "replayChartOhlcSummary",
+    "replayChainTitle",
+    "replayChainTbody",
+    "replayChainCallTotal",
+    "replayChainPcr",
+    "replayChainRatioCall",
+    "replayEventTrackFilter",
+    "replayPhaseLog1",
+    "replayPhaseLog2",
+    "replayPhaseLog3",
+    "replayPhaseLogMeta1",
+    "replayPaperPnlChip",
+    "replayPaperAutoR",
+    "replayPaperOpen",
+    "replayPaperRealized",
+    "replayPaperClosed",
+    "replayPaperRecent",
+    "replayPaperEquity",
+    "replayCuratedPaperR",
+    "replayCuratedPaperOpen",
+    "replayCuratedPaperRecent",
 )
 
 
@@ -45,11 +106,19 @@ def test_nifty_page_has_replay_phase_panels_and_trace_log(client):
     response = client.get("/?page=nifty")
     assert response.status_code == 200
     html = response.data.decode("utf-8")
-    for element_id in REPLAY_IDS:
+    for element_id in REPLAY_IDS + REPLAY_PARITY_IDS:
         assert html.count(f'id="{element_id}"') == 1, element_id
     assert "Replay Setup Trace Log" in html
     assert "Bar close" in html
     assert "View jumps the replay to the setup's completion bar" in html
+    # The replay desk carries the same Auto / Curated track panels and paper
+    # accounts as the live desk, plus the Phase-1 custom-level input.
+    assert html.count('data-replay-track-panel="auto"') == 3
+    assert html.count('data-replay-track-panel="curated"') == 3
+    assert html.count('data-replay-paper-track="auto"') == 1
+    assert html.count('data-replay-paper-track="curated"') == 1
+    assert "Replay Level Editor" in html
+    assert "Add price" in html
 
 
 def test_nifty_trace_header_has_focus_controls(client):
@@ -164,6 +233,34 @@ def test_dashboard_wires_two_tracks_and_level_editor():
         "traceTrackFilter",
         "payload.zoneLevels",
         "primaryTrack",
+    ):
+        assert snippet in script, snippet
+
+
+def test_dashboard_wires_replay_parity():
+    script = _script()
+    for snippet in (
+        "replayTracks",
+        "toggleReplayTrack",
+        "syncReplayTrackControls",
+        "toggleReplayLevelEditor",
+        "renderReplayLevelsState",
+        "postReplayLevels",
+        "handleReplayLevelListClick",
+        "handleReplayLevelPriceChange",
+        "source: 'replay'",
+        "renderReplayChain",
+        "renderReplayPaper",
+        "renderReplayEvents",
+        "renderEventBuckets",
+        "replayPhase2Trigger",
+        "replayPhase3Select",
+        "replayChartStyle",
+        "replayDrawingTool",
+        "drawingNamespace: 'replay'",
+        "tracks: (this.replayTracks.length ? this.replayTracks : ['auto']).join(',')",
+        "oi_threshold: String(this.replayOiThreshold",
+        "trigger: this.replayTriggerBasis",
     ):
         assert snippet in script, snippet
 
@@ -292,11 +389,16 @@ def test_nifty_drawing_tool_buttons_do_not_toggle_off():
     assert "Drawing.setTool(tool === 'zone' ? 'rect' : tool);" not in script
 
 
-def test_nifty_replay_chart_is_read_only_with_own_drawing_key():
+def test_nifty_replay_chart_uses_the_live_tools_in_its_own_namespace():
     script = _script()
+    # Read-only charts still reject pointer input…
     assert "if (ctx.config.showDrawings === false) return;" in script
-    assert "return config.showDrawings === false ? `${base}.replay` : base;" in script
     assert "const drawable = ctx.config.showDrawings !== false;" in script
+    # …while the replay mirror now enables the same drawing tools under its own
+    # localStorage namespace (a historical session must not share live strokes).
+    assert "if (config.drawingNamespace) return `${base}.${config.drawingNamespace}`;" in script
+    assert "drawingNamespace: 'replay'," in script
+    assert "showDrawings: true,\n          drawingNamespace: 'replay'," in script
 
 
 def test_nifty_local_storage_access_is_guarded():
@@ -402,7 +504,9 @@ def test_nifty_replay_telemetry_shows_the_scenario():
     # The replay transport carries a scenario state (default 'mixed')…
     assert "replayScenario: 'mixed'," in script
     assert "const scenario = this.readReplayScenario();" in script
-    assert "new URLSearchParams({ session: sessionDate, character, scenario })" in script
+    assert "const params = new URLSearchParams({" in script
+    assert "trigger: this.replayTriggerBasis === 'intrabar' ? 'intrabar' : 'close'," in script
+    assert "tracks: (this.replayTracks.length ? this.replayTracks : ['auto']).join(',')," in script
     # …and the telemetry row shows the payload scenario label *and* the date.
     assert "[scenarioLabel, sessionLabel].filter(Boolean).join(' · ')" in script
     assert "const scenarioLabel = replayScenarioLabel(this.replay, this.options || this.replay.options);" in script
@@ -462,8 +566,10 @@ def test_replay_scenario_picker_only_offers_server_accepted_scenarios(client):
 
 def test_nifty_single_track_collapses_the_paper_grid():
     script = _script()
-    assert "$$('.paper-tracks').forEach((tracks) => {" in script
+    assert "$$('.paper-tracks:not(.replay-paper-tracks)').forEach((tracks) => {" in script
     assert "tracks.classList.toggle('single-track', active.length === 1);" in script
+    # The replay mirror has its own collapse driven by its own track state.
+    assert "$$('.replay-paper-tracks').forEach((tracks) => {" in script
 
 
 def test_nifty_scrubber_exposes_value_text():

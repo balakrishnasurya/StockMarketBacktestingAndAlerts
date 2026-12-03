@@ -34,7 +34,9 @@ def test_config_route_returns_page_model_without_secrets(
     ).issubset(body)
     assert body["telegram"]["configured"] is True
     assert body["settings"]["nifty_notify_style"] == "c1"
+    assert body["settings"]["nifty_notify_early_enabled"] is True
     assert len(body["previews"]) >= 9
+    assert len(body["early_previews"]) == 2
     text = response.get_data(as_text=True)
     assert "SUPER-SECRET" not in text
     assert "99887766" not in text
@@ -56,11 +58,13 @@ def test_config_route_saves_valid_notification_rules(client, isolated_state):
             "nifty_notify_cooldown_minutes": 2,
             "nifty_telegram_enabled": False,
             "nifty_notify_include_footer": True,
+            "nifty_notify_early_enabled": False,
         },
     )
     assert response.status_code == 200
     config = response.get_json()["config"]
     settings = config["settings"]
+    assert settings["nifty_notify_early_enabled"] is False
     assert settings["nifty_notify_sides"] == ["pe"]
     assert settings["nifty_notify_gate_outcomes"] == ["block"]
     assert settings["nifty_notify_style"] == "c2"
@@ -111,6 +115,35 @@ def test_preview_route_renders_styles_and_scenarios(client, isolated_state):
         item for item in unknown["messages"] if item["scenario"] == "ce_unknown_auto"
     )
     assert "OI gate" not in gate_unknown["html"]
+
+
+def test_early_preview_and_sample_routes(client, isolated_state, monkeypatch):
+    preview = client.get("/api/telegram/preview?kind=early")
+    assert preview.status_code == 200
+    body = preview.get_json()
+    assert body["kind"] == "early"
+    assert len(body["messages"]) == 2
+    pe = next(
+        item for item in body["messages"] if item["scenario"] == "pe_armed_improving"
+    )
+    assert "NIFTY PE · ARMED" in pe["html"]
+    assert "Put 14.79L · Call 18.20L" in pe["html"]
+    assert "diff 12.80L" in pe["html"]
+
+    sent = []
+
+    def fake_send(text, *, kind="alert", **kwargs):
+        sent.append({"text": text, "kind": kind})
+        return {"ok": True, "message_id": 8, "error": None}
+
+    monkeypatch.setattr(telegram, "send_message", fake_send)
+    response = client.post(
+        "/api/telegram/sample",
+        json={"kind": "early", "scenario": "pe_armed_improving"},
+    )
+    assert response.status_code == 200
+    assert response.get_json()["ok"] is True
+    assert sent and "NIFTY PE · ARMED" in sent[0]["text"]
 
 
 def test_sample_route_sends_without_touching_state(client, isolated_state, monkeypatch):
@@ -181,6 +214,9 @@ def test_telegram_page_renders_controls(client, isolated_state):
         "tgTrack",
         "tgSide",
         "tgGate",
+        "tgEarly",
+        "tgTypeTabs",
+        "tgEarlyScenarioTabs",
         "tgDryRunBtn",
         "tgPauseBtn",
         "Telegram Alerts",
@@ -191,3 +227,37 @@ def test_telegram_page_renders_controls(client, isolated_state):
 def test_validation_helper_rejects_unknown_keys():
     _, error = telegram_service.validate_patch({"nifty_notify_typo": True})
     assert error and "Unknown setting" in error
+
+
+def test_live_alert_settings_default_on_and_patchable(client, isolated_state):
+    config = client.get("/api/telegram/config").get_json()
+    settings = config["settings"]
+    assert settings["nifty_notify_live_enabled"] is True
+    assert settings["nifty_notify_reclaim_enabled"] is True
+
+    response = client.post(
+        "/api/telegram/config",
+        json={
+            "nifty_notify_live_enabled": False,
+            "nifty_notify_reclaim_enabled": False,
+        },
+    )
+    assert response.status_code == 200
+    saved = response.get_json()["config"]["settings"]
+    assert saved["nifty_notify_live_enabled"] is False
+    assert saved["nifty_notify_reclaim_enabled"] is False
+
+    from services.store import load_settings
+
+    assert load_settings()["nifty_notify_live_enabled"] is False
+    assert load_settings()["nifty_notify_reclaim_enabled"] is False
+
+    status = client.get("/api/telegram/config").get_json()["status"]["notifier"]
+    assert status["live_enabled"] is False
+    assert status["reclaim_enabled"] is False
+
+
+def test_telegram_page_renders_live_alert_switches(client, isolated_state):
+    html = client.get("/?page=telegram").get_data(as_text=True)
+    assert 'id="tgLive"' in html
+    assert 'id="tgReclaim"' in html

@@ -495,7 +495,141 @@ def test_replay_options_lists_choices(monkeypatch):
     assert all(item["label"] for item in options["scenarios"])
 
 
-def test_replay_payload_steps_match_bars(monkeypatch):
+def test_replay_honours_the_trigger_basis_and_oi_threshold(monkeypatch):
+    """The replay desk exposes the same Phase-2 basis and Phase-3 gate knobs."""
+    frame = _synthetic_days(days=6, seed=151)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+
+    close_payload = desk.replay_payload(session_date=None, trigger_basis="close")
+    assert close_payload["ok"] is True, close_payload.get("error")
+    assert close_payload["trigger"]["basis"] == "close"
+    assert close_payload["oi_gate"]["threshold"] == 12.0
+    assert close_payload["traces"]["trigger_basis"] == "close"
+    assert close_payload["steps"][0]["phases"]["phase3"]["ce"]["threshold"] == 12.0
+
+    intrabar = desk.replay_payload(
+        session_date=close_payload["session"],
+        trigger_basis="intrabar",
+        oi_threshold=15,
+    )
+    assert intrabar["ok"] is True, intrabar.get("error")
+    assert intrabar["trigger"]["basis"] == "intrabar"
+    assert intrabar["oi_gate"]["threshold"] == 15.0
+    assert intrabar["traces"]["trigger_basis"] == "intrabar"
+    assert intrabar["traces"]["oi_threshold"] == 15.0
+    assert intrabar["steps"][0]["phases"]["phase3"]["ce"]["threshold"] == 15.0
+    # The basis is part of the trace identity, not just a display label.
+    assert intrabar["steps"][0]["phases"]["phase2"]["ce"]["state"] in {
+        "idle",
+        "breakout",
+        "armed",
+        "triggered",
+        "blocked",
+        "expired",
+        "invalidated",
+    }
+    _assert_json_safe(intrabar)
+
+
+def test_replay_curated_track_uses_the_session_level_store(monkeypatch):
+    """Curated edits made for a replay session reach its Phase-1 ladder."""
+    frame = _synthetic_days(days=6, seed=157)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    day = frame["timestamp"].iloc[-1].date()
+    auto = desk._auto_ladder_for(frame, day)
+    assert auto is not None
+    seeded = levels_mod.seed_session(day, auto, force=True)
+    assert seeded["ok"] is True, seeded.get("error")
+    before = levels_mod.levels_state(day, auto, float(auto.close))
+    added_price = float(auto.close) + 250.0
+    added = levels_mod.add_level(
+        day, added_price, tag="MY", spot=float(auto.close)
+    )
+    assert added["ok"] is True, added.get("error")
+
+    payload = desk.replay_payload(day.isoformat(), tracks="curated")
+    assert payload["ok"] is True, payload.get("error")
+    assert payload["tracks"]["enabled"] == ["curated"]
+    assert payload["tracks"]["curated"]["levels"]["count"] == before["curated"]["count"] + 1
+    assert payload["tracks"]["curated"]["trace_counts"] == payload["traces"]["by_variant"]["curated"]
+    last = payload["steps"][-1]
+    assert last["tracks"]["curated"]["level_count"] == before["curated"]["count"] + 1
+    assert any(
+        level["origin"] == "manual"
+        and abs(level["price"] - added_price) < 0.01
+        for level in last["levels"]
+    )
+    # A curated-only request never reports (or runs) the Auto track.
+    assert "auto" not in payload["tracks"]
+    _assert_json_safe(payload)
+
+
+def test_replay_defaults_to_auto_without_reading_the_level_settings(monkeypatch):
+    """Opening replay must not seed a curated ladder just because live uses one."""
+    frame = _synthetic_days(days=6, seed=167)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    monkeypatch.setattr(
+        desk, "load_settings", lambda: {"nifty_level_tracks": ["curated"]}
+    )
+    payload = desk.replay_payload()
+    assert payload["ok"] is True, payload.get("error")
+    assert payload["tracks"]["enabled"] == ["auto"]
+    assert "curated" not in payload["tracks"]
+    assert set(payload["steps"][-1]["tracks"]) == {"auto"}
+    _assert_json_safe(payload)
+
+
+def test_replay_curated_track_degrades_when_the_level_store_is_corrupt(
+    monkeypatch, caplog
+):
+    """A corrupt level store costs the replay its curated track, never the run."""
+    frame = _synthetic_days(days=6, seed=173)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    levels_mod.LEVELS_STORE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    levels_mod.LEVELS_STORE_FILE.write_text("{ not valid json", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="services.nifty_desk"):
+        payload = desk.replay_payload(tracks="auto,curated")
+
+    assert payload["ok"] is True, payload.get("error")
+    assert payload["tracks"]["enabled"] == ["auto"]
+    assert "curated" not in payload["tracks"]
+    assert set(payload["steps"][-1]["tracks"]) == {"auto"}
+    assert payload["traces"]["by_variant"].keys() == {"auto"}
+    _assert_json_safe(payload)
+
+
+def test_levels_context_replay_anchors_the_band_to_that_session(monkeypatch):
+    """A historical editor session validates prices against its own close."""
+    frame = _synthetic_days(days=6, seed=163)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    day = frame["timestamp"].iloc[2].date()
+    day_rows = frame[frame["timestamp"].dt.date == day]
+    day_close = float(day_rows["close"].iloc[-1])
+    live_close = float(frame["close"].iloc[-1])
+    assert abs(day_close - live_close) > 5.0
+
+    context = desk.levels_context(session_date=day.isoformat(), source="replay")
+    assert context["ok"] is True, context.get("error")
+    assert context["session"] == day.isoformat()
+    assert context["spot"] == pytest.approx(day_close, abs=0.01)
+
+    seeded = levels_mod.seed_session(day, context["ladder"], force=True)
+    assert seeded["ok"] is True
+    accepted = levels_mod.add_level(
+        day, day_close + 40.0, tag="HIST", spot=context["spot"]
+    )
+    assert accepted["ok"] is True, accepted.get("error")
+    # The level store keeps the historical session separate from today.
+    state = levels_mod.levels_state(day, context["ladder"], context["spot"])
+    assert state["session"] == day.isoformat()
+    assert any(
+        abs(item["price"] - (day_close + 40.0)) < 0.01
+        for item in state["curated"]["items"]
+    )
+
+
+
     frame = _synthetic_days(days=12, seed=13)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
 
@@ -593,7 +727,11 @@ def test_replay_payload_steps_match_bars(monkeypatch):
                 "text",
                 "phase",
                 "status",
+                "variant",
+                "level",
+                "price",
             }
+            assert event["variant"] in {"auto", "curated"}
             assert event["phase"] in {1, 2, 3}
             assert event["kind"] in {
                 "levels",
@@ -1805,4 +1943,169 @@ def test_fetch_backoff_does_not_label_yesterdays_frame_as_live(monkeypatch):
     assert second["ticker"]["candle_source"] == "cache"
     assert second["ticker"]["candle_as_of"].startswith(yesterday.isoformat())
     assert second["ticker"]["candle_stale"] is True
+
+
+# ── Intrabar preview (forming 5-minute bar) ──────────────────────────────
+
+
+class _FrozenDatetime(datetime):
+    """datetime with a fixed now() so preview tests never depend on the clock."""
+
+    frozen = datetime(2026, 12, 3, 10, 1, 12, tzinfo=IST)
+
+    @classmethod
+    def now(cls, tz=None):
+        value = cls.frozen
+        return value.astimezone(tz) if tz is not None else value
+
+
+def _frozen_clock(monkeypatch) -> datetime:
+    monkeypatch.setattr(desk, "datetime", _FrozenDatetime)
+    return _FrozenDatetime.frozen
+
+
+def _crafted_level(price: float) -> Level:
+    return Level(
+        price=float(price),
+        tag="MAN",
+        depth=-1,
+        touches=0,
+        major=False,
+        id=f"m|{int(price)}",
+        source="curated",
+        origin="manual",
+        locked=True,
+    )
+
+
+def _preview_frame(*, armed: bool, level: float = 25_005.0) -> pd.DataFrame:
+    """Two sessions of 5-minute bars; the last bar is still forming at 10:00.
+
+    ``armed=False``: the forming bar reclaims ``level`` (preview breakout).
+    ``armed=True``: the 09:55 bar reclaims it and the forming 10:00 bar is the
+    red pullback (preview armed).
+    """
+    rows: list[list] = []
+    prev_start = pd.Timestamp("2026-12-02 09:15:00", tz=IST)
+    for bar in range(75):
+        ts = prev_start + pd.Timedelta(minutes=5 * bar)
+        rows.append([ts, level - 20, level - 16, level - 24, level - 20])
+    start = pd.Timestamp("2026-12-03 09:15:00", tz=IST)
+    for bar in range(8):  # 09:15 .. 09:50 closed bars below the level
+        ts = start + pd.Timedelta(minutes=5 * bar)
+        rows.append([ts, level - 20, level - 16, level - 24, level - 20])
+    if armed:
+        rows.append(
+            [
+                pd.Timestamp("2026-12-03 09:55:00", tz=IST),
+                level - 20,
+                level + 15,
+                level - 22,
+                level + 13,
+            ]
+        )
+        rows.append(
+            [
+                pd.Timestamp("2026-12-03 10:00:00", tz=IST),
+                level + 13,
+                level + 16,
+                level + 3,
+                level + 7,
+            ]
+        )
+    else:
+        rows.append(
+            [
+                pd.Timestamp("2026-12-03 09:55:00", tz=IST),
+                level - 20,
+                level - 16,
+                level - 24,
+                level - 20,
+            ]
+        )
+        rows.append(
+            [
+                pd.Timestamp("2026-12-03 10:00:00", tz=IST),
+                level - 20,
+                level + 8,
+                level - 25,
+                level + 7,
+            ]
+        )
+    frame = pd.DataFrame(
+        rows, columns=["timestamp", "open", "high", "low", "close"]
+    )
+    frame["volume"] = 0.0
+    return prepare_candles(frame)
+
+
+def _preview_payload(monkeypatch, *, armed: bool, preview: bool = True) -> dict:
+    frame = _preview_frame(armed=armed)
+    ladder = Ladder(
+        levels=[_crafted_level(25_005.0)],
+        aux=[],
+        close=float(frame["close"].iloc[-1]),
+        built_at="09:15",
+        tree_count=1,
+        anchors=None,
+    )
+    _frozen_clock(monkeypatch)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    monkeypatch.setattr(desk, "_market_open", lambda now=None: True)
+    monkeypatch.setattr(levels_mod, "curated_ladder", lambda session, auto: ladder)
+    monkeypatch.setattr(levels_mod, "current_revision", lambda: 1)
+    monkeypatch.setattr(levels_mod, "levels_state", lambda *a, **k: {})
+    return desk.live_payload(
+        trigger_basis="intrabar", preview=preview, tracks=["curated"]
+    )
+
+
+def test_live_payload_preview_is_off_by_default(monkeypatch):
+    payload = _preview_payload(monkeypatch, armed=False, preview=False)
+    assert payload["preview"] is None
+    _assert_json_safe(payload)
+
+
+def test_live_payload_preview_exposes_forming_breakout(monkeypatch):
+    payload = _preview_payload(monkeypatch, armed=False)
+    _assert_json_safe(payload)
+    preview = payload["preview"]
+    assert preview["ok"] is True
+    assert preview["forming"]["time"] == "10:00"
+    assert preview["forming"]["open"] == pytest.approx(24_985.0)
+    assert preview["engine"]["brk_buf"] == pytest.approx(3.0)
+    assert preview["forming"]["progress"] == pytest.approx(0.24, abs=0.01)
+    assert len(preview["items"]) == 1
+    item = preview["items"][0]
+    assert item["forming"] == "breakout"
+    assert item["forming_of"] == "10:00"
+    assert item["phase2"]["breakout"]["level"] == pytest.approx(25_005.0)
+    assert item["phase2"]["armed"] is None
+    assert item["observed_at"]
+    track = preview["tracks"]["curated"]
+    assert track["phase2_raw"]["ce"]["state"] == 1
+    assert track["phase2_raw"]["ce"]["level"] == pytest.approx(25_005.0)
+    events = track["events"]
+    assert [(e["kind"], e["side"]) for e in events] == [("breakout", "CE")]
+    # The closed-bar trace list must not smuggle the forming bar in.
+    assert all(not item.get("forming") for item in payload["traces"]["items"])
+
+
+def test_live_payload_preview_exposes_forming_armed(monkeypatch):
+    payload = _preview_payload(monkeypatch, armed=True)
+    _assert_json_safe(payload)
+    preview = payload["preview"]
+    assert len(preview["items"]) == 1
+    item = preview["items"][0]
+    assert item["forming"] == "armed"
+    armed = item["phase2"]["armed"]
+    assert armed["time"] == "10:00"
+    assert armed["pullback"] == pytest.approx(25_021.0)
+    assert armed["trigger_level"] == pytest.approx(25_022.0)
+    raw = preview["tracks"]["curated"]["phase2_raw"]["ce"]
+    assert raw["state"] == 2
+    assert raw["pb_high"] == pytest.approx(25_021.0)
+    assert raw["pb_low"] == pytest.approx(25_008.0)
+    phase2 = preview["tracks"]["curated"]["phase2"]
+    assert phase2["ce"]["state"] == "armed"
 

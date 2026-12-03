@@ -1,6 +1,7 @@
 """Offline tests for NIFTY Live Desk trigger notifications."""
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from datetime import datetime, timedelta
@@ -13,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from config import IST  # noqa: E402
-from services import nifty_notifier, telegram  # noqa: E402
+from services import nifty_notifier, telegram, telegram_preview  # noqa: E402
 
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
@@ -853,6 +854,156 @@ def test_status_reports_today_activity(notify_env, monkeypatch):
     assert status["events"][0]["reason"] == "side_filter"
 
 
+def _early_now() -> datetime:
+    return datetime(2026, 12, 2, 14, 26, tzinfo=IST)
+
+
+def test_early_extract_requires_oi_improvement_in_trade_direction():
+    payload = telegram_preview.sample_payload("pe_armed_improving")
+    setups = nifty_notifier.extract_early_setups(payload, now=_early_now())
+    assert len(setups) == 1
+    assert setups[0]["side"] == "PE"
+    assert setups[0]["diff_breakout"] == pytest.approx(3.41)
+    assert setups[0]["diff_armed"] == pytest.approx(12.80)
+    assert setups[0]["diff_delta"] == pytest.approx(9.39)
+
+    weaker = telegram_preview.sample_payload("pe_armed_improving")
+    weaker["traces"]["items"][0]["phase3_armed"]["diff"] = 2.0
+    assert nifty_notifier.extract_early_setups(weaker, now=_early_now()) == []
+
+    negative = telegram_preview.sample_payload("pe_armed_improving")
+    negative["traces"]["items"][0]["phase3_armed"]["diff"] = -1.0
+    assert nifty_notifier.extract_early_setups(negative, now=_early_now()) == []
+
+
+def test_early_ticket_has_levels_and_put_call_oi_without_plan():
+    payload = telegram_preview.sample_payload("pe_armed_improving")
+    setup = nifty_notifier.extract_early_setups(payload, now=_early_now())[0]
+    text = nifty_notifier.format_early_setup(setup, payload)
+    assert "NIFTY PE · ARMED" in text
+    assert "Breakout 25,648.00" in text
+    assert "Pullback 25,640.20" in text
+    assert "Trigger  25,639.20" in text
+    assert "OI @ breakout" in text
+    assert "diff 3.41L" in text
+    assert "Put 14.79L · Call 18.20L" in text
+    assert "OI now" in text
+    assert "diff 12.80L" in text
+    assert "(+9.39L)" in text
+    assert "Put 13.30L · Call 26.10L" in text
+    assert "BLOCK → PASS · improving" in text
+    assert "Spot 25,642.10" in text
+    assert "14:25 IST" in text
+    assert "14:20–14:25 bar" in text
+    assert "waiting for trigger" in text
+    # No trade plan in the early alert.
+    assert "Stop" not in text
+    assert "Target" not in text
+    assert "R:R" not in text
+
+
+def test_early_check_sends_one_armed_alert_and_records_activity(notify_env):
+    payload = telegram_preview.sample_payload("pe_armed_improving")
+    recorder = Recorder()
+    result = nifty_notifier.check(
+        now=_early_now(), payload=payload, send=recorder
+    )
+    assert result["ok"] is True
+    assert result["early_candidates"] == 1
+    assert result["early_sent"] == 1
+    assert len(recorder.sent) == 1
+    assert "NIFTY PE · ARMED" in recorder.sent[0]
+
+    status = nifty_notifier.status()
+    assert status["today"]["early_sent"] == 1
+    early_event = next(
+        event for event in status["events"] if event.get("kind") == "early"
+    )
+    assert early_event["status"] == "sent"
+
+    again = nifty_notifier.check(now=_early_now(), payload=payload, send=recorder)
+    assert again["early_sent"] == 0
+    assert len(recorder.sent) == 1
+
+
+def test_early_disabled_sends_nothing(notify_env, monkeypatch):
+    monkeypatch.setattr(
+        nifty_notifier,
+        "load_settings",
+        lambda: {**BASE_NOTIFY_SETTINGS, "nifty_notify_early_enabled": False},
+    )
+    payload = telegram_preview.sample_payload("pe_armed_improving")
+    recorder = Recorder()
+    result = nifty_notifier.check(
+        now=_early_now(), payload=payload, send=recorder
+    )
+    assert result["early_sent"] == 0
+    assert recorder.sent == []
+
+
+def test_early_stale_setup_is_not_sent(notify_env):
+    payload = telegram_preview.sample_payload("pe_armed_improving")
+    recorder = Recorder()
+    late = datetime(2026, 12, 2, 14, 45, tzinfo=IST)
+    result = nifty_notifier.check(now=late, payload=payload, send=recorder)
+    assert result["early_sent"] == 0
+    assert result["early_stale"] == 1
+    assert recorder.sent == []
+
+
+def test_early_alert_does_not_consume_trigger_budget_or_block_trigger(
+    notify_env, monkeypatch
+):
+    monkeypatch.setattr(
+        nifty_notifier,
+        "load_settings",
+        lambda: {**BASE_NOTIFY_SETTINGS, "nifty_notify_max_per_day": 1},
+    )
+    recorder = Recorder()
+    early_payload = telegram_preview.sample_payload("pe_armed_improving")
+    early = nifty_notifier.check(
+        now=_early_now(), payload=early_payload, send=recorder
+    )
+    assert early["early_sent"] == 1
+
+    # A trigger on a later bar must still be delivered: early alerts do not
+    # count against the trigger daily cap.
+    trigger_payload = live_payload(
+        session="2026-12-02",
+        events=[trigger_event("PE", "14:30", price=25_632.10, level=25_648.0)],
+        traces=[trace_item("PE", "14:30", entry=25_632.10, gate="PASS")],
+    )
+    later = nifty_notifier.check(
+        now=datetime(2026, 12, 2, 14, 36, tzinfo=IST),
+        payload=trigger_payload,
+        send=recorder,
+    )
+    assert later["sent"] == 1
+    assert len(recorder.sent) == 2
+
+
+def test_early_duplicate_policy_prefers_curated(notify_env):
+    payload = telegram_preview.sample_payload("pe_armed_improving")
+    item = payload["traces"]["items"][0]
+    auto = json.loads(json.dumps(item))
+    auto["id"] = "auto-copy"
+    auto["variant"] = "auto"
+    payload["traces"]["items"].append(auto)
+    payload["tracks"]["enabled"] = ["curated", "auto"]
+    payload["tracks"]["auto"] = {
+        "variant": "auto",
+        "signals": [],
+        "phases": {"phase3": {"pe": auto["phase3_armed"]}},
+    }
+    recorder = Recorder()
+    result = nifty_notifier.check(
+        now=_early_now(), payload=payload, send=recorder
+    )
+    assert result["early_sent"] == 1
+    assert result["early_suppressed"].get("duplicate_prefer_curated") == 1
+    assert "Curated" in recorder.sent[0]
+
+
 def test_state_write_failure_is_reported(notify_env, monkeypatch, caplog):
     """S2: a failed state write is logged and surfaced, not swallowed."""
     now = datetime(2026, 11, 29, 10, 36, tzinfo=IST)
@@ -867,3 +1018,521 @@ def test_state_write_failure_is_reported(notify_env, monkeypatch, caplog):
     assert result["ok"] is False
     assert "Could not save notification state" in result["error"]
     assert "nifty_telegram_state.json" in caplog.text
+
+
+# ── Intrabar preview alerts (forming 5-minute bar) ───────────────────────
+
+PREVIEW_SESSION = "2026-12-03"
+PREVIEW_ENGINE = {
+    "brk_buf": 3.0,
+    "max_break_dist": 80.0,
+    "trig_buf": 1.0,
+    "inval_buf": 5.0,
+    "pb_tol": 40.0,
+    "retest_dist": 15.0,
+    "require_retest": False,
+    "max_wait_pb": 6,
+}
+
+
+def preview_gate(
+    gate: str = "BLOCK",
+    diff: float = 2.8,
+    observed: str = "10:00",
+    *,
+    strike: float = 25_650.0,
+    threshold: float = 12.0,
+) -> dict:
+    return {
+        "gate": gate,
+        "passed": gate == "PASS",
+        "available": True,
+        "strike": strike,
+        "diff": diff,
+        "threshold": threshold,
+        "put_oi": 30.6,
+        "call_oi": 27.8,
+        "pcr": 0.701,
+        "reason": "test",
+        "source": "live",
+        "observed_at": observed,
+    }
+
+
+def not_reached_gate() -> dict:
+    return {
+        "gate": "NOT_REACHED",
+        "passed": None,
+        "available": None,
+        "strike": None,
+        "diff": None,
+        "threshold": 12.0,
+        "put_oi": None,
+        "call_oi": None,
+        "pcr": None,
+        "reason": "Phase 2 did not trigger",
+        "source": "none",
+        "observed_at": "",
+    }
+
+
+def preview_payload(
+    *,
+    items=None,
+    tracks=None,
+    spot: float = 25_652.10,
+    forming: dict | None = None,
+) -> dict:
+    payload = live_payload(session=PREVIEW_SESSION, basis="intrabar", spot=spot)
+    payload["generated_at"] = "2026-12-03T10:00:31+05:30"
+    payload["preview"] = {
+        "ok": True,
+        "session_date": PREVIEW_SESSION,
+        "basis": "intrabar",
+        "forming": forming
+        or {
+            "time": "10:00",
+            "epoch": 1796292000,
+            "open": 25_654.75,
+            "high": 25_654.75,
+            "low": 25_606.85,
+            "close": 25_611.2,
+            "observed_at": "2026-12-03T10:00:31+05:30",
+            "progress": 0.1,
+        },
+        "observed_at": "2026-12-03T10:00:31+05:30",
+        "engine": dict(PREVIEW_ENGINE),
+        "tracks": tracks or {},
+        "items": items or [],
+        "counts": {},
+    }
+    return payload
+
+
+def reclaim_item(
+    *,
+    side: str = "CE",
+    variant: str = "curated",
+    level: float = 25_646.0,
+    bar: str = "10:00",
+    gate: str = "BLOCK",
+    diff: float = 2.8,
+) -> dict:
+    return {
+        "id": f"CUR-{PREVIEW_SESSION}-{side}-{bar.replace(':', '')}-01-{int(level)}",
+        "date": PREVIEW_SESSION,
+        "session_date": PREVIEW_SESSION,
+        "side": side,
+        "variant": variant,
+        "forming": "breakout",
+        "forming_of": bar,
+        "observed_at": "2026-12-03T10:00:31+05:30",
+        "phase1": {"level": level, "tag": "MAN", "kind": "resistance"},
+        "phase2": {
+            "breakout": {"time": bar, "level": level, "bar": 9, "epoch": 1},
+            "armed": None,
+            "wick": None,
+            "trigger": None,
+            "end": None,
+            "outcome": "pending",
+            "trigger_level": None,
+            "events": [],
+        },
+        "phase3_breakout": preview_gate(gate, diff, bar),
+        "phase3": not_reached_gate(),
+    }
+
+
+def forming_armed_item(
+    *,
+    side: str = "CE",
+    variant: str = "curated",
+    level: float = 25_646.0,
+    breakout_time: str = "09:55",
+    armed_time: str = "10:00",
+    pullback: float = 25_654.75,
+    trigger_level: float = 25_655.75,
+    breakout_diff: float = 2.8,
+    armed_diff: float = 3.22,
+    pb_low: float = 25_628.5,
+    pb_high: float = 25_654.75,
+) -> dict:
+    return {
+        "id": f"CUR-{PREVIEW_SESSION}-{side}-{breakout_time.replace(':', '')}-02-{int(level)}",
+        "date": PREVIEW_SESSION,
+        "session_date": PREVIEW_SESSION,
+        "side": side,
+        "variant": variant,
+        "forming": "armed",
+        "forming_of": armed_time,
+        "observed_at": "2026-12-03T10:00:31+05:30",
+        "phase1": {"level": level, "tag": "MAN", "kind": "resistance"},
+        "phase2": {
+            "breakout": {"time": breakout_time, "level": level, "bar": 8, "epoch": 1},
+            "armed": {
+                "time": armed_time,
+                "pullback": pullback,
+                "trigger_level": trigger_level,
+                "bar": 9,
+                "epoch": 2,
+            },
+            "trigger": None,
+            "end": None,
+            "outcome": "pending",
+            "trigger_level": trigger_level,
+            "events": [],
+        },
+        "phase3_breakout": preview_gate(
+            "BLOCK", breakout_diff, breakout_time
+        ),
+        "phase3_armed": preview_gate("BLOCK", armed_diff, armed_time),
+        "phase3": not_reached_gate(),
+        "preview_state": {"pb_low": pb_low, "pb_high": pb_high},
+    }
+
+
+def forming_trigger_item(
+    *,
+    side: str = "PE",
+    variant: str = "curated",
+    level: float = 25_646.0,
+    bar: str = "10:30",
+    entry: float = 25_593.30,
+) -> dict:
+    return {
+        "id": f"CUR-{PREVIEW_SESSION}-{side}-{bar.replace(':', '')}-03-{int(level)}",
+        "date": PREVIEW_SESSION,
+        "session_date": PREVIEW_SESSION,
+        "side": side,
+        "variant": variant,
+        "forming": "trigger",
+        "forming_of": bar,
+        "observed_at": "2026-12-03T10:30:31+05:30",
+        "phase1": {"level": level, "tag": "MAN", "kind": "support"},
+        "phase2": {
+            "breakout": {"time": "10:00", "level": level, "bar": 9, "epoch": 1},
+            "armed": {
+                "time": "10:25",
+                "pullback": 25_594.30,
+                "trigger_level": 25_593.30,
+                "bar": 14,
+                "epoch": 2,
+            },
+            "trigger": {"time": bar, "entry": entry, "bar": 15, "epoch": 3},
+            "end": None,
+            "outcome": "triggered",
+            "trigger_level": 25_593.30,
+            "events": [],
+        },
+        "phase3_breakout": preview_gate("BLOCK", 2.8, "10:00"),
+        "phase3_armed": preview_gate("BLOCK", 7.32, "10:26"),
+        "phase3": preview_gate("BLOCK", 7.32, "10:30"),
+        "paper": {
+            "entry": entry,
+            "stop": 25_633.65,
+            "target": 25_540.03,
+            "r": 0.0,
+            "reason": "end_of_data",
+            "state": "open",
+        },
+    }
+
+
+def forming_armed_tracks(
+    *,
+    side: str = "CE",
+    variant: str = "curated",
+    pb_low: float = 25_628.5,
+    pb_high: float = 25_654.75,
+) -> dict:
+    return {
+        variant: {
+            "variant": variant,
+            "forming": {"time": "10:00"},
+            "events": [],
+            "phase2": {},
+            "phase2_raw": {
+                side.lower(): {
+                    "state": 2,
+                    "level": 25_646.0,
+                    "pb_high": pb_high,
+                    "pb_low": pb_low,
+                },
+                ("pe" if side == "CE" else "ce"): {
+                    "state": 0,
+                    "level": None,
+                    "pb_high": None,
+                    "pb_low": None,
+                },
+            },
+            "signals": [],
+            "items": [],
+        }
+    }
+
+
+def _reclaim_forming() -> dict:
+    return {
+        "time": "10:00",
+        "epoch": 1796292000,
+        "open": 25_627.15,
+        "high": 25_659.30,
+        "low": 25_622.20,
+        "close": 25_659.30,
+        "observed_at": "2026-12-03T10:00:31+05:30",
+        "progress": 0.1,
+    }
+
+
+def test_extract_reclaim_setups_from_forming_breakout():
+    payload = preview_payload(items=[reclaim_item()], forming=_reclaim_forming())
+    setups = nifty_notifier.extract_reclaim_setups(
+        payload, now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST)
+    )
+    assert len(setups) == 1
+    setup = setups[0]
+    assert setup["side"] == "CE"
+    assert setup["level"] == pytest.approx(25_646.0)
+    assert setup["spot"] == pytest.approx(25_652.10)
+    assert setup["distance"] == pytest.approx(6.10)
+    assert setup["gate"] == "BLOCK"
+    assert setup["bar_time"] == "10:00"
+    assert nifty_notifier._reclaim_key(setup).startswith("reclaim|")
+
+
+def test_extract_reclaim_setups_requires_price_on_reclaimed_side():
+    payload = preview_payload(
+        items=[reclaim_item()], spot=25_600.0, forming=_reclaim_forming()
+    )
+    assert (
+        nifty_notifier.extract_reclaim_setups(
+            payload, now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST)
+        )
+        == []
+    )
+
+
+def test_extract_reclaim_setups_rejects_gap_through_open():
+    payload = preview_payload(items=[reclaim_item()], forming=_reclaim_forming())
+    payload["preview"]["forming"]["open"] = 25_651.0  # opened above level + buf
+    assert (
+        nifty_notifier.extract_reclaim_setups(
+            payload, now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST)
+        )
+        == []
+    )
+
+
+def test_reclaim_check_sends_one_message_and_dedupes(notify_env):
+    now = datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST)
+    payload = preview_payload(items=[reclaim_item()], forming=_reclaim_forming())
+    recorder = Recorder()
+    result = nifty_notifier.check(now=now, payload=payload, send=recorder)
+    assert result["ok"] is True
+    assert result["reclaim_candidates"] == 1
+    assert result["reclaim_sent"] == 1
+    assert len(recorder.sent) == 1
+    text = recorder.sent[0]
+    assert "NIFTY CE · 25,646.00 RECLAIMED" in text
+    assert "25,652.10" in text
+    assert "live 10:00 bar" in text
+    assert "BLOCK · strike 25,650 · diff 2.80L" in text
+
+    again = nifty_notifier.check(now=now, payload=payload, send=recorder)
+    assert again["reclaim_sent"] == 0
+    assert len(recorder.sent) == 1
+    status = nifty_notifier.status()
+    assert status["today"]["reclaim_sent"] == 1
+    assert status["live_enabled"] is True
+    assert status["reclaim_enabled"] is True
+
+
+def test_reclaim_suppressed_when_oi_is_against(notify_env):
+    # A CE reclaim with the OI diff negative (puts unwinding) fights the trade
+    # direction: show it as suppressed, not as an early alert.
+    payload = preview_payload(
+        items=[reclaim_item(gate="BLOCK", diff=-3.22)],
+        forming=_reclaim_forming(),
+    )
+    recorder = Recorder()
+    result = nifty_notifier.check(
+        now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST),
+        payload=payload,
+        send=recorder,
+    )
+    assert result["reclaim_sent"] == 0
+    assert result["reclaim_suppressed"].get("oi_against") == 1
+    assert recorder.sent == []
+
+
+def test_reclaim_disabled_sends_nothing(notify_env, monkeypatch):
+    monkeypatch.setattr(
+        nifty_notifier,
+        "load_settings",
+        lambda: {**BASE_NOTIFY_SETTINGS, "nifty_notify_reclaim_enabled": False},
+    )
+    payload = preview_payload(items=[reclaim_item()], forming=_reclaim_forming())
+    recorder = Recorder()
+    result = nifty_notifier.check(
+        now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST),
+        payload=payload,
+        send=recorder,
+    )
+    assert result["reclaim_candidates"] == 0
+    assert result["reclaim_sent"] == 0
+    assert recorder.sent == []
+
+
+def test_forming_armed_alert_fires_from_live_bar(notify_env):
+    now = datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST)
+    payload = preview_payload(
+        items=[forming_armed_item()],
+        tracks=forming_armed_tracks(),
+        spot=25_642.10,
+    )
+    recorder = Recorder()
+    result = nifty_notifier.check(now=now, payload=payload, send=recorder)
+    assert result["early_candidates"] == 1
+    assert result["early_sent"] == 1
+    assert len(recorder.sent) == 1
+    text = recorder.sent[0]
+    assert "NIFTY CE · ARMED" in text
+    assert "Pullback 25,654.75" in text
+    assert "Trigger  25,655.75" in text
+    assert "live 10:00–10:05 bar" in text
+    assert "10:00 IST" in text
+    # It never pretends the bar closed.
+    assert "10:05 IST" not in text
+
+
+def test_forming_armed_alert_suppressed_when_far_from_trigger(notify_env):
+    payload = preview_payload(
+        items=[forming_armed_item()],
+        tracks=forming_armed_tracks(),
+        spot=25_607.10,
+    )
+    recorder = Recorder()
+    result = nifty_notifier.check(
+        now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST),
+        payload=payload,
+        send=recorder,
+    )
+    assert result["early_sent"] == 0
+    assert result["early_suppressed"].get("far_from_trigger") == 1
+    assert recorder.sent == []
+
+
+def test_closed_early_alert_suppressed_when_far_from_trigger(notify_env):
+    now = datetime(2026, 12, 3, 10, 6, 0, tzinfo=IST)
+    payload = preview_payload(items=[], tracks={}, spot=25_607.10)
+    payload["preview"] = None
+    payload["traces"]["items"] = [forming_armed_item()]
+    recorder = Recorder()
+    result = nifty_notifier.check(now=now, payload=payload, send=recorder)
+    assert result["early_sent"] == 0
+    assert result["early_suppressed"].get("far_from_trigger") == 1
+
+
+def test_forming_armed_alert_respects_invalidation(notify_env):
+    # Spot is close to the trigger but already through the pullback low minus
+    # the invalidation buffer: the forming bar cannot arm.
+    payload = preview_payload(
+        items=[forming_armed_item(pb_low=25_655.0, pb_high=25_656.0)],
+        tracks=forming_armed_tracks(pb_low=25_655.0, pb_high=25_656.0),
+        spot=25_648.0,
+    )
+    recorder = Recorder()
+    result = nifty_notifier.check(
+        now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST),
+        payload=payload,
+        send=recorder,
+    )
+    assert result["early_sent"] == 0
+    assert result["early_suppressed"].get("invalidated") == 1
+
+
+def test_forming_armed_requires_positive_oi_in_trade_direction():
+    payload = preview_payload(
+        items=[forming_armed_item(armed_diff=-1.0)],
+        tracks=forming_armed_tracks(),
+        spot=25_642.10,
+    )
+    assert nifty_notifier.extract_early_setups(
+        payload, now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST)
+    ) == []
+
+
+def test_forming_armed_tolerates_small_oi_give_back():
+    within = preview_payload(
+        items=[forming_armed_item(breakout_diff=3.0, armed_diff=2.5)],
+        tracks=forming_armed_tracks(),
+        spot=25_642.10,
+    )
+    setups = nifty_notifier.extract_early_setups(
+        within, now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST)
+    )
+    assert len(setups) == 1 and setups[0]["forming"] is True
+
+    beyond = preview_payload(
+        items=[forming_armed_item(breakout_diff=3.0, armed_diff=1.0)],
+        tracks=forming_armed_tracks(),
+        spot=25_642.10,
+    )
+    assert (
+        nifty_notifier.extract_early_setups(
+            beyond, now=datetime(2026, 12, 3, 10, 0, 40, tzinfo=IST)
+        )
+        == []
+    )
+
+
+def test_extract_triggers_includes_forming_preview_trigger():
+    payload = preview_payload(
+        items=[forming_trigger_item()],
+        tracks={},
+        spot=25_590.0,
+    )
+    triggers = nifty_notifier.extract_triggers(
+        payload, now=datetime(2026, 12, 3, 10, 30, 40, tzinfo=IST)
+    )
+    assert len(triggers) == 1
+    trigger = triggers[0]
+    assert trigger["side"] == "PE"
+    assert trigger["forming"] is True
+    assert trigger["time"] == "10:30"
+    assert trigger["price"] == pytest.approx(25_593.30)
+    assert trigger["trace"]["paper"]["stop"] == pytest.approx(25_633.65)
+    text = nifty_notifier.format_trigger(trigger, payload)
+    assert "NIFTY PE · TRIGGER" in text
+    assert "live bar" in text
+    assert "Stop     25,633.65" in text
+
+
+def test_forming_trigger_sends_once_and_dedupes_closed_bar(notify_env):
+    now = datetime(2026, 12, 3, 10, 30, 40, tzinfo=IST)
+    payload = preview_payload(
+        items=[forming_trigger_item()], tracks={}, spot=25_590.0
+    )
+    recorder = Recorder()
+    result = nifty_notifier.check(now=now, payload=payload, send=recorder)
+    assert result["sent"] == 1
+    assert len(recorder.sent) == 1
+    assert "NIFTY PE · TRIGGER" in recorder.sent[0]
+
+    # The later closed-bar build of the same bar must not send again.
+    closed = live_payload(
+        session=PREVIEW_SESSION,
+        events=[
+            trigger_event("PE", "10:30", price=25_593.30, level=25_646.0, variant="curated")
+        ],
+        traces=[trace_item("PE", "10:30", entry=25_593.30, variant="curated")],
+        spot=25_585.0,
+    )
+    again = nifty_notifier.check(
+        now=datetime(2026, 12, 3, 10, 31, 5, tzinfo=IST),
+        payload=closed,
+        send=recorder,
+    )
+    assert again["sent"] == 0
+    assert again["suppressed"].get("duplicate_prefer_curated", 0) == 0
+    assert len(recorder.sent) == 1

@@ -709,6 +709,9 @@
     // historical session and vice versa.
     function drawingKeyFor(config) {
       const base = `desk.drawings.${config.symbol}.${config.unit}${config.interval}`;
+      // ``drawingNamespace`` gives an editable chart its own store (the replay
+      // mirror enables the tools but must not see the live desk's strokes).
+      if (config.drawingNamespace) return `${base}.${config.drawingNamespace}`;
       return config.showDrawings === false ? `${base}.replay` : base;
     }
 
@@ -3356,6 +3359,23 @@
     // Replay scenario id (services/nifty_desk.py `_SCENARIOS`); the markup has
     // no picker yet, so the transport uses this state and defaults to 'mixed'.
     replayScenario: 'mixed',
+    // Replay mirrors the live desk's Phase-1/2/3 controls. Replay owns its own
+    // values so experimenting with a historical session never rewrites the
+    // live desk's basis/threshold or the saved Phase-1 track settings.
+    replayTriggerBasis: 'close',
+    replayOiThreshold: 12,
+    replayTracks: ['auto'],
+    replayLevelsState: null,
+    replayLevelEditorOpen: false,
+    replayLevelBusy: false,
+    replayChartStyle: 'candles',
+    replayOverlays: { vwap: false, ema20: false, ema50: false, zones: true, volume: false },
+    replayDrawingTool: 'cursor',
+    replayPinnedStrike: null,
+    replayEvents: [],
+    replayEventFilter: 'all',
+    replayEventTrackFilter: 'all',
+    replayTraceTrackFilter: 'all',
     initialized: false,
     loading: false,
     pendingLive: false,
@@ -3424,12 +3444,27 @@
         });
       }
 
+      // The replay desk opens on the live desk's current basis/threshold, then
+      // keeps its own copies: experimenting with a historical session must not
+      // rewrite the live preference.
+      this.replayTriggerBasis = this.triggerBasis;
+      this.replayOiThreshold = this.oiThreshold;
+      this.syncReplayBasisInputs();
+      this.syncReplayThresholdInputs();
+
       const configured = Array.isArray(BOOT.settings?.nifty_level_tracks)
         ? BOOT.settings.nifty_level_tracks
         : ['auto'];
       this.tracks = configured.filter((track) => track === 'auto' || track === 'curated');
       if (!this.tracks.length) this.tracks = ['auto'];
       this.syncTrackControls();
+      // The replay desk starts on the same tracks as the live desk but keeps
+      // its own toggles: changing them must not rewrite the saved settings.
+      this.replayTracks = this.tracks.slice();
+      this.syncReplayTrackControls();
+      this.syncReplayChartButtons();
+      this.syncReplayDrawingButtons('cursor');
+      this.syncReplayEventFilterButtons();
 
       $$('.track-btn[data-track]').forEach((button) => {
         on(button, 'click', () => this.toggleTrack(button.dataset.track));
@@ -3538,6 +3573,91 @@
       });
       on($('#replayTraceClearBtn'), 'click', () => this.clearReplayTraceView());
       on($('#replayTraceCsvBtn'), 'click', () => this.downloadTraceCsv('replay'));
+      on($('#replayTraceTrackFilter'), 'change', (event) => {
+        this.replayTraceTrackFilter = String(event.target.value || 'all');
+        this.renderReplayTraces();
+      });
+
+      /* Replay Phase-1 tracks / level editor: the same controls and behaviour
+         as the live desk, bound to the replayed session's curated ladder. */
+      $$('[data-replay-track]').forEach((button) => {
+        on(button, 'click', () => this.toggleReplayTrack(button.dataset.replayTrack));
+      });
+      on($('#replayLevelEditorBtn'), 'click', () => this.toggleReplayLevelEditor());
+      on($('#replayLevelEditorClose'), 'click', () => this.closeReplayLevelEditor());
+      on($('#replayLevelSyncBtn'), 'click', () => this.syncReplayLevels());
+      on($('#replayLevelResetBtn'), 'click', () => this.resetReplayLevels());
+      on($('#replayLevelAddForm'), 'submit', (event) => {
+        event.preventDefault();
+        this.addReplayLevel();
+      });
+      on($('#replayCuratedLevelList'), 'click', (event) => this.handleReplayLevelListClick(event));
+      on($('#replayCuratedLevelList'), 'change', (event) => this.handleReplayLevelPriceChange(event));
+      on($('#replayCuratedLevelList'), 'keydown', (event) => {
+        if (!event.target.matches('input[data-level-price]')) return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          this.handleReplayLevelPriceChange(event);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          event.target.blur();
+          this.renderReplayLevelsState(true);
+        }
+      });
+
+      /* Replay Phase 2/3 knobs: changing either re-runs the loaded session. */
+      on($('#replayPhase2Trigger'), 'change', (event) => {
+        this.replayTriggerBasis = String(event.target.value || 'close') === 'intrabar' ? 'intrabar' : 'close';
+        if (this.replay) this.loadReplay({ keepIndex: this.replayIndex });
+      });
+      on($('#replayPhase3Select'), 'change', (event) => {
+        this.replayOiThreshold = Number(event.target.value) === 15 ? 15 : 12;
+        if (this.replay) this.loadReplay({ keepIndex: this.replayIndex });
+      });
+
+      /* Replay event log filters. */
+      $$('[data-replay-event-filter]').forEach((button) => {
+        on(button, 'click', () => {
+          this.replayEventFilter = button.dataset.replayEventFilter;
+          this.syncReplayEventFilterButtons();
+          this.renderReplayEvents();
+        });
+      });
+      on($('#replayEventTrackFilter'), 'change', (event) => {
+        this.replayEventTrackFilter = String(event.target.value || 'all');
+        this.renderReplayEvents();
+      });
+
+      /* Replay chart controls mirror the live chart head/tool row. */
+      $$('[data-replay-chart-style]').forEach((button) => {
+        on(button, 'click', () => this.setReplayChartStyle(button.dataset.replayChartStyle));
+      });
+      $$('[data-replay-overlay]').forEach((button) => {
+        on(button, 'click', () => this.toggleReplayOverlay(button.dataset.replayOverlay));
+      });
+      on($('#replayChartReset'), 'click', () => DeskCharts.resetView($('#replayChart')));
+      $$('[data-replay-draw-tool]').forEach((button) => {
+        on(button, 'click', () => this.setReplayDrawingTool(button.dataset.replayDrawTool));
+      });
+      on($('#replayDrawUndo'), 'click', () => DeskCharts.undoDrawing($('#replayChart')));
+      on($('#replayDrawClear'), 'click', () => {
+        DeskCharts.clearDrawings($('#replayChart'));
+        toast('Replay drawings cleared.', 'info', 1600);
+      });
+      on(document, 'desk:drawing-complete', () => this.syncReplayDrawingButtons('cursor'));
+      on(document, 'desk:drawing-tool-reset', () => this.syncReplayDrawingButtons('cursor'));
+
+      /* Replay option chain: click a strike to pin it on the replay chart. */
+      on($('#replayChainTbody'), 'click', (event) => {
+        const row = event.target.closest('tr[data-strike]');
+        if (!row) return;
+        const strike = Number(row.dataset.strike);
+        if (!isFinite(strike)) return;
+        const same = this.replayPinnedStrike === strike;
+        this.replayPinnedStrike = same ? null : strike;
+        $$('#replayChainTbody tr').forEach((item) => item.classList.toggle('strike-selected', !same && Number(item.dataset.strike) === strike));
+        DeskCharts.pinStrike($('#replayChart'), this.replayPinnedStrike);
+      });
 
       on($('#optionChainTbody'), 'click', (event) => {
         const row = event.target.closest('tr[data-strike]');
@@ -3836,12 +3956,12 @@
       $$('.paper-track[data-paper-track]').forEach((panel) => {
         panel.hidden = !active.includes(panel.dataset.paperTrack);
       });
-      $$('.phase-bodies').forEach((body) => {
+      $$('.phase-bodies:not(.replay-phase-bodies)').forEach((body) => {
         body.classList.toggle('single-track', active.length === 1);
       });
       // The paper grid needs the same collapse as the phase grid, otherwise the
       // surviving account keeps a half-width column (CSS: .paper-tracks.single-track).
-      $$('.paper-tracks').forEach((tracks) => {
+      $$('.paper-tracks:not(.replay-paper-tracks)').forEach((tracks) => {
         tracks.classList.toggle('single-track', active.length === 1);
       });
       const autoOption = $('#eventTrackFilter')?.querySelector('option[value="auto"]');
@@ -4393,14 +4513,37 @@
     },
 
     /* ── option chain ─────────────────────────────────────────────────── */
-    renderChain(chain) {
-      const body = $('#optionChainTbody');
+    // Shared by the live chain and the replay mirror; ``ids`` maps the block to
+    // the other card's element ids and ``pinned`` selects which strike is
+    // highlighted (the two charts keep separate pinned strikes).
+    renderChain(chain, { ids = null, pinned } = {}) {
+      const map = ids || {
+        title: 'chainTitle',
+        sub: 'chainExpirySub',
+        body: 'optionChainTbody',
+        callTotal: 'chainCallTotal',
+        putTotal: 'chainPutTotal',
+        pcr: 'chainPcr',
+        ratioCall: 'chainRatioCall',
+        ratioPut: 'chainRatioPut',
+      };
+      // ``undefined`` means "the live desk's pinned strike"; an explicit null
+      // means this chart has no pinned strike (the replay mirror passes it).
+      const pinnedStrike = pinned === undefined ? this.pinnedStrike : pinned;
+      const body = document.getElementById(map.body);
       if (!body) return;
       const source = String(chain.source || '');
       const title = source === 'synthetic' ? 'Synthetic OI · illustration' : source === 'stale' ? 'Stale Option Chain' : source === 'live' ? 'Live Option Chain' : 'Option Chain';
-      setTonedText('chainTitle', title);
+      setTonedText(map.title, title);
       const chainDescription = chain.note || `${chain.expiry || '—'} · OI in lakh contracts`;
-      setTonedText('chainExpirySub', `${chainDescription} · Click strike to highlight`);
+      setTonedText(map.sub, `${chainDescription} · Click strike to highlight`);
+      if (map.maxPain) {
+        setTonedText(
+          map.maxPain,
+          `Max Pain: ${chain.max_pain != null ? niftyNumber(chain.max_pain, 0) : '—'}`,
+          source === 'synthetic' ? 'warn' : 'violet',
+        );
+      }
       const rows = (chain.rows || []).slice().sort((a, b) => Number(a.strike) - Number(b.strike));
       if (!rows.length) {
         body.innerHTML = '<tr><td colspan="5" class="chain-empty">No option-chain snapshot available.</td></tr>';
@@ -4410,7 +4553,7 @@
           const putChg = row.put_oi_chg == null ? NaN : Number(row.put_oi_chg);
           const callDelta = `<span class="oi-delta ${callChg > 0 ? 'up' : callChg < 0 ? 'down' : ''}">${isFinite(callChg) ? niftySigned(callChg, 2) : '—'}</span>`;
           const putDelta = `<span class="oi-delta ${putChg > 0 ? 'up' : putChg < 0 ? 'down' : ''}">${isFinite(putChg) ? niftySigned(putChg, 2) : '—'}</span>`;
-          const classes = [row.atm ? 'atm' : '', row.max_pain ? 'max-pain' : '', this.pinnedStrike === Number(row.strike) ? 'strike-selected' : ''].filter(Boolean).join(' ');
+          const classes = [row.atm ? 'atm' : '', row.max_pain ? 'max-pain' : '', pinnedStrike === Number(row.strike) ? 'strike-selected' : ''].filter(Boolean).join(' ');
           return `<tr data-strike="${Number(row.strike)}" class="${classes}">
             <td class="left"><span class="oi-cell"><span class="call-oi">${niftyNumber(row.call_oi, 2)}</span>${callDelta}</span></td>
             <td>${niftyNumber(row.call_ltp, 2)}</td>
@@ -4423,16 +4566,16 @@
       const totals = chain.totals || {};
       const callOi = totals.call_oi == null ? NaN : Number(totals.call_oi);
       const putOi = totals.put_oi == null ? NaN : Number(totals.put_oi);
-      setTonedText('chainCallTotal', isFinite(callOi) ? `${niftyNumber(callOi, 2)}L` : '—');
-      setTonedText('chainPutTotal', isFinite(putOi) ? `${niftyNumber(putOi, 2)}L` : '—');
-      setTonedText('chainPcr', chain.pcr != null ? niftyNumber(chain.pcr, 2) : '—', (chain.pcr || 0) >= 1 ? 'pos' : 'neg');
+      setTonedText(map.callTotal, isFinite(callOi) ? `${niftyNumber(callOi, 2)}L` : '—');
+      setTonedText(map.putTotal, isFinite(putOi) ? `${niftyNumber(putOi, 2)}L` : '—');
+      setTonedText(map.pcr, chain.pcr != null ? niftyNumber(chain.pcr, 2) : '—', (chain.pcr || 0) >= 1 ? 'pos' : 'neg');
       const total = (isFinite(callOi) ? callOi : 0) + (isFinite(putOi) ? putOi : 0);
       const callWidth = total ? (callOi / total) * 100 : 50;
-      const callBar = $('#chainRatioCall');
-      const putBar = $('#chainRatioPut');
+      const callBar = document.getElementById(map.ratioCall);
+      const putBar = document.getElementById(map.ratioPut);
       if (callBar) callBar.style.width = `${callWidth.toFixed(1)}%`;
       if (putBar) putBar.style.width = `${(100 - callWidth).toFixed(1)}%`;
-      if (this.pinnedStrike === null) {
+      if (pinnedStrike === null) {
         const selected = body.querySelector('tr.strike-selected');
         if (selected) selected.classList.remove('strike-selected');
       }
@@ -4594,10 +4737,18 @@
     },
 
     renderEvents() {
-      const host = $('#eventLogContainer');
-      if (!host) return;
-      const query = this.eventFilter;
-      const track = this.eventTrackFilter || 'all';
+      this.renderEventBuckets(this.events || [], {
+        filter: this.eventFilter,
+        track: this.eventTrackFilter || 'all',
+        logPrefix: 'phaseLog',
+        metaPrefix: 'phaseLogMeta',
+      });
+    },
+
+    /* Shared 01/02/03 event-log buckets. ``logPrefix`` lets the replay desk
+       reuse the exact live wording/rows with its own element ids. */
+    renderEventBuckets(events, { filter = 'all', track = 'all', logPrefix = 'phaseLog', metaPrefix = 'phaseLogMeta' } = {}) {
+      const query = filter;
       const trackShort = (variant) => (String(variant || 'auto') === 'curated' ? 'C' : 'A');
       const trackLabel = (variant) => (String(variant || 'auto') === 'curated' ? 'CURATED' : 'AUTO');
       const tagFor = (event) => {
@@ -4621,7 +4772,7 @@
         return tags[kind] || { label: kind.toUpperCase(), tone: 'gate' };
       };
       const buckets = { 1: [], 2: [], 3: [] };
-      (this.events || []).forEach((event) => {
+      (events || []).forEach((event) => {
         const kind = String(event.kind || '').toLowerCase();
         const variant = String(event.variant || 'auto');
         if (track !== 'all' && variant !== track) return;
@@ -4634,8 +4785,8 @@
 
       [1, 2, 3].forEach((phase) => {
         const list = buckets[phase] || [];
-        const listHost = $(`#phaseLog${phase}`);
-        const meta = $(`#phaseLogMeta${phase}`);
+        const listHost = document.getElementById(`${logPrefix}${phase}`);
+        const meta = document.getElementById(`${metaPrefix}${phase}`);
         const tag = list.length ? tagFor(list[list.length - 1]) : null;
         if (meta) {
           if (!list.length) {
@@ -5088,19 +5239,29 @@
       }
     },
 
-    renderPaperPanel(prefix, paper) {
+    // ``ids`` lets the replay mirror reuse this renderer with its own element
+    // ids; the live desk keeps the historical prefix-based scheme.
+    renderPaperPanel(prefix, paper, ids = null) {
       const idFor = (name) => (prefix ? `${prefix}${name.charAt(0).toUpperCase()}${name.slice(1)}` : name);
+      const map = ids || {
+        open: idFor('paperOpen'),
+        realized: idFor('paperRealized'),
+        closed: idFor('paperClosed'),
+        recent: idFor('paperRecent'),
+        equity: idFor('paperEquity'),
+        r: prefix ? idFor('paperR') : 'paperAutoR',
+      };
       const open = paper.open_trade;
       const realized = Number(paper.realized_r);
-      setTonedText(idFor('paperOpen'), open ? `${open.side} @ ${niftyNumber(open.entry, 2)}` : '—');
-      setTonedText(idFor('paperRealized'), isFinite(realized) ? fmt.r(realized) : '—', isFinite(realized) ? (realized >= 0 ? 'pos' : 'neg') : '');
-      setTonedText(idFor('paperClosed'), paper.closed_trades != null ? String(paper.closed_trades) : '—');
+      setTonedText(map.open, open ? `${open.side} @ ${niftyNumber(open.entry, 2)}` : '—');
+      setTonedText(map.realized, isFinite(realized) ? fmt.r(realized) : '—', isFinite(realized) ? (realized >= 0 ? 'pos' : 'neg') : '');
+      setTonedText(map.closed, paper.closed_trades != null ? String(paper.closed_trades) : '—');
       setTonedText(
-        prefix ? idFor('paperR') : 'paperAutoR',
+        map.r,
         isFinite(realized) ? fmt.r(realized) : '—',
         isFinite(realized) ? (realized >= 0 ? 'pos' : 'neg') : '',
       );
-      const host = $(`#${idFor('paperRecent')}`);
+      const host = document.getElementById(map.recent);
       if (host) {
         if (open) {
           host.innerHTML = `<div class="paper-recent">
@@ -5120,7 +5281,7 @@
           host.innerHTML = '<div class="paper-recent"><div class="pr-rows"><span class="muted">No paper trades in this session yet.</span></div></div>';
         }
       }
-      const equityHost = $(`#${idFor('paperEquity')}`);
+      const equityHost = document.getElementById(map.equity);
       if (equityHost) {
         const trades = paper.trades || [];
         let running = 0;
@@ -5161,18 +5322,28 @@
             `${counts.blocked || 0} blocked`,
             `${(counts.expired || 0) + (counts.invalidated || 0)} not triggered`,
           ];
+          const byVariant = payload.by_variant || {};
+          if (byVariant.auto || byVariant.curated) {
+            const variantBits = [];
+            if (byVariant.auto) variantBits.push(`A ${byVariant.auto.total || 0}`);
+            if (byVariant.curated) variantBits.push(`C ${byVariant.curated.total || 0}`);
+            if (variantBits.length) parts.unshift(variantBits.join(' / '));
+          }
           if (counts.unknown) parts.push(`${counts.unknown} unknown`);
           if (counts.pending) parts.push(`${counts.pending} pending`);
           summary.textContent = parts.join(' · ');
           summary.className = `soft-pill ${counts.blocked ? 'neg' : counts.passed ? 'pos' : ''}`.trim();
         }
       }
-      setTonedText('replayPhase2Basis', payload.basis_label || 'Bar close');
+      setTonedText(
+        'replayPhase2Basis',
+        `${payload.basis_label || 'Bar close'} · OI ${Number(payload.oi_threshold || this.replayOiThreshold || 12)}L`,
+      );
       if (this.selectedReplayTraceId && !all.some((trace) => String(trace.id) === String(this.selectedReplayTraceId))) {
         this.selectedReplayTraceId = null;
         DeskCharts.clearFocus($('#replayChart'));
       }
-      const items = this.filterTraces(all, this.replayTraceFilter);
+      const items = this.filterTraces(all, this.replayTraceFilter, this.replayTraceTrackFilter || 'all');
       this.renderTraceRows(host, items, all.length, {
         viewable: true,
         selectedId: this.selectedReplayTraceId,
@@ -5279,7 +5450,7 @@
       if (match) picker.value = match.value;
     },
 
-    async loadReplay({ initial = false, silent = false } = {}) {
+    async loadReplay({ initial = false, silent = false, keepIndex = null } = {}) {
       const select = $('#replayScenarioSelect');
       const sessionDate = select?.value;
       if (!sessionDate) { if (!silent) toast('No replay session selected.', 'warn'); return; }
@@ -5290,27 +5461,53 @@
       try {
         const scenario = this.readReplayScenario();
         this.replayScenario = scenario;
-        const params = new URLSearchParams({ session: sessionDate, character, scenario });
+        const params = new URLSearchParams({
+          session: sessionDate,
+          character,
+          scenario,
+          trigger: this.replayTriggerBasis === 'intrabar' ? 'intrabar' : 'close',
+          oi_threshold: String(this.replayOiThreshold === 15 ? 15 : 12),
+          tracks: (this.replayTracks.length ? this.replayTracks : ['auto']).join(','),
+        });
         const data = await api(`/api/nifty/replay?${params.toString()}`);
         if (!data.ok) throw new Error(data.error || 'Replay unavailable.');
         this.stopPlay();
+        const previousSession = this.replay?.session || null;
         this.replay = data;
-        this.replayIndex = 0;
-        // Reflect the server's canonical id in the picker/telemetry.
+        // Reflect the server's canonical ids in the pickers/telemetry.
         this.replayScenario = normaliseReplayScenario(data.scenario || scenario);
         this.syncReplayScenarioPicker();
+        const basis = String(data.trigger?.basis || '').toLowerCase();
+        if (basis) this.replayTriggerBasis = basis === 'intrabar' ? 'intrabar' : 'close';
+        const servedThreshold = Number(data.oi_gate?.threshold);
+        if (servedThreshold === 12 || servedThreshold === 15) this.replayOiThreshold = servedThreshold;
+        const servedTracks = Array.isArray(data.tracks?.enabled)
+          ? data.tracks.enabled.filter((track) => track === 'auto' || track === 'curated')
+          : [];
+        if (servedTracks.length) this.replayTracks = servedTracks;
+        this.syncReplayBasisInputs();
+        this.syncReplayThresholdInputs();
+        this.syncReplayTrackControls();
+        this.syncReplayChartButtons();
         this.selectedReplayTraceId = null;
         DeskCharts.clearFocus($('#replayChart'));
         this.syncReplayTraceFocusChip();
-        const startIndex = initial ? Math.min(45, Math.max(0, (data.steps || []).length - 1)) : 0;
+        const steps = data.steps || [];
+        const sameSession = previousSession && previousSession === data.session;
+        const startIndex = sameSession && keepIndex != null
+          ? Math.max(0, Math.min(steps.length - 1, Number(keepIndex) || 0))
+          : initial ? Math.min(45, Math.max(0, steps.length - 1)) : 0;
         const scrubber = $('#replayScrubber');
         if (scrubber) {
           scrubber.min = 0;
-          scrubber.max = Math.max(0, (data.steps || []).length - 1);
+          scrubber.max = Math.max(0, steps.length - 1);
           scrubber.value = startIndex;
         }
         this.stepReplay(startIndex);
         this.renderReplayTraces();
+        // A reload after a level edit must refresh the open editor's copy of
+        // the curated ladder (the payload itself only carries level counts).
+        if (this.replayLevelEditorOpen) this.loadReplayLevels({ silent: true });
         if (!silent) toast(`Replay loaded · ${data.session_label || data.session}.`, 'success', 2600);
       } catch (err) {
         if (!silent) toast(`Replay failed: ${err.message}`, 'error', 8000);
@@ -5327,16 +5524,29 @@
       const step = steps[bounded];
       const bars = (this.replay.bars || []).slice(0, bounded + 1);
       const payload = this.normalizeChart({ candles: bars, volume: [], levels: step.levels || [], markers: step.markers || [] }, 'NIFTY 50');
+      // Zones follow the primary track (Auto when enabled), exactly like the
+      // live chart; markers for both tracks still ride on the candles.
+      const primaryVariant = this.replayTracks.includes('auto') ? 'auto' : 'curated';
+      const primaryLevels = (step.tracks && step.tracks[primaryVariant] && step.tracks[primaryVariant].levels)
+        || payload.levels;
+      payload.zoneLevels = nearestNiftyLevels(primaryLevels, step.price, 6);
       const host = $('#replayChart');
       if (host) {
         DeskCharts.mountWithPayload(host, payload, {
           minimal: true,
           priceLines: false,
           height: 360,
-          showDrawings: false,
-          chartStyle: 'candles',
-          overlays: { vwap: false, ema20: false, ema50: false, zones: false, volume: false },
+          // Replay drawings use the same tools as the live desk, in their own
+          // localStorage namespace so the two charts never share strokes.
+          showDrawings: true,
+          drawingNamespace: 'replay',
+          chartStyle: this.replayChartStyle,
+          overlays: this.replayOverlays,
+          onHud: (candle) => this.updateReplayHud(candle),
         });
+        DeskCharts.setChartStyle(host, this.replayChartStyle);
+        Object.entries(this.replayOverlays).forEach(([key, value]) => DeskCharts.setOverlay(host, key, value));
+        if (this.replayPinnedStrike !== null) DeskCharts.pinStrike(host, this.replayPinnedStrike);
       }
       setTonedText('replayBarNum', `${bounded + 1} / ${steps.length}`);
       setTonedText('replayPriceNum', step.price != null ? niftyNumber(step.price, 2) : '—', 'pos');
@@ -5371,10 +5581,473 @@
         pnlEl.textContent = isFinite(realized) ? fmt.r(realized) : '—';
         pnlEl.classList.toggle('neg', isFinite(realized) && realized < 0);
       }
-      this.renderReplayPhases(step);
+      this.renderReplayTracks(step);
+      this.renderReplayChain(step.chain || {});
+      this.renderReplayEvents(bounded);
+      this.updateReplayLevelCount(step);
       this.setPlayButton(Boolean(this.playTimer));
       if (bounded >= steps.length - 1) this.stopPlay();
     },
+
+    /* Replay Phase-1/2/3 mirror: the same Auto / Curated track panels as the
+       live desk, driven by the replay step's per-track payload. */
+    renderReplayTracks(step) {
+      const tracks = (step && step.tracks) || null;
+      const spot = step ? step.price : null;
+      if (tracks && (tracks.auto || tracks.curated)) {
+        const auto = tracks.auto || null;
+        const curated = tracks.curated || null;
+        this.renderPhasePanels(auto ? auto.phases || {} : {}, {
+          prefix: 'replay',
+          spot,
+          levels: (auto && auto.levels) || [],
+        });
+        this.renderPhasePanels(curated ? curated.phases || {} : {}, {
+          prefix: 'replayCurated',
+          spot,
+          levels: (curated && curated.levels) || [],
+        });
+      } else {
+        this.renderReplayPhases(step);
+      }
+
+      const phases = (step && step.phases) || {};
+      const phase3 = phases.phase3 || {};
+      const threshold = phase3.ce?.threshold != null ? Number(phase3.ce.threshold) : Number(phase3.pe?.threshold);
+      setTonedText('replayPhase3Threshold', isFinite(threshold) ? `${niftyNumber(threshold, 0)}L` : '—', 'warn');
+      const pcr = step && step.chain ? Number(step.chain.pcr) : NaN;
+      setTonedText('replayPhasePcr', `PCR: ${isFinite(pcr) ? niftyNumber(pcr, 2) : '—'}`, 'info');
+      this.syncReplayBasisInputs();
+      this.renderReplayPaper(step);
+    },
+
+    updateReplayLevelCount(step) {
+      const tracks = (step && step.tracks) || {};
+      const counts = {};
+      ['auto', 'curated'].forEach((variant) => {
+        const track = tracks[variant];
+        if (!track) return;
+        const count = track.level_count != null
+          ? Number(track.level_count)
+          : ((track.levels || []).length);
+        counts[variant] = isFinite(count) ? count : 0;
+      });
+      const active = (this.replayTracks || []).filter((variant) => counts[variant] != null);
+      if (active.length > 1) {
+        setTonedText('replayLevelCount', `${counts.auto ?? 0} A + ${counts.curated ?? 0} C levels`);
+      } else if (active.length === 1) {
+        setTonedText('replayLevelCount', `${counts[active[0]] ?? 0} Levels Active`);
+      } else {
+        setTonedText('replayLevelCount', '0 Levels Active');
+      }
+    },
+
+    syncReplayBasisInputs() {
+      const select = $('#replayPhase2Trigger');
+      const basis = this.replayTriggerBasis === 'intrabar' ? 'intrabar' : 'close';
+      if (select && select.value !== basis) select.value = basis;
+      setTonedText(
+        'replayPhase2Basis',
+        (this.replay && this.replay.trigger && this.replay.trigger.label)
+          || (basis === 'close' ? 'Bar close' : 'Intrabar (wick break)'),
+      );
+    },
+
+    syncReplayThresholdInputs() {
+      const select = $('#replayPhase3Select');
+      const threshold = this.replayOiThreshold === 15 ? 15 : 12;
+      if (select && Number(select.value) !== threshold) select.value = String(threshold);
+    },
+
+    syncReplayTrackControls() {
+      const active = Array.isArray(this.replayTracks) && this.replayTracks.length
+        ? this.replayTracks
+        : ['auto'];
+      this.syncPressedState('[data-replay-track]', (button) => active.includes(button.dataset.replayTrack));
+      $$('[data-replay-track-panel]').forEach((panel) => {
+        panel.hidden = !active.includes(panel.dataset.replayTrackPanel);
+      });
+      $$('[data-replay-paper-track]').forEach((panel) => {
+        panel.hidden = !active.includes(panel.dataset.replayPaperTrack);
+      });
+      $$('.replay-phase-bodies').forEach((body) => {
+        body.classList.toggle('single-track', active.length === 1);
+      });
+      $$('.replay-paper-tracks').forEach((tracks) => {
+        tracks.classList.toggle('single-track', active.length === 1);
+      });
+      ['auto', 'curated'].forEach((track) => {
+        const option = $(`#replayEventTrackFilter option[value="${track}"]`);
+        if (option) option.disabled = !active.includes(track);
+        const traceOption = $(`#replayTraceTrackFilter option[value="${track}"]`);
+        if (traceOption) traceOption.disabled = !active.includes(track);
+      });
+      if (this.replayEventTrackFilter !== 'all' && !active.includes(this.replayEventTrackFilter)) {
+        this.replayEventTrackFilter = 'all';
+        const select = $('#replayEventTrackFilter');
+        if (select) select.value = 'all';
+        this.renderReplayEvents();
+      }
+      if (this.replayTraceTrackFilter !== 'all' && !active.includes(this.replayTraceTrackFilter)) {
+        this.replayTraceTrackFilter = 'all';
+        const select = $('#replayTraceTrackFilter');
+        if (select) select.value = 'all';
+        this.renderReplayTraces();
+      }
+    },
+
+    async toggleReplayTrack(track) {
+      if (track !== 'auto' && track !== 'curated') return;
+      const next = this.replayTracks.includes(track)
+        ? this.replayTracks.filter((item) => item !== track)
+        : [...this.replayTracks, track];
+      const ordered = ['auto', 'curated'].filter((item) => next.includes(item));
+      if (!ordered.length) {
+        toast('Keep at least one replay Phase-1 track enabled.', 'warn');
+        return;
+      }
+      this.replayTracks = ordered;
+      this.syncReplayTrackControls();
+      if (this.replay) await this.loadReplay({ silent: true, keepIndex: this.replayIndex });
+      else this.stepReplay(this.replayIndex);
+      toast(`Replay Phase-1 tracks: ${ordered.map((item) => item.toUpperCase()).join(' + ')}`, 'success', 1800);
+    },
+
+    /* ── replay Phase-1 level editor ──────────────────────────────────── */
+    toggleReplayLevelEditor() {
+      if (this.replayLevelEditorOpen) this.closeReplayLevelEditor();
+      else this.openReplayLevelEditor();
+    },
+
+    openReplayLevelEditor() {
+      const card = $('#replayLevelEditorCard');
+      if (!card) return;
+      if (!this.replay || !this.replay.session) {
+        toast('Load a replay session before editing its levels.', 'warn', 2600);
+        return;
+      }
+      this.replayLevelEditorOpen = true;
+      card.hidden = false;
+      this.syncReplayLevelEditorButton();
+      if (this.replayLevelsState && this.replayLevelsState.session === this.replay.session) {
+        this.renderReplayLevelsState(true);
+      } else {
+        this.loadReplayLevels();
+      }
+      try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (err) { /* older browsers */ }
+    },
+
+    closeReplayLevelEditor() {
+      this.replayLevelEditorOpen = false;
+      const card = $('#replayLevelEditorCard');
+      if (card) card.hidden = true;
+      this.syncReplayLevelEditorButton();
+    },
+
+    syncReplayLevelEditorButton() {
+      const button = $('#replayLevelEditorBtn');
+      if (!button) return;
+      button.setAttribute('aria-controls', 'replayLevelEditorCard');
+      button.setAttribute('aria-expanded', this.replayLevelEditorOpen ? 'true' : 'false');
+    },
+
+    async loadReplayLevels({ silent = false } = {}) {
+      if (!this.replay || !this.replay.session) return null;
+      try {
+        const params = new URLSearchParams({ session: this.replay.session, source: 'replay' });
+        const data = await api(`/api/nifty/levels?${params.toString()}`);
+        if (!data.ok) throw new Error(data.error || 'Replay levels are unavailable.');
+        this.replayLevelsState = data;
+        this.renderReplayLevelsState(true);
+        return data;
+      } catch (err) {
+        if (!silent) toast(`Replay levels: ${err.message}`, 'warn', 4200);
+        const host = $('#replayCuratedLevelList');
+        if (host && this.replayLevelEditorOpen) {
+          host.innerHTML = '<div class="event-empty">Replay levels are unavailable for this session.</div>';
+        }
+        return null;
+      }
+    },
+
+    renderReplayLevelsState(force = false) {
+      const card = $('#replayLevelEditorCard');
+      if (!card || card.hidden) return;
+      const focused = document.activeElement;
+      if (!force && focused && card.contains(focused) && focused.tagName === 'INPUT') return;
+      const state = this.replayLevelsState;
+      if (!state) {
+        const host = $('#replayCuratedLevelList');
+        if (host) host.innerHTML = '<div class="event-empty">Levels unavailable.</div>';
+        return;
+      }
+      const counts = state.counts || {};
+      setTonedText('replayLevelEditorRevision', `rev ${state.revision ?? 0}`);
+      const seededAt = String(state.seeded_at || '').slice(11, 16);
+      setTonedText(
+        'replayLevelEditorSeeded',
+        state.seeded ? `Seeded${seededAt ? ` ${seededAt}` : ''}` : 'Not seeded',
+        state.seeded ? 'pos' : 'warn',
+      );
+      setTonedText(
+        'replayAutoLevelMeta',
+        `${state.auto?.count || 0} levels${state.spot != null ? ` · close ${niftyNumber(state.spot, 2)}` : ''}`,
+      );
+      setTonedText(
+        'replayCuratedLevelMeta',
+        `${state.curated?.count || 0} levels · ${counts.locked || 0} locked · ${counts.manual || 0} manual`,
+      );
+
+      const autoHost = $('#replayAutoLevelList');
+      if (autoHost) {
+        const rows = state.auto?.items || [];
+        autoHost.innerHTML = rows.length
+          ? rows.map((row) => this.autoLevelRow(row)).join('')
+          : '<div class="event-empty">No Auto levels for this session.</div>';
+      }
+
+      const curatedHost = $('#replayCuratedLevelList');
+      if (curatedHost) {
+        const items = state.curated?.items || [];
+        const removed = state.curated?.removed || [];
+        if (!state.curated?.seeded) {
+          curatedHost.innerHTML = '<div class="event-empty">Curated levels are not seeded yet.</div>';
+        } else if (!items.length && !removed.length) {
+          curatedHost.innerHTML = '<div class="event-empty">No curated levels. Add one below.</div>';
+        } else {
+          curatedHost.innerHTML = [
+            ...items.map((row) => this.curatedLevelRow(row)),
+            ...removed.map((row) => this.removedLevelRow(row)),
+          ].join('');
+        }
+      }
+    },
+
+    handleReplayLevelListClick(event) {
+      const lock = event.target.closest('[data-level-lock]');
+      if (lock) {
+        this.postReplayLevels('lock', { id: lock.dataset.levelLock, locked: lock.dataset.locked !== 'true' })
+          .then((data) => { if (data) toast(lock.dataset.locked !== 'true' ? 'Replay level locked.' : 'Replay level unlocked.', 'info', 1600); });
+        return;
+      }
+      const remove = event.target.closest('[data-level-remove]');
+      if (remove) {
+        this.postReplayLevels('remove', { id: remove.dataset.levelRemove })
+          .then((data) => { if (data) toast('Replay level removed from the curated track.', 'info', 1800); });
+        return;
+      }
+      const restore = event.target.closest('[data-level-restore]');
+      if (restore) {
+        this.postReplayLevels('restore', { id: restore.dataset.levelRestore })
+          .then((data) => { if (data) toast('Replay level restored.', 'success', 1800); });
+      }
+    },
+
+    handleReplayLevelPriceChange(event) {
+      const input = event.target.closest('input[data-level-price]');
+      if (!input) return;
+      const id = input.dataset.levelPrice;
+      const price = Number(input.value);
+      if (!isFinite(price) || price <= 0) {
+        toast('Enter a valid replay level price.', 'warn');
+        this.renderReplayLevelsState(true);
+        return;
+      }
+      const row = (this.replayLevelsState?.curated?.items || []).find((item) => String(item.id) === String(id));
+      if (row && Math.abs(Number(row.price) - price) < 0.001) return;
+      this.postReplayLevels('update', { id, price })
+        .then((data) => { if (data) toast('Replay level updated.', 'success', 1600); });
+    },
+
+    async postReplayLevels(action, body = {}) {
+      if (this.replayLevelBusy) return null;
+      if (!this.replay || !this.replay.session) return null;
+      this.replayLevelBusy = true;
+      try {
+        const data = await api(`/api/nifty/levels/${action}`, {
+          method: 'POST',
+          body: {
+            session: this.replayLevelsState?.session || this.replay.session,
+            source: 'replay',
+            ...body,
+          },
+        });
+        if (data?.levels_state) {
+          this.replayLevelsState = data.levels_state;
+          this.renderReplayLevelsState(true);
+        }
+        if (data?.warning) toast(data.warning, 'warn', 3200);
+        await this.loadReplay({ silent: true, keepIndex: this.replayIndex });
+        return data;
+      } catch (err) {
+        toast(`Replay levels: ${err.message}`, 'error', 5200);
+        this.renderReplayLevelsState(true);
+        return null;
+      } finally {
+        this.replayLevelBusy = false;
+      }
+    },
+
+    async addReplayLevel() {
+      const priceInput = $('#replayLevelAddPrice');
+      const tagInput = $('#replayLevelAddTag');
+      const price = Number(priceInput?.value);
+      if (!isFinite(price) || price <= 0) {
+        toast('Enter a valid replay level price.', 'warn');
+        priceInput?.focus();
+        return;
+      }
+      const data = await this.postReplayLevels('add', { price, tag: tagInput?.value || '' });
+      if (!data) return;
+      if (priceInput) priceInput.value = '';
+      if (tagInput) tagInput.value = '';
+      toast('Replay level added to the curated track.', 'success', 2000);
+    },
+
+    async syncReplayLevels() {
+      const data = await this.postReplayLevels('sync');
+      if (!data) return;
+      toast(`Replay synced · +${data.added || 0} added · ${data.updated || 0} updated · ${data.removed || 0} dropped`, 'success', 3200);
+    },
+
+    async resetReplayLevels() {
+      if (!window.confirm('Reset this replay session\'s curated ladder to its Auto ladder?')) return;
+      const data = await this.postReplayLevels('reset');
+      if (data) toast('Replay curated levels reset to Auto.', 'success', 2200);
+    },
+
+    /* ── replay chart controls ────────────────────────────────────────── */
+    setReplayChartStyle(style) {
+      this.replayChartStyle = style;
+      DeskCharts.setChartStyle($('#replayChart'), style);
+      this.syncReplayChartButtons();
+    },
+
+    toggleReplayOverlay(key) {
+      if (!(key in this.replayOverlays)) return;
+      if (key === 'vwap') {
+        toast('VWAP needs traded volume; replayed NIFTY index bars report none, so the line is unavailable.', 'warn', 5200);
+        return;
+      }
+      this.replayOverlays[key] = !this.replayOverlays[key];
+      DeskCharts.setOverlay($('#replayChart'), key, this.replayOverlays[key]);
+      this.syncReplayChartButtons();
+    },
+
+    syncReplayChartButtons() {
+      this.syncPressedState('[data-replay-chart-style]', (button) => button.dataset.replayChartStyle === this.replayChartStyle);
+      this.syncPressedState('[data-replay-overlay]', (button) => Boolean(this.replayOverlays[button.dataset.replayOverlay]));
+      const vwap = $('#page-nifty [data-replay-overlay="vwap"]');
+      if (vwap) {
+        vwap.disabled = true;
+        vwap.style.opacity = '0.45';
+        vwap.title = 'VWAP unavailable: the NIFTY index feed carries no traded volume.';
+        vwap.setAttribute('aria-disabled', 'true');
+      }
+    },
+
+    setReplayDrawingTool(tool) {
+      this.replayDrawingTool = tool;
+      this.syncReplayDrawingButtons(tool);
+      DeskCharts.setDrawingTool($('#replayChart'), tool);
+    },
+
+    syncReplayDrawingButtons(tool) {
+      this.replayDrawingTool = tool;
+      this.syncPressedState('[data-replay-draw-tool]', (button) => button.dataset.replayDrawTool === tool);
+    },
+
+    updateReplayHud(candle) {
+      if (!candle) return;
+      const open = Number(candle.open);
+      const close = Number(candle.close);
+      const chg = open ? ((close - open) / open) * 100 : 0;
+      setTonedText('replayHudO', niftyNumber(open, 2));
+      setTonedText('replayHudH', niftyNumber(candle.high, 2), 'pos');
+      setTonedText('replayHudL', niftyNumber(candle.low, 2), 'neg');
+      setTonedText('replayHudC', niftyNumber(close, 2), chg >= 0 ? 'pos' : 'neg');
+      setTonedText('replayHudV', niftyVolume(candle.volume), 'info');
+      setTonedText('replayHudChg', fmt.pct(chg), chg >= 0 ? 'pos' : 'neg');
+      const summary = $('#replayChartOhlcSummary');
+      if (summary) {
+        summary.textContent = `O ${niftyNumber(open, 2)} · H ${niftyNumber(candle.high, 2)} · L ${niftyNumber(candle.low, 2)} · C ${niftyNumber(close, 2)} · Vol ${niftyVolume(candle.volume)}`;
+      }
+    },
+
+    renderReplayChain(chain) {
+      this.renderChain(chain || {}, {
+        ids: {
+          title: 'replayChainTitle',
+          sub: 'replayChainExpirySub',
+          body: 'replayChainTbody',
+          callTotal: 'replayChainCallTotal',
+          putTotal: 'replayChainPutTotal',
+          pcr: 'replayChainPcr',
+          ratioCall: 'replayChainRatioCall',
+          ratioPut: 'replayChainRatioPut',
+          maxPain: 'replayChainMaxPainChip',
+        },
+        pinned: this.replayPinnedStrike,
+      });
+    },
+
+    renderReplayPaper(step) {
+      const tracks = (step && step.tracks) || null;
+      const auto = tracks && tracks.auto ? tracks.auto.paper || {} : null;
+      const curated = tracks && tracks.curated ? tracks.curated.paper || {} : null;
+      const autoIds = {
+        open: 'replayPaperOpen',
+        realized: 'replayPaperRealized',
+        closed: 'replayPaperClosed',
+        recent: 'replayPaperRecent',
+        equity: 'replayPaperEquity',
+        r: 'replayPaperAutoR',
+      };
+      const curatedIds = {
+        open: 'replayCuratedPaperOpen',
+        realized: 'replayCuratedPaperRealized',
+        closed: 'replayCuratedPaperClosed',
+        recent: 'replayCuratedPaperRecent',
+        equity: 'replayCuratedPaperEquity',
+        r: 'replayCuratedPaperR',
+      };
+      this.renderPaperPanel('', auto || (step && step.paper) || {}, autoIds);
+      this.renderPaperPanel('', curated || {}, curatedIds);
+      const bits = [];
+      if (auto) bits.push(`A ${isFinite(Number(auto.realized_r)) ? fmt.r(Number(auto.realized_r)) : '—'}`);
+      if (curated) bits.push(`C ${isFinite(Number(curated.realized_r)) ? fmt.r(Number(curated.realized_r)) : '—'}`);
+      const chip = $('#replayPaperPnlChip');
+      if (chip) {
+        chip.textContent = `P&L: ${bits.join(' · ') || '—'}`;
+        const a = Number(auto && auto.realized_r);
+        const c = Number(curated && curated.realized_r);
+        const tone = (a >= 0 && c >= 0 && bits.length) ? 'pos' : (a < 0 && c < 0 && bits.length) ? 'neg' : '';
+        chip.className = `soft-pill ${tone}`.trim();
+      }
+    },
+
+    syncReplayEventFilterButtons() {
+      this.syncPressedState('[data-replay-event-filter]', (button) => button.dataset.replayEventFilter === this.replayEventFilter);
+    },
+
+    renderReplayEvents(index = this.replayIndex) {
+      if (!this.replay) return;
+      const steps = (this.replay && this.replay.steps) || [];
+      const bounded = Math.max(0, Math.min(steps.length - 1, Number(index) || 0));
+      this.replayEvents = [];
+      for (let cursor = 0; cursor <= bounded; cursor += 1) {
+        const events = (steps[cursor] && steps[cursor].events) || [];
+        if (events.length) this.replayEvents = this.replayEvents.concat(events);
+      }
+      this.renderEventBuckets(this.replayEvents, {
+        filter: this.replayEventFilter,
+        track: this.replayEventTrackFilter || 'all',
+        logPrefix: 'replayPhaseLog',
+        metaPrefix: 'replayPhaseLogMeta',
+        emptyMessage: 'Load a replay session to see its events.',
+      });
+    },
+
 
     /* U5: the play/pause icon and the accessible name must change together. */
     setPlayButton(playing) {

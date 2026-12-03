@@ -876,11 +876,24 @@ def api_nifty_replay():
     module = _nifty_module()
     if isinstance(module, Exception):
         return _error("Nifty desk backend is not available yet.", 503)
+    trigger_basis = (
+        request.args.get("trigger")
+        or request.args.get("trigger_basis")
+        or "close"
+    )
+    oi_threshold = (
+        request.args.get("oi_threshold")
+        or request.args.get("threshold")
+        or "12"
+    )
     try:
         payload = module.replay_payload(
             session_date=request.args.get("session") or None,
             character=str(request.args.get("character") or "all"),
             scenario=str(request.args.get("scenario") or "mixed"),
+            trigger_basis=trigger_basis,
+            oi_threshold=oi_threshold,
+            tracks=request.args.get("tracks") or None,
         )
         return jsonify(json_safe(payload))
     except Exception:  # noqa: BLE001
@@ -939,10 +952,17 @@ def _levels_context(payload: dict | None = None):
     try:
         # A client-supplied ``spot`` is deliberately ignored: the trusted
         # reference comes from the desk context, because the service uses it
-        # as the anchor for the ±10 % level band.
+        # as the anchor for the ±10 % level band. ``source=replay`` asks the
+        # desk for the replay candle frame, so a historical session's editor
+        # is seeded from and validated against the candles being replayed.
         context = module.levels_context(
             session_date=data.get("session") or request.args.get("session"),
             spot=None,
+            source=(
+                data.get("source")
+                or request.args.get("source")
+                or "live"
+            ),
         )
     except Exception:  # noqa: BLE001
         app.logger.exception("nifty levels context failed")
@@ -1207,6 +1227,7 @@ def api_telegram_preview():
     payload = telegram_service.preview_messages(
         str(request.args.get("style") or "c1"),
         footer=footer_value,
+        kind=str(request.args.get("kind") or "trigger"),
     )
     return jsonify(json_safe(payload))
 
@@ -1219,6 +1240,7 @@ def api_telegram_sample():
         str(payload.get("style") or "c1"),
         str(payload.get("scenario") or "pe_block_curated"),
         footer=_as_bool(footer) if footer is not None else None,
+        kind=str(payload.get("kind") or "trigger"),
     )
     code = 200 if result.get("ok") else 502
     return jsonify({"ok": bool(result.get("ok")), **json_safe(result)}), code

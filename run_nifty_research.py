@@ -84,7 +84,12 @@ def main(argv=None) -> int:
     parser.add_argument("--synthetic-days", type=int, default=120)
     parser.add_argument("--rr", type=float, default=1.5)
     parser.add_argument("--wait", type=int, default=1)
-    parser.add_argument("--cooldown", type=int, default=5)
+    parser.add_argument(
+        "--cooldown",
+        type=int,
+        default=5,
+        help="Bars a level waits after its own trigger (per level)",
+    )
     parser.add_argument("--train-days", type=int, default=120)
     parser.add_argument("--test-days", type=int, default=30)
     parser.add_argument("--oos-fraction", type=float, default=0.6)

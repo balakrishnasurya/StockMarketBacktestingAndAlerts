@@ -96,15 +96,28 @@ def test_level_editor_button_controls_the_editor_card(client):
     assert 'aria-expanded="false"' in tag
 
 
+def test_replay_level_editor_button_controls_its_own_card(client):
+    html = _html(client)
+    assert html.count('id="replayLevelEditorCard"') == 1
+    tag = _tag(html, "replayLevelEditorBtn")
+    assert 'aria-controls="replayLevelEditorCard"' in tag
+    assert 'aria-expanded="false"' in tag
+
+
 def test_replay_gate_card_has_the_scope_chip(client):
     html = _html(client)
     assert html.count('id="replayPhaseGateScope"') == 1
     tag = _tag(html, "replayPhaseGateScope")
     assert 'class="phase-meta"' in tag
     # Rendered by the shared renderPhasePanels(prefix='replay') writer, so it
-    # must sit in the replay 03 card head, next to the threshold and PCR chips.
-    assert html.index('id="replayPhaseGateScope"') < html.index('id="replayPhase3Threshold"')
-    assert html.index('id="replayPhaseGateScope"') < html.index('id="replayPhasePcr"')
+    # must sit in the replay 03 card's Auto track head, ahead of the gate tiles.
+    card = html.index('<i class="phase-dot amber"></i> 03 OI Gate Validation')
+    scope = html.index('id="replayPhaseGateScope"')
+    tiles = html.index('id="replayGateCEState"')
+    assert card < scope < tiles
+    assert html.count('id="replayCuratedPhaseGateScope"') == 1
+    curated_scope = html.index('id="replayCuratedPhaseGateScope"')
+    assert scope < curated_scope < html.index('id="replayCuratedGateCEState"')
 
 
 def test_chart_has_a_text_alternative_and_live_ohlc_summary(client):

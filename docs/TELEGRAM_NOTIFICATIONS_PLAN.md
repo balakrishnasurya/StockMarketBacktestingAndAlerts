@@ -9,6 +9,8 @@
   Telegram.
 - A dedicated **Telegram Alerts** page (`/?page=telegram`) previews C1/C2/C3 tickets and controls
   tracks, sides, gate outcomes, scheduling, duplicate policy, caps, pause and dry runs.
+- A complementary **ARMED / early setup alert** is implemented separately (on by default); see
+  [`NIFTY_EARLY_ARMED_ALERT_PLAN.md`](NIFTY_EARLY_ARMED_ALERT_PLAN.md). Trigger alerts are unchanged.
 
 ---
 

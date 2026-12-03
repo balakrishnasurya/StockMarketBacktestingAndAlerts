@@ -144,7 +144,11 @@ Scenario tests already encoded:
 | Close back beyond level ± `invalBuf` on a non-pullback candle | state resets; no signal |
 | Pullback stays too far above the level with `requireRetest=True` | no signal |
 | Pattern outside 09:20–15:00 | no signal |
-| A second breakout inside `cooldownBars` | suppressed |
+| A second breakout on the *same* level inside `cooldownBars` | suppressed |
+| A different level's breakout while another level is cooling | detected (per-level cooldown) |
+| A candle crossing two levels where the extreme one is cooling | the eligible level is selected |
+| A trigger blocked by the OI gate or by `minRiskPts` | no cooldown armed |
+| Cooldown opened on the previous session | cleared on the new session |
 | Same bar touches stop and target | stop first (conservative) |
 | Gap through stop | fill at the open, worse than −1R |
 | Entry near 15:15 | square-off at the next bar open |

@@ -80,6 +80,12 @@
 .tg-check:hover { border-color: rgba(var(--accent-rgb), 0.35); }
 .tg-check input { accent-color: var(--accent); width: 14px; height: 14px; }
 .tg-master { margin-top: 2px; }
+.tg-early-block {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--card-border);
+}
+.tg-early-block .hint { margin: 4px 0 0; }
 
 .tg-save-row {
   display: flex;
@@ -164,7 +170,7 @@
 
 .tg-counts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
   gap: 7px;
   margin-bottom: 10px;
 }

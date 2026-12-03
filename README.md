@@ -156,6 +156,8 @@ Flask or a browser.
 │   ├── TELEGRAM_NOTIFICATIONS_PLAN.md
 │   ├── TELEGRAM_MESSAGE_OPTIONS.md
 │   ├── TELEGRAM_SETTINGS_PAGE_PLAN.md
+│   ├── NIFTY_EARLY_ARMED_ALERT_PLAN.md
+│   ├── NIFTY_LIVE_INTRABAR_ALERTS_PLAN.md
 │   └── screenshots/           current UI screenshots
 ├── data/                      cached candles (git-ignored)
 ├── results/                   backtest CSVs (git-ignored)
@@ -327,19 +329,32 @@ including the deferred, measured trading-semantics decisions — is in
   active trade, session P&L). Replay OI is **deterministic** (a fixed synthetic baseline, never the
   live chain), so the same session replays identically; the payload reports
   `data_source: cache|synthetic`, and requesting a session that is not in the cache returns an error
-  instead of silently replaying a different day. Replay mirrors the live desk's **three-phase
-  pipeline** (01 Levels, 02 Pattern Trigger, 03 OI Gate Validation) and carries its own **Replay
-  Setup Trace Log**; its **View** button jumps the replay to the setup's completion bar and
-  highlights the setup on the replay chart. The latest session loads automatically on the 46th bar.
+  instead of silently replaying a different day.
+  **The replay desk now mirrors the live desk end to end**: the same **AUTO / CURATED Phase-1
+  tracks** with the **Phase-1 level editor** (the custom-level input — add/lock/re-price/remove/
+  restore/sync/reset, scoped to the replayed session), the same **Intrabar / Bar close** Phase-2
+  basis selector (seeded from the live desk's current choice), the same **12L / 15L** Phase-3 OI
+  gate threshold, chart style/overlay + drawing tools (in a replay-only drawing namespace), the OHLC
+  HUD, the labelled synthetic option chain, the Auto/Curated **paper accounts**, the **phase event
+  log** and the **Replay Setup Trace Log** with a track filter. Its **View** button jumps the replay
+  to the setup's completion bar and highlights the setup on the replay chart. The latest session
+  loads automatically on the 46th bar.
 - Optional 10–120s auto-poll; one-shot **Refresh now**
 - **Telegram alerts for CE/PE triggers**: a server-side scheduler polls the desk during market hours
   (default every minute, even with the browser closed) and sends one ticket-style message per new
   trigger — entry, stop, target, risk, R:R, plus an OI gate block (PASS/BLOCK with reference strike,
   OI difference and minimum threshold). When the gate is unknown the gate block is omitted, leaving
   the clean plan ticket. Each message names its Phase-1 track (`Auto` / `Curated`); when both tracks
-  are enabled the Telegram page decides whether both fire or the preferred track wins. Toggle it,
-  choose the notification trigger basis and interval, and send a test message from the strip under
-  the read-only banner. Open the separate
+  are enabled the Telegram page decides whether both fire or the preferred track wins. An optional
+  **early setup alert** can fire when Phase 2 becomes *armed* (breakout + pullback complete) and the
+  OI gate is improving in the trade direction; the trigger ticket is unchanged. **Live (intrabar)
+  alerts** evaluate the still-forming 5-minute bar: a *level reclaimed* watch message goes out within
+  about a minute of price crossing a Phase-1 level, the ARMED alert appears as soon as the pullback
+  bar starts forming, and on the Intrabar basis the TRIGGER ticket fires at the wick instead of after
+  the bar close. Live alerts are labelled as unconfirmed and a setup whose price is already far from
+  the trigger is suppressed — see [Intrabar (live) alerts](#intrabar-live-alerts). Toggle it, choose the
+  notification trigger basis and interval, and send a test message from the strip under the read-only
+  banner. Open the separate
   **✈️ Telegram Alerts** page for message previews, track/side/gate filters, scheduling, dry runs and
   today's activity. Setup is in [Telegram alerts](#telegram-alerts) below.
 - Starts after the close? The first poll still pulls the current session's intraday candles once, so the
@@ -368,11 +383,17 @@ Phase 1 runs as **two independent tracks** over the same candles:
   the same bar, the Telegram page chooses whether to send both, prefer Curated (default) or prefer
   Auto.
 - Curated edits re-simulate the current session from its open, so the desk shows what the new
-  ladder would have caught. Telegram only sends triggers for the latest closed bar, so a
-  retroactive signal never becomes a burst of old alerts.
+  ladder would have caught. Closed-bar triggers are never re-sent for old bars, and live preview
+  alerts only exist while their bar is still forming, so a retroactive signal never becomes a burst
+  of old alerts.
+- **Replay honours both tracks too.** Replay starts on the tracks enabled for the live desk but owns
+  its toggles (flipping them never rewrites `nifty_level_tracks`). Opening the Replay Level Editor
+  seeds/edits the curated ladder for **that replayed session only**, so experimenting on a historical
+  day cannot move the live ladder; the level price band is anchored to that session's own close
+  rather than today's spot.
 - The curated snapshot and its revision live in `state/nifty_levels.json`; the enabled tracks are
   `nifty_level_tracks` in `state/settings.json`. Zones ribbons draw the primary track (Auto when
-  enabled); price lines and markers carry both tracks.
+  enabled); price lines and markers carry both tracks. Replay follows the same rule.
 
 #### Telegram alerts
 
@@ -429,9 +450,21 @@ notifications. It never shows the bot token or chat id.
   “Alert only — no auto-order” footer.
 - **Message style**: C1 full ticket, C2 compact gate, C3 literal gate line, rendered by the same
   formatter the scheduler uses.
-- **Message preview gallery**: three styles × three sample scenarios (PE · BLOCK · Curated,
-  CE · PASS · Auto, CE · UNKNOWN · Auto) in a Telegram-style bubble. “Send this sample” delivers the
-  selected ticket without touching trigger de-dupe state.
+- **Early setup alerts**: on by default. When Phase 2 becomes **ARMED** and the OI gate has improved
+  in the trade direction (the diff is larger than at the breakout and is positive for that side,
+  even if it has not reached the pass threshold), send an extended armed ticket. It shows breakout,
+  pullback and trigger levels, put/call OI and gate diff at breakout vs now, the gate transition,
+  spot distance to trigger, and the track. It has no stop/target plan and does not alter trigger
+  alerts or consume the trigger daily cap/cooldown. On the **Intrabar** basis the ARMED alert can be
+  sent from the still-forming pullback bar (footer says `live 10:00–10:05 bar`); the closed-bar alert
+  remains the confirmation path and never re-sends the same setup.
+- **Live (intrabar) alerts**: see [Intrabar (live) alerts](#intrabar-live-alerts). Two switches:
+  *Live (intrabar) alerts from the still-forming 5-minute bar* and
+  *Level-reclaim watch alerts while the bar is still open*.
+- **Message preview gallery**: a **Trigger / Early setup** switch. Trigger previews cover three
+  styles × three scenarios (PE · BLOCK · Curated, CE · PASS · Auto, CE · UNKNOWN · Auto); Early
+  previews cover PE · ARMED · BLOCK → PASS and CE · ARMED · BLOCK → BLOCK. “Send this sample”
+  delivers the selected ticket without touching trigger de-dupe state.
 - **Today's plan / activity**: triggers, sent, suppressed and failed counts, budget used, and a
   recent table with side, track, gate, status and suppression reason (side/gate filter, duplicate,
   daily cap, cooldown, first-run seed, stale). **Test rules on latest snapshot** runs a dry run —
@@ -440,8 +473,28 @@ notifications. It never shows the bot token or chat id.
   `state/nifty_telegram_state.json`; the send log is capped in `state/telegram_log.json`.
 - The NIFTY strip’s **⚙ Advanced** link opens this page.
 
+#### Intrabar (live) alerts
+
+The desk normally evaluates Phase 2 on **closed** 5-minute bars, which makes every alert at least
+one bar late. With `nifty_notify_live_enabled` (default on, Intrabar basis only) it also evaluates
+the **still-forming** bar and the notifier can alert while that bar is open:
+
+| Message | Fires when | 2026-12-03 example |
+|---|---|---|
+| `👀 NIFTY CE · 25,646.00 RECLAIMED` | the forming bar closes through a Phase-1 level; price is still on the reclaimed side, inside the engine's `max_break_dist`, the bar did not open through the level, and live OI is not against the trade | **09:59** (level reclaimed 09:58) |
+| `🟡 NIFTY CE · ARMED` (live) | the forming pullback bar satisfies the armed conditions; OI positive and not materially worse than at the breakout; spot within 30 pts of the trigger and above the pullback invalidation | **10:01** (was 10:06:06 — sent 48.7 pts from the trigger, already dead) |
+| `🟢/🔴 NIFTY … · TRIGGER` (live) | on the Intrabar basis a wick through the trigger level while the bar is open | **10:31** for the 10:30 PE trigger (was 10:36:05) |
+
+`nifty_notify_reclaim_enabled` controls the watch message. Live messages are explicitly labelled
+`live … bar`, never quote a fake close time, and are de-duplicated against the closed-bar alert for
+the same setup. A setup whose spot has already run away (more than 30 pts from the trigger), is
+through its invalidation, or already traded the trigger is suppressed (`far_from_trigger`,
+`invalidated`, `triggered` in the activity table). The full forensic timeline and replay are in
+[docs/NIFTY_LIVE_INTRABAR_ALERTS_PLAN.md](docs/NIFTY_LIVE_INTRABAR_ALERTS_PLAN.md) and
+`docs/analysis/`.
+
 ![NIFTY Live Desk](docs/screenshots/nifty-desk.png)
-![NIFTY replay](docs/screenshots/nifty-replay.png)
+![NIFTY replay](docs/screenshots/nifty-replay-parity-detail.png)
 ![NIFTY area chart](docs/screenshots/nifty-area.png)
 ![NIFTY Daylight atmosphere](docs/screenshots/nifty-daylight.png)
 
@@ -498,8 +551,8 @@ poll `/api/jobs/<id>` for `progress`, `message`, `logs`, `result` and `error`.
 | GET | `/api/strategies` | study context |
 | POST | `/api/strategies`, `/inspect` | create/register a strategy, inspect live state |
 | GET/POST | `/api/theme`, `/apply`, `/save`, `/delete`, `/reset` | theme engine |
-| GET | `/api/nifty/live`, `/replay/options`, `/replay` | NIFTY desk payloads (`live?tracks=auto,curated` previews tracks) |
-| GET | `/api/nifty/levels` | Phase-1 Auto/Curated ladders for the level editor |
+| GET | `/api/nifty/live`, `/replay/options`, `/replay` | NIFTY desk payloads (`live?tracks=auto,curated` previews tracks; `replay?session=…&trigger=intrabar&oi_threshold=15&tracks=auto,curated` mirrors the live knobs) |
+| GET | `/api/nifty/levels` | Phase-1 Auto/Curated ladders for the level editor (`?session=…&source=replay` for the Replay Studio) |
 | POST | `/api/nifty/levels/seed`, `/lock`, `/update`, `/add`, `/remove`, `/restore`, `/sync`, `/reset` | curated level editing |
 | POST | `/api/nifty/reload` | refresh caches and live snapshot |
 | GET | `/api/telegram/status` | Telegram config, scheduler state, notifier state, recent sends |
@@ -507,8 +560,8 @@ poll `/api/jobs/<id>` for `progress`, `message`, `logs`, `result` and `error`.
 | POST | `/api/telegram/check` | run one notifier check now; pass `{"dry_run": true}` to evaluate rules without sending |
 | GET | `/api/telegram/config` | Telegram settings page model: settings, options, status, activity, previews |
 | POST | `/api/telegram/config` | validate + save notification rules/tracks |
-| GET | `/api/telegram/preview?style=c1` | preview gallery messages for a style (`c1`/`c2`/`c3`) |
-| POST | `/api/telegram/sample` | send one `{style, scenario}` sample ticket (not a trigger) |
+| GET | `/api/telegram/preview?style=c1` | preview gallery messages for a style (`c1`/`c2`/`c3`); add `kind=early` for armed previews |
+| POST | `/api/telegram/sample` | send one `{kind, style, scenario}` sample ticket (not a trigger) |
 | POST | `/api/telegram/pause` | pause/resume: `{minutes}`, `{until_day}`, or `{resume}` |
 
 All responses are JSON-safe (`NaN`/`Infinity` become `null`); errors use `{"ok": false, "error": "..."}`.
@@ -593,7 +646,7 @@ The Python port of the Pine v6 indicator lives in `nifty_three_phase.py` and is 
 | Phase | What it does | Module |
 |---|---|---|
 | **1 · Levels** | Weekly / daily / micro geometric bisection trees, pivot snapping, confluence merge, exact pins, AUX midpoints | `LadderBuilder` |
-| **2 · Pattern** | Green breakout → red pullback whose **wick and close** may reclaim up to `pbTol=40` beyond the level → break of the pullback high (CE); mirror for PE. `maxWaitTrig=0` = unlimited attempts after the pullback | `simulate_patterns` |
+| **2 · Pattern** | Green breakout → red pullback whose **wick and close** may reclaim up to `pbTol=40` beyond the level → break of the pullback high (CE); mirror for PE. `maxWaitTrig=0` = unlimited attempts after the pullback. A confirmed trigger cools **only its own level** for `cooldownBars=5`; other levels keep scanning, and OI-blocked / min-risk-rejected triggers arm no cooldown | `simulate_patterns` |
 | **3 · OI gate** | Manual ladder or two OI values; Put−Call (CE) / Call−Put (PE) threshold at the **nearest strike** from `oi_strike_step`; optional PCR filter. `oi_strike_band` is deprecated | `evaluate_oi_gate` |
 
 **Replay assumptions**: bar-close entries, fixed stop at the pullback extreme ± 5, fixed `R`
@@ -794,6 +847,9 @@ NIFTY notification behaviour persists in `state/settings.json` and is normally e
 | `nifty_notify_cooldown_minutes` | `0` (off) | minimum gap between sends |
 | `nifty_notify_style` | `c1` | ticket style (`c1`/`c2`/`c3`) |
 | `nifty_notify_include_footer` | `false` | add “Alert only — no auto-order” |
+| `nifty_notify_early_enabled` | `true` | early ARMED setup alerts |
+| `nifty_notify_live_enabled` | `true` | intrabar/forming-bar alerts (Intrabar basis) |
+| `nifty_notify_reclaim_enabled` | `true` | level-reclaim watch alerts |
 | `nifty_notify_paused_until` | `null` | pause/snooze timestamp |
 
 The in-process scheduler starts with `python app.py`; run only one app instance so two schedulers
@@ -808,9 +864,12 @@ in `state/telegram_log.json`; suppressed triggers are recorded with a reason in
 - **The browser tab must stay open for watchlist auto-scan.** NIFTY CE/PE Telegram alerts do not
   need the tab: the server-side scheduler polls the desk during market hours. The watchlist scanner
   still has no push channel.
-- **NIFTY triggers are confirmed on closed 5-minute bars**, so a Telegram message can arrive up to
-  one bar after the intrabar break. A sleeping machine stops the scheduler; the server process must
-  stay running.
+- **NIFTY alerts now have two confirmation levels**: the desk's charts/replay/paper keep using
+  **closed** 5-minute bars, and the closed-bar alert is the confirmation path. With live alerts on
+  (Intrabar basis), a forming-bar reclaim/ARMED/TRIGGER message can arrive about a minute after the
+  price event, but the forming bar can still close differently — those messages are labelled
+  `live … bar` and are watch/early warnings, not confirmed signals. A sleeping machine stops the
+  scheduler; the server process must stay running.
 - **One app instance only**: the scheduler is an in-process thread. Two `python app.py` processes
   could each poll the desk (state de-dupe reduces, but does not eliminate, duplicate sends). If you
   use an external scheduler instead, disable the in-process one with `NIFTY_SCHEDULER=off`.
@@ -829,9 +888,15 @@ in `state/telegram_log.json`; suppressed triggers are recorded with a reason in
   is synthetic and Phase 3 can only be previewed live. The synthetic baseline is now deterministic
   (fixed 50 L / 15 % IV), so an old session replays identically instead of drifting with the current
   live chain; `data_source` in the payload says whether the candles came from the cache or from the
-  built-in synthetic fallback.
-- **NIFTY replay is bar-close**: OHLC bars cannot prove intrabar order; exits are documented
-  assumptions.
+  built-in synthetic fallback. The replay desk exposes the same 12L/15L gate threshold, but it is
+  applied to the synthetic ladder.
+- **NIFTY replay's API default is bar-close**: OHLC bars cannot prove intrabar order, and exits are
+  documented assumptions. The Replay endpoint defaults to bar close when no basis is supplied; the
+  Replay Studio opens on the live desk's current basis (Intrabar by default) and can switch, but the
+  intrabar fill caveat below applies there too.
+- **Replay payload cost**: mirroring both tracks roughly doubles the per-step payload and the cold
+  build (the pattern run is cached per track/basis/revision, and a corrected candle invalidates it).
+  Rebuilt payloads are reused for up to 30 minutes or until the next level edit/refresh.
 - **Intrabar fills are close-confirmed**: with the Intrabar trigger basis the trigger still requires a
   confirming candle close, but the paper entry is booked at the intrabar trigger price. That entry is
   optimistic; on the research cache it is worth roughly +142 R versus the same rules without the
@@ -849,6 +914,21 @@ in `state/telegram_log.json`; suppressed triggers are recorded with a reason in
   filter, duplicate policy, daily cap or cooldown is recorded as *suppressed* and will not be re-sent
   if the rule is relaxed later that session. Use the page's “Test rules on latest snapshot” before
   changing filters mid-session.
+- **Early-alert OI is first-observed, not historical**: Upstox option OI is a snapshot endpoint. The
+  early setup alert compares the first captured breakout reading with the armed/current reading and
+  labels a late capture as `first seen HH:MM`. If the app was not running at the breakout, an exact
+  breakout-time OI cannot be reconstructed; the closed-bar alert is skipped unless both numeric
+  readings exist and the armed diff is improving. The forming-bar (live) alert still needs a
+  positive diff and tolerates up to 1.0 L of give-back versus the breakout snapshot; the reclaim
+  watch is suppressed when the live diff is negative for the trade direction.
+- **Live alerts are unconfirmed and not followed up**: a forming-bar reclaim can fail to close as a
+  breakout, and a live ARMED alert can be followed by a close-based invalidation without a
+  “cancelled” message. The activity table records what was sent/suppressed; there is no
+  invalidation follow-up yet.
+- **Live alerts need a fresh candle feed**: the forming bar comes from the Upstox intraday endpoint
+  on each scheduler poll, so an alert can be as late as one poll interval (~1 minute) plus data
+  latency. If candles are stale (`ticker.candle_stale`) the desk still evaluates them; treat the
+  message timestamps as the observed time.
 - **Setup-trace identity**: trace ids embed the setup's ordinal within that build, so a curated
   re-simulation that adds/removes an earlier setup can renumber later traces and leave both rows in
   the merged log.

@@ -35,6 +35,9 @@ NOTIFICATION_KEYS = (
     "nifty_notify_cooldown_minutes",
     "nifty_notify_style",
     "nifty_notify_include_footer",
+    "nifty_notify_early_enabled",
+    "nifty_notify_live_enabled",
+    "nifty_notify_reclaim_enabled",
     "nifty_notify_paused_until",
 )
 
@@ -70,6 +73,9 @@ def _options() -> dict:
             {"id": "prefer_auto", "label": "Prefer Auto"},
         ],
         "styles": [dict(item) for item in telegram_preview.STYLES],
+        "early_scenarios": [
+            dict(item) for item in telegram_preview.EARLY_SCENARIOS
+        ],
         "intervals": [1, 2, 5, 10, 15, 30],
         "basis": [
             {"id": "intrabar", "label": "Intrabar"},
@@ -105,6 +111,9 @@ def config_payload() -> dict:
         "today": notifier_status.get("today") or {},
         "events": notifier_status.get("events") or [],
         "previews": telegram_preview.preview_matrix(
+            footer=bool(settings.get("nifty_notify_include_footer"))
+        ),
+        "early_previews": telegram_preview.early_preview_matrix(
             footer=bool(settings.get("nifty_notify_include_footer"))
         ),
         "recent": telegram.recent_log(20),
@@ -222,6 +231,18 @@ def validate_patch(patch: dict) -> tuple[dict | None, str | None]:
         clean["nifty_notify_include_footer"] = bool(
             patch["nifty_notify_include_footer"]
         )
+    if "nifty_notify_early_enabled" in patch:
+        clean["nifty_notify_early_enabled"] = bool(
+            patch["nifty_notify_early_enabled"]
+        )
+    if "nifty_notify_live_enabled" in patch:
+        clean["nifty_notify_live_enabled"] = bool(
+            patch["nifty_notify_live_enabled"]
+        )
+    if "nifty_notify_reclaim_enabled" in patch:
+        clean["nifty_notify_reclaim_enabled"] = bool(
+            patch["nifty_notify_reclaim_enabled"]
+        )
 
     return clean, None
 
@@ -235,27 +256,41 @@ def save_config(patch: dict) -> tuple[dict | None, str | None]:
     return notification_settings(settings), None
 
 
-def preview_messages(style: str = "c1", *, footer: bool | None = None) -> dict:
+def preview_messages(
+    style: str = "c1",
+    *,
+    footer: bool | None = None,
+    kind: str = "trigger",
+) -> dict:
     settings = load_settings()
     use_footer = (
         bool(settings.get("nifty_notify_include_footer"))
         if footer is None
         else bool(footer)
     )
-    return {
-        "ok": True,
-        "options": telegram_preview.options(),
-        "messages": [
+    kind_key = "early" if str(kind or "").strip().lower() == "early" else "trigger"
+    if kind_key == "early":
+        messages = telegram_preview.early_preview_matrix(footer=use_footer)
+    else:
+        messages = [
             telegram_preview.preview_message(
                 style, scenario["id"], footer=use_footer
             )
             for scenario in telegram_preview.SCENARIOS
-        ],
+        ]
+    return {
+        "ok": True,
+        "kind": kind_key,
+        "options": telegram_preview.options(),
+        "messages": messages,
     }
 
 
 def send_sample(
-    style: str, scenario: str, footer: bool | None = None
+    style: str,
+    scenario: str,
+    footer: bool | None = None,
+    kind: str = "trigger",
 ) -> dict:
     """Send the selected sample ticket; does not touch trigger de-dupe state."""
     settings = load_settings()
@@ -264,9 +299,14 @@ def send_sample(
         if footer is None
         else bool(footer)
     )
-    message = telegram_preview.preview_message(
-        style, scenario, footer=use_footer
-    )
+    if str(kind or "").strip().lower() == "early":
+        message = telegram_preview.early_preview_message(
+            scenario, footer=use_footer
+        )
+    else:
+        message = telegram_preview.preview_message(
+            style, scenario, footer=use_footer
+        )
     outcome = telegram.send_message(message["html"], kind="sample")
     return {
         "ok": bool(outcome.get("ok")),

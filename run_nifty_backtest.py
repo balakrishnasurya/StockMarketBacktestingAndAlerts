@@ -261,7 +261,12 @@ def parse_args(argv=None):
     parser.add_argument("--synthetic-days", type=int, default=90)
     parser.add_argument("--rr", type=float, default=1.5, help="Target R multiple")
     parser.add_argument("--wait", type=int, default=1, help="Max bars pullback → trigger")
-    parser.add_argument("--cooldown", type=int, default=5)
+    parser.add_argument(
+        "--cooldown",
+        type=int,
+        default=5,
+        help="Bars a level waits after its own trigger (per level)",
+    )
     parser.add_argument("--max-wait-pb", type=int, default=6)
     parser.add_argument("--min-gap", type=float, default=100.0)
     parser.add_argument("--merge-tol", type=float, default=30.0)

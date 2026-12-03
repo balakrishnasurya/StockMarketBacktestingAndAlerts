@@ -6,6 +6,8 @@
     config: null,
     style: 'c1',
     scenario: 'pe_block_curated',
+    messageType: 'trigger',
+    earlyScenario: 'pe_armed_improving',
     dirty: false,
     loading: false,
     initialized: false,
@@ -96,6 +98,10 @@
     return state.scenario || 'pe_block_curated';
   }
 
+  function currentEarlyScenario() {
+    return state.earlyScenario || 'pe_armed_improving';
+  }
+
   function markDirty() {
     state.dirty = true;
     const hint = $('#tgDirtyState');
@@ -174,12 +180,30 @@
   function renderPreview() {
     const host = $('#tgPreview');
     if (!host || !state.config) return;
-    const messages = state.config.previews || [];
-    const style = currentStyle();
-    const scenario = currentScenario();
-    const message = messages.find(
-      (item) => item.style === style && item.scenario === scenario
-    ) || messages.find((item) => item.scenario === scenario) || messages[0];
+    const isEarly = state.messageType === 'early';
+    const styleTabs = $('#tgStyleTabs');
+    const scenarioTabs = $('#tgScenarioTabs');
+    const earlyTabs = $('#tgEarlyScenarioTabs');
+    if (styleTabs) styleTabs.hidden = isEarly;
+    if (scenarioTabs) scenarioTabs.hidden = isEarly;
+    if (earlyTabs) earlyTabs.hidden = !isEarly;
+    $$('[data-tg-type]').forEach((button) => {
+      button.classList.toggle('active', button.dataset.tgType === state.messageType);
+    });
+
+    let message = null;
+    let style = currentStyle();
+    let scenario = currentScenario();
+    if (isEarly) {
+      scenario = currentEarlyScenario();
+      const messages = state.config.early_previews || [];
+      message = messages.find((item) => item.scenario === scenario) || messages[0];
+    } else {
+      const messages = state.config.previews || [];
+      message = messages.find(
+        (item) => item.style === style && item.scenario === scenario
+      ) || messages.find((item) => item.scenario === scenario) || messages[0];
+    }
     if (!message) {
       host.innerHTML = '<span class="muted">No preview available.</span>';
       return;
@@ -188,12 +212,18 @@
     const label = $('#tgPreviewLabel');
     if (label) label.textContent = message.label || '';
     const time = $('#tgPreviewTime');
-    if (time) time.textContent = '14:25';
+    if (time) time.textContent = isEarly ? '14:20' : '14:25';
     $$('[data-tg-style]').forEach((button) => {
       button.classList.toggle('active', button.dataset.tgStyle === style);
     });
     $$('[data-tg-scenario]').forEach((button) => {
       button.classList.toggle('active', button.dataset.tgScenario === scenario);
+    });
+    $$('[data-tg-early-scenario]').forEach((button) => {
+      button.classList.toggle(
+        'active',
+        button.dataset.tgEarlyScenario === scenario
+      );
     });
   }
 
@@ -208,6 +238,9 @@
       cooldown: 'cooldown',
       seeded: 'first-run seed',
       stale: 'stale',
+      far_from_trigger: 'price far from trigger',
+      invalidated: 'setup invalidated',
+      triggered: 'trigger already fired',
     };
     return labels[reason] || String(reason || '').replace(/_/g, ' ');
   }
@@ -222,16 +255,26 @@
     }[status] || status || '—';
   }
 
+  function kindLabel(kind) {
+    return {
+      early: 'Early',
+      reclaim: 'Reclaim',
+      trigger: 'Trigger',
+    }[kind] || 'Trigger';
+  }
+
   function renderActivity(notifier) {
     const today = notifier.today || {};
     const budget = notifier.budget || {};
     const counts = $('#tgCounts');
     if (counts) {
       const cards = [
-        ['Triggers', today.total || 0],
+        ['Entries', today.total || 0],
         ['Sent', today.sent || 0],
+        ['Early', today.early_sent || 0],
+        ['Reclaim', today.reclaim_sent || 0],
         ['Suppressed', today.suppressed_total || 0],
-        ['Budget', `${budget.used || 0}/${budget.max || '∞'}`],
+        ['Trigger cap', `${budget.used || 0}/${budget.max || '∞'}`],
       ];
       counts.innerHTML = cards.map(([label, value]) => {
         const card = document.createElement('div');
@@ -252,7 +295,7 @@
     if (!events.length) {
       const row = document.createElement('tr');
       const cell = document.createElement('td');
-      cell.colSpan = 6;
+      cell.colSpan = 7;
       cell.className = 'muted';
       cell.textContent = 'No activity yet today.';
       row.appendChild(cell);
@@ -263,6 +306,7 @@
       const row = document.createElement('tr');
       const cells = [
         event.time || fmtTime(event.at),
+        kindLabel(event.kind),
         event.side || '—',
         event.variant ? event.variant.charAt(0).toUpperCase() + event.variant.slice(1) : '—',
         (event.gate || '—').toUpperCase(),
@@ -272,7 +316,7 @@
       cells.forEach((text, index) => {
         const cell = document.createElement('td');
         cell.textContent = text || '—';
-        if (index === 5) cell.className = 'tg-reason';
+        if (index === 6) cell.className = 'tg-reason';
         row.appendChild(cell);
       });
       body.appendChild(row);
@@ -288,14 +332,14 @@
     if (would.length) {
       parts.push('<h4 class="pos">Would send</h4><ul>');
       would.forEach((item) => {
-        parts.push(`<li>${escapeText(item.time || '')} ${escapeText(item.side || '')} · ${escapeText(item.variant || '')} · ${escapeText(item.gate || '')}</li>`);
+        parts.push(`<li>${kindLabel(item.kind)} · ${escapeText(item.time || '')} ${escapeText(item.side || '')} · ${escapeText(item.variant || '')} · ${escapeText(item.gate || '')}</li>`);
       });
       parts.push('</ul>');
     }
     if (suppressed.length) {
       parts.push('<h4 class="warn">Suppressed</h4><ul>');
       suppressed.forEach((item) => {
-        parts.push(`<li>${escapeText(item.time || '')} ${escapeText(item.side || '')} · ${escapeText(item.variant || '')} · ${escapeText(reasonLabel(item.reason))}</li>`);
+        parts.push(`<li>${kindLabel(item.kind)} · ${escapeText(item.time || '')} ${escapeText(item.side || '')} · ${escapeText(item.variant || '')} · ${escapeText(reasonLabel(item.reason))}</li>`);
       });
       parts.push('</ul>');
     }
@@ -359,10 +403,16 @@
     if ($('#tgCooldown')) $('#tgCooldown').value = settings.nifty_notify_cooldown_minutes ?? 0;
     if ($('#tgEnabled')) $('#tgEnabled').checked = Boolean(settings.nifty_telegram_enabled);
     if ($('#tgFooter')) $('#tgFooter').checked = Boolean(settings.nifty_notify_include_footer);
+    if ($('#tgEarly')) $('#tgEarly').checked = Boolean(settings.nifty_notify_early_enabled);
+    if ($('#tgLive')) $('#tgLive').checked = Boolean(settings.nifty_notify_live_enabled);
+    if ($('#tgReclaim')) $('#tgReclaim').checked = Boolean(settings.nifty_notify_reclaim_enabled);
     if ($('#tgStyle')) $('#tgStyle').value = settings.nifty_notify_style || 'c1';
     state.style = currentStyle();
     if (!state.scenario && config.options?.scenarios?.length) {
       state.scenario = config.options.scenarios[0].id;
+    }
+    if (!state.earlyScenario && config.options?.early_scenarios?.length) {
+      state.earlyScenario = config.options.early_scenarios[0].id;
     }
     renderStatus(config);
     renderActivity(config.status?.notifier || config.notifier || {});
@@ -384,6 +434,9 @@
       nifty_notify_cooldown_minutes: Number($('#tgCooldown')?.value) || 0,
       nifty_telegram_enabled: Boolean($('#tgEnabled')?.checked),
       nifty_notify_include_footer: Boolean($('#tgFooter')?.checked),
+      nifty_notify_early_enabled: Boolean($('#tgEarly')?.checked),
+      nifty_notify_live_enabled: Boolean($('#tgLive')?.checked),
+      nifty_notify_reclaim_enabled: Boolean($('#tgReclaim')?.checked),
       nifty_notify_style: currentStyle(),
     };
   }
@@ -453,10 +506,21 @@
 
   async function refreshPreviewFromServer() {
     if (!state.config) return;
-    const style = currentStyle();
     const footer = $('#tgFooter')?.checked ? '1' : '0';
     try {
-      const data = await api(`/api/telegram/preview?style=${encodeURIComponent(style)}&footer=${footer}`);
+      if (state.messageType === 'early') {
+        const data = await api(`/api/telegram/preview?kind=early&footer=${footer}`);
+        const messages = Array.isArray(data.messages) ? data.messages : [];
+        if (messages.length) {
+          state.config.early_previews = messages;
+          renderPreview();
+        }
+        return;
+      }
+      const style = currentStyle();
+      const data = await api(
+        `/api/telegram/preview?style=${encodeURIComponent(style)}&footer=${footer}`
+      );
       const messages = Array.isArray(data.messages) ? data.messages : [];
       if (messages.length) {
         state.config.previews = (state.config.previews || [])
@@ -490,8 +554,12 @@
       await api('/api/telegram/sample', {
         method: 'POST',
         body: {
+          kind: state.messageType,
           style: currentStyle(),
-          scenario: currentScenario(),
+          scenario:
+            state.messageType === 'early'
+              ? currentEarlyScenario()
+              : currentScenario(),
           footer: Boolean($('#tgFooter')?.checked),
         },
       });
@@ -582,6 +650,13 @@
     if ($('#tgFooter')) {
       $('#tgFooter').addEventListener('change', () => refreshPreviewFromServer());
     }
+    $('#tgTypeTabs')?.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-tg-type]');
+      if (!button) return;
+      state.messageType = button.dataset.tgType === 'early' ? 'early' : 'trigger';
+      renderPreview();
+      refreshPreviewFromServer();
+    });
     $('#tgStyleTabs')?.addEventListener('click', (event) => {
       const button = event.target.closest('[data-tg-style]');
       if (!button) return;
@@ -597,6 +672,12 @@
       const button = event.target.closest('[data-tg-scenario]');
       if (!button) return;
       state.scenario = button.dataset.tgScenario;
+      renderPreview();
+    });
+    $('#tgEarlyScenarioTabs')?.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-tg-early-scenario]');
+      if (!button) return;
+      state.earlyScenario = button.dataset.tgEarlyScenario;
       renderPreview();
     });
 
