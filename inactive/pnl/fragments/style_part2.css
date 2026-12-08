@@ -1,0 +1,15 @@
+
+/* Trade dossier */
+.dossier-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; }
+.dossier-pnl { font-family: 'Space Grotesk', sans-serif; font-size: 1.6rem; font-weight: 700; }
+.dossier-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 7px; }
+.fact { padding: 7px 10px; border-radius: 8px; border: 1px solid rgba(var(--muted-rgb, 148, 163, 184), 0.12); background: rgba(var(--bg-rgb), 0.35); }
+.fact span { display: block; font-size: 0.6rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted2); font-weight: 700; }
+.fact b { display: block; margin-top: 1px; font-size: 0.79rem; color: var(--text-soft); overflow-wrap: anywhere; }
+.path-track { position: relative; height: 24px; margin: 10px 0 4px; border-radius: 999px; background: rgba(var(--muted-rgb, 148, 163, 184), 0.12); border: 1px solid rgba(var(--muted-rgb, 148, 163, 184), 0.16); }
+.path-band { position: absolute; top: 0; bottom: 0; background: rgba(56, 189, 248, 0.12); }
+.path-mark { position: absolute; top: 0; bottom: 0; width: 2px; }
+.path-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 0.68rem; color: var(--muted); }
+.path-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+.role-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+

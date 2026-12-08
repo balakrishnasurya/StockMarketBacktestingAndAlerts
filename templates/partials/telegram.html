@@ -151,6 +151,19 @@
           </label>
           <p class="hint">Live alerts are deliberately unconfirmed: the forming bar can still close differently. Reclaim alerts fire within seconds of a Phase-1 level cross; ARMED and TRIGGER alerts also use the forming bar so a wick trigger is not five minutes late. A setup whose price is already far from the trigger is suppressed.</p>
         </div>
+        <div class="tg-field-block tg-lab-block">
+          <h3>Phase 2 Lab replay tests</h3>
+          <label class="switch-row tg-master">
+            <input type="checkbox" id="tgLabArmed" {{ 'checked' if settings.nifty_lab_armed_test_enabled }}>
+            <span>Send TEST ARMED tickets during playback</span>
+          </label>
+          <label class="switch-row tg-master">
+            <input type="checkbox" id="tgLabTrigger" {{ 'checked' if settings.nifty_lab_trigger_test_enabled }}>
+            <span>Send TEST TRIGGER tickets during playback</span>
+          </label>
+          <p class="hint">Both start off. These switches affect only <a href="#/phase2_lab">Phase 2 Lab</a>; the live alert switches above stay independent. Replay sends at simulated five-minute bar close, with live OI and spot filters bypassed.</p>
+          <div id="tgLabRecent" class="tg-lab-recent">No replay test deliveries yet.</div>
+        </div>
       </div>
 
       <div class="panel">

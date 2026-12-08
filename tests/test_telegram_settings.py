@@ -35,6 +35,8 @@ def test_config_route_returns_page_model_without_secrets(
     assert body["telegram"]["configured"] is True
     assert body["settings"]["nifty_notify_style"] == "c1"
     assert body["settings"]["nifty_notify_early_enabled"] is True
+    assert body["settings"]["nifty_lab_armed_test_enabled"] is False
+    assert body["settings"]["nifty_lab_trigger_test_enabled"] is False
     assert len(body["previews"]) >= 9
     assert len(body["early_previews"]) == 2
     text = response.get_data(as_text=True)
@@ -75,6 +77,14 @@ def test_config_route_saves_valid_notification_rules(client, isolated_state):
         {"id": "curated", "label": "Curated", "enabled": True},
     ]
     assert any(item["style"] == "c2" for item in config["previews"])
+
+
+def test_lab_test_switches_are_separate_from_live_controls(client, isolated_state):
+    page = client.get("/?page=telegram").get_data(as_text=True)
+    assert 'id="tgLabArmed"' in page and 'id="tgLabTrigger"' in page
+    settings = client.post("/api/telegram/config", json={"nifty_lab_armed_test_enabled": True, "nifty_lab_trigger_test_enabled": True}).get_json()["config"]["settings"]
+    assert settings["nifty_lab_armed_test_enabled"] and settings["nifty_lab_trigger_test_enabled"]
+    assert settings["nifty_notify_early_enabled"] and settings["nifty_telegram_enabled"]
 
 
 def test_config_route_rejects_invalid_rules(client, isolated_state):

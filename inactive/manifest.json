@@ -1,0 +1,1201 @@
+{
+  "generated": "2026-12-03",
+  "active_pages": [
+    "nifty",
+    "phase2_lab",
+    "telegram"
+  ],
+  "active_routes": [
+    "/",
+    "/api/health",
+    "/api/jobs/<job_id>",
+    "GET|POST /api/settings",
+    "GET /api/theme",
+    "POST /api/theme/apply",
+    "/api/nifty/*",
+    "/api/phase2-lab/*",
+    "/api/telegram/*"
+  ],
+  "features": {
+    "command-center": {
+      "title": "Command Center",
+      "page": "command-center",
+      "partial": "command_center.html",
+      "description": "The landing dashboard. It combined a market pulse strip, watchlist tiles with sparklines, a mini candle chart, journal analytics (equity curve, win rate, books A/B/C), the most recent scan setups and the alert-history feed. It was the default page before the split.",
+      "endpoints": [
+        "GET / — rendered from the `command` template context (no dedicated JSON API)"
+      ],
+      "dependencies": [
+        "_shared"
+      ],
+      "files": [
+        {
+          "from": "command-center/services/dashboard_service.py",
+          "to": "services/dashboard_service.py",
+          "purpose": "Builds the Command Center context: market pulse, watchlist tiles, journal analytics, recent setups."
+        },
+        {
+          "from": "command-center/templates/partials/command_center.html",
+          "to": "templates/partials/command_center.html",
+          "purpose": "Page markup (10 partials used to be rendered by index.html)."
+        }
+      ],
+      "fragments": [
+        {
+          "from": "command-center/fragments/dashboard.js",
+          "target": "static/dashboard.js",
+          "anchor": "[inactive:command-center]",
+          "note": "initCommandCenter() and pageInit['command-center']."
+        },
+        {
+          "from": "command-center/fragments/style.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:command-center]",
+          "note": "Watchlist grid, signal feed and bar-list rules. The mini-chart rules are the separate [inactive:mini-charts] shared fragment."
+        },
+        {
+          "from": "_shared/fragments/app_nav_entries.py",
+          "target": "app.py",
+          "anchor": "[inactive:nav]",
+          "note": "Add the command-center NAV entry. Put it first only if it should be the landing page again (nifty must otherwise stay first)."
+        },
+        {
+          "from": "_shared/fragments/index_includes.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:pages]",
+          "note": "Add the command_center.html include."
+        },
+        {
+          "from": "_shared/fragments/app_render_index_original.py",
+          "target": "app.py",
+          "anchor": "[inactive:index-context]",
+          "note": "Add the `\"command\": dashboard_service.context()` context key."
+        }
+      ],
+      "tests": [],
+      "state": [],
+      "verify": [
+        "python -m pytest tests/test_app.py -q",
+        "open /?page=command-center and check the market pulse, watchlist tiles and feed"
+      ],
+      "notes": [
+        "The page degrades gracefully when only `_shared` is restored, but it needs the journal, alerts and strategies features for a complete context.",
+        "dashboard_service.py imports journal, strategies and the watchlist/alert-history store helpers."
+      ]
+    },
+    "alerts": {
+      "title": "Alerts (scanner + Chartink watchlist)",
+      "page": "alerts",
+      "partial": "alerts.html",
+      "description": "The equity scanner workspace: a Chartink-synced watchlist with manual symbol entry, the engine/timeframe controls, manual and auto-refresh scans, the per-symbol alert history (with CSV export) and the alert chart modal. It was the consumer of the equity strategy stack.",
+      "endpoints": [
+        "GET  /api/watchlist",
+        "POST /api/watchlist/add | remove | clear | manual-key",
+        "POST /api/watchlist/chartink | chartink/undo | chartink/dismiss",
+        "POST /api/scan",
+        "GET  /api/scan/latest",
+        "POST /api/alerts/history/clear",
+        "GET  /api/alerts/history.csv",
+        "GET  /api/chart (shared with P&L / Journal / Backtest)"
+      ],
+      "dependencies": [
+        "_shared",
+        "journal"
+      ],
+      "files": [
+        {
+          "from": "alerts/services/scan.py",
+          "to": "services/scan.py",
+          "purpose": "Scan job + scan view model."
+        },
+        {
+          "from": "alerts/chartink.py",
+          "to": "chartink.py",
+          "purpose": "Chartink screener client."
+        },
+        {
+          "from": "alerts/chartink_sync.py",
+          "to": "chartink_sync.py",
+          "purpose": "Chartink → watchlist sync + undo."
+        },
+        {
+          "from": "alerts/templates/partials/alerts.html",
+          "to": "templates/partials/alerts.html",
+          "purpose": "Page markup."
+        },
+        {
+          "from": "alerts/tests/test_alerts_watchlist.py",
+          "to": "tests/test_alerts_watchlist.py",
+          "purpose": "Watchlist + Chartink routes."
+        },
+        {
+          "from": "alerts/tests/test_chartink.py",
+          "to": "tests/test_chartink.py",
+          "purpose": "Chartink client + sync."
+        },
+        {
+          "from": "alerts/tests/test_scanner.py",
+          "to": "tests/test_scanner.py",
+          "purpose": "Scanner engine."
+        },
+        {
+          "from": "alerts/tests/test_multi_strategy.py",
+          "to": "tests/test_multi_strategy.py",
+          "purpose": "Multi-engine scan."
+        }
+      ],
+      "fragments": [
+        {
+          "from": "alerts/fragments/dashboard.js",
+          "target": "static/dashboard.js",
+          "anchor": "[inactive:alerts]",
+          "note": "The whole Alerts page module (state, scan runner, auto-scan, alert chart, init)."
+        },
+        {
+          "from": "alerts/fragments/style.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:alerts]",
+          "note": "Watchlist, scan-meta, Chartink banner and manage-panel rules."
+        },
+        {
+          "from": "alerts/fragments/app_routes.py",
+          "target": "app.py",
+          "anchor": "[inactive:alerts]",
+          "note": "All watchlist / Chartink / scan / alert-history routes."
+        },
+        {
+          "from": "alerts/fragments/app_alert_context.py",
+          "target": "app.py",
+          "anchor": "[inactive:index-context]",
+          "note": "_alert_context() helper + its call in _render_index()."
+        },
+        {
+          "from": "alerts/fragments/sidebar_engine_card.html",
+          "target": "templates/partials/_sidebar.html",
+          "anchor": "[inactive:engine-card]",
+          "note": "Engine & timeframe card."
+        },
+        {
+          "from": "alerts/fragments/sidebar_nav_badge.html",
+          "target": "templates/partials/_sidebar.html",
+          "anchor": "[inactive:nav-badge]",
+          "note": "Actionable-alerts badge in the nav loop."
+        },
+        {
+          "from": "_shared/fragments/dashboard_engine_controls.js",
+          "target": "static/dashboard.js",
+          "anchor": "[inactive:engine-controls] and [inactive:engine-controls-call]",
+          "note": "bindSettings() plus its boot() call."
+        },
+        {
+          "from": "_shared/fragments/app_chart_route.py",
+          "target": "app.py",
+          "anchor": "[inactive:chart]",
+          "note": "/api/chart route."
+        },
+        {
+          "from": "alerts/fragments/store_alert_state.py",
+          "target": "services/store.py",
+          "anchor": "[inactive:store-feature-state]",
+          "note": "Alert-history + last-scan store helpers."
+        },
+        {
+          "from": "_shared/fragments/store_watchlist.py",
+          "target": "services/store.py",
+          "anchor": "[inactive:store-feature-state]",
+          "note": "Watchlist persistence."
+        },
+        {
+          "from": "_shared/fragments/store_manual_keys_chartink.py",
+          "target": "services/store.py",
+          "anchor": "[inactive:store-feature-state]",
+          "note": "Manual instrument keys + Chartink UI state."
+        },
+        {
+          "from": "_shared/fragments/common_equity_helpers.py",
+          "target": "services/common.py",
+          "anchor": "[inactive:equity-helpers]",
+          "note": "Instrument resolver + watchlist_with_status + symbol snapshots."
+        },
+        {
+          "from": "_shared/fragments/store_settings_keys.py",
+          "target": "services/store.py",
+          "anchor": "DEFAULT_SETTINGS / load_settings()",
+          "note": "Engine, timeframe, scan_all_engines, tracked_strategies and alerts_* settings keys."
+        },
+        {
+          "from": "_shared/fragments/app_imports.py",
+          "target": "app.py",
+          "anchor": "[inactive:imports]",
+          "note": "`scan as scan_service` and the other imports the routes need."
+        },
+        {
+          "from": "_shared/fragments/index_includes.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:pages]",
+          "note": "alerts.html include."
+        },
+        {
+          "from": "_shared/fragments/index_topbar_pills.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:topbar]",
+          "note": "Timeframe / engine-count / last-scan pills."
+        },
+        {
+          "from": "_shared/fragments/style_filter_pills.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:filter-pills]",
+          "note": "Filter pills / tabs used by the scan table."
+        },
+        {
+          "from": "_shared/fragments/style_responsive.css",
+          "target": "static/style.css",
+          "anchor": "Responsive block",
+          "note": "Watchlist grid media rules."
+        },
+        {
+          "from": "_shared/fragments/app_nav_entries.py",
+          "target": "app.py",
+          "anchor": "[inactive:nav]",
+          "note": "Alerts NAV entry."
+        }
+      ],
+      "tests": [],
+      "state": [
+        {
+          "from": "alerts/state/watchlist.json",
+          "to": "state/watchlist.json",
+          "purpose": "Last watchlist."
+        },
+        {
+          "from": "alerts/state/alert_history.json",
+          "to": "state/alert_history.json",
+          "purpose": "Alert history (500 rows)."
+        },
+        {
+          "from": "alerts/state/chartink_sync_log.json",
+          "to": "state/chartink_sync_log.json",
+          "purpose": "Chartink sync log."
+        }
+      ],
+      "verify": [
+        "python -m pytest tests/test_alerts_watchlist.py tests/test_chartink.py tests/test_scanner.py tests/test_multi_strategy.py -q",
+        "open /?page=alerts and run a scan"
+      ],
+      "notes": [
+        "services/scan.py imports journal.record_multi_scan_alerts, so the journal module must be restored too (or that call removed).",
+        "The watchlist resolver lives in inactive/_shared/equity/instruments.py and is reached through the common-equity-helpers fragment; /api/health no longer reports resolver status.",
+        "Chartink credentials/screener URL come from chartink_sync.py constants and .env — the original documentation section is archived in inactive/docs/README-original.md.",
+        "The original Chartink HAR capture (chartink.com.har) is preserved in inactive/alerts/artifacts/ (git-ignored)."
+      ]
+    },
+    "pnl": {
+      "title": "Today's P&L",
+      "page": "pnl",
+      "partial": "pnl.html",
+      "description": "Journal-derived P&L workspace: books A/B/C (all / one-per-candle / one-per-stock), gross vs net after estimated charges, the trade dossier modal with its own chart, and the alerts session strip.",
+      "endpoints": [
+        "GET  /api/pnl",
+        "POST /api/pnl/sync",
+        "GET  /api/pnl/trade/<entry_id>",
+        "GET  /api/chart (shared)"
+      ],
+      "dependencies": [
+        "_shared",
+        "journal"
+      ],
+      "files": [
+        {
+          "from": "pnl/services/pnl_service.py",
+          "to": "services/pnl_service.py",
+          "purpose": "P&L context, books, trade dossier."
+        },
+        {
+          "from": "pnl/pnl_basis.py",
+          "to": "pnl_basis.py",
+          "purpose": "Charges / gross-net basis arithmetic."
+        },
+        {
+          "from": "pnl/templates/partials/pnl.html",
+          "to": "templates/partials/pnl.html",
+          "purpose": "Page markup."
+        },
+        {
+          "from": "pnl/tests/test_pnl.py",
+          "to": "tests/test_pnl.py",
+          "purpose": "P&L page + dossier API."
+        },
+        {
+          "from": "pnl/tests/test_pnl_basis.py",
+          "to": "tests/test_pnl_basis.py",
+          "purpose": "Charges arithmetic."
+        }
+      ],
+      "fragments": [
+        {
+          "from": "pnl/fragments/dashboard.js",
+          "target": "static/dashboard.js",
+          "anchor": "[inactive:pnl]",
+          "note": "The P&L page module."
+        },
+        {
+          "from": "pnl/fragments/style_part1.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:pnl]",
+          "note": "Book tiles, hero tiles and path rules."
+        },
+        {
+          "from": "pnl/fragments/style_part2.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:pnl-dossier]",
+          "note": "Trade-dossier rules (the .seg/.seg-btn rules stayed active because Nifty/Telegram use them)."
+        },
+        {
+          "from": "pnl/fragments/app_routes.py",
+          "target": "app.py",
+          "anchor": "[inactive:pnl]",
+          "note": "P&L routes."
+        },
+        {
+          "from": "_shared/fragments/app_chart_route.py",
+          "target": "app.py",
+          "anchor": "[inactive:chart]",
+          "note": "/api/chart route used by the dossier modal."
+        },
+        {
+          "from": "_shared/fragments/app_imports.py",
+          "target": "app.py",
+          "anchor": "[inactive:imports]",
+          "note": "`pnl_service` import."
+        },
+        {
+          "from": "_shared/fragments/app_render_index_original.py",
+          "target": "app.py",
+          "anchor": "[inactive:index-context]",
+          "note": "Add the `\"pnl\": pnl_service.page_context(args)` context key."
+        },
+        {
+          "from": "_shared/fragments/index_includes.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:pages]",
+          "note": "pnl.html include."
+        },
+        {
+          "from": "_shared/fragments/app_nav_entries.py",
+          "target": "app.py",
+          "anchor": "[inactive:nav]",
+          "note": "P&L NAV entry."
+        },
+        {
+          "from": "_shared/fragments/store_settings_keys.py",
+          "target": "services/store.py",
+          "anchor": "DEFAULT_SETTINGS / load_settings()",
+          "note": "pnl_book and pnl_include_charges keys."
+        },
+        {
+          "from": "_shared/fragments/conftest_fixtures.py",
+          "target": "tests/conftest.py",
+          "anchor": "[inactive:fixtures]",
+          "note": "The synthetic_journal fixture the P&L tests use."
+        }
+      ],
+      "tests": [],
+      "state": [],
+      "verify": [
+        "python -m pytest tests/test_pnl.py tests/test_pnl_basis.py -q",
+        "open /?page=pnl and open a trade dossier"
+      ],
+      "notes": [
+        "pnl_service.py imports journal, selection, services.charts and services.labels — restore the journal feature and _shared first.",
+        "The P&L sync reuses the journal sync job (services/journal_service.start_sync_job)."
+      ]
+    },
+    "backtest": {
+      "title": "Backtest",
+      "page": "backtest",
+      "partial": "backtest.html",
+      "description": "Backtest workspace: pick a cached symbol and one of the equity strategy engines, run the engine over historical candles, then inspect metrics, the equity curve, per-trade rows and the saved result files. Also shipped the `run_backtest.py` / `run_all.py` CLI equivalents.",
+      "endpoints": [
+        "GET /api/backtest/context",
+        "POST /api/backtest"
+      ],
+      "dependencies": [
+        "_shared"
+      ],
+      "files": [
+        {
+          "from": "backtest/services/backtest_service.py",
+          "to": "services/backtest_service.py",
+          "purpose": "Backtest job + page context."
+        },
+        {
+          "from": "backtest/backtest/engine.py",
+          "to": "backtest/engine.py",
+          "purpose": "Vectorised equity backtest engine."
+        },
+        {
+          "from": "backtest/backtest/__init__.py",
+          "to": "backtest/__init__.py",
+          "purpose": "Package marker."
+        },
+        {
+          "from": "backtest/run_backtest.py",
+          "to": "run_backtest.py",
+          "purpose": "CLI backtest entry point."
+        },
+        {
+          "from": "backtest/run_all.py",
+          "to": "run_all.py",
+          "purpose": "CLI comparison of every strategy."
+        },
+        {
+          "from": "backtest/templates/partials/backtest.html",
+          "to": "templates/partials/backtest.html",
+          "purpose": "Page markup."
+        },
+        {
+          "from": "backtest/tests/test_engine.py",
+          "to": "tests/test_engine.py",
+          "purpose": "Engine tests."
+        }
+      ],
+      "fragments": [
+        {
+          "from": "backtest/fragments/dashboard.js",
+          "target": "static/dashboard.js",
+          "anchor": "[inactive:backtest]",
+          "note": "The Backtest page module."
+        },
+        {
+          "from": "backtest/fragments/style.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:backtest]",
+          "note": "Vault card, metric and result-line rules."
+        },
+        {
+          "from": "backtest/fragments/app_routes.py",
+          "target": "app.py",
+          "anchor": "[inactive:backtest]",
+          "note": "Backtest routes."
+        },
+        {
+          "from": "_shared/fragments/app_imports.py",
+          "target": "app.py",
+          "anchor": "[inactive:imports]",
+          "note": "`backtest_service` import."
+        },
+        {
+          "from": "_shared/fragments/app_render_index_original.py",
+          "target": "app.py",
+          "anchor": "[inactive:index-context]",
+          "note": "Add the `\"backtest\": backtest_service.page_context()` context key."
+        },
+        {
+          "from": "_shared/fragments/index_boot_keys.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:boot]",
+          "note": "BOOT.backtest is dereferenced by the template — it must come back with the page."
+        },
+        {
+          "from": "_shared/fragments/index_includes.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:pages]",
+          "note": "backtest.html include."
+        },
+        {
+          "from": "_shared/fragments/app_nav_entries.py",
+          "target": "app.py",
+          "anchor": "[inactive:nav]",
+          "note": "Backtest NAV entry."
+        },
+        {
+          "from": "_shared/fragments/store_settings_keys.py",
+          "target": "services/store.py",
+          "anchor": "DEFAULT_SETTINGS / load_settings()",
+          "note": "engine / tf_choice / unit / interval / notional keys."
+        },
+        {
+          "from": "_shared/fragments/style_responsive.css",
+          "target": "static/style.css",
+          "anchor": "Responsive block",
+          "note": "bt-metrics / bt-charts media rules."
+        }
+      ],
+      "tests": [],
+      "state": [],
+      "verify": [
+        "python -m pytest tests/test_engine.py -q",
+        "open /?page=backtest and run a backtest on a cached symbol"
+      ],
+      "notes": [
+        "Needs the equity strategy stack (`_shared/equity`) and services/jobs.py (which stayed active).",
+        "results/ (saved backtest outputs) stayed in place as a cache directory."
+      ]
+    },
+    "journal": {
+      "title": "Trade Journal",
+      "page": "journal",
+      "partial": "journal.html",
+      "description": "Trade Journal workspace: the hypothetical trade log with outcomes, MFE/MAE, books A/B/C and the end-of-day sync that resolves open trades against Upstox candles. Data lived in `state/trade_journal.json`.",
+      "endpoints": [
+        "GET  /api/journal",
+        "POST /api/journal/sync",
+        "GET  /api/journal/export.csv",
+        "POST /api/journal/clear"
+      ],
+      "dependencies": [
+        "_shared"
+      ],
+      "files": [
+        {
+          "from": "journal/services/journal_service.py",
+          "to": "services/journal_service.py",
+          "purpose": "Journal context, sync job, CSV export."
+        },
+        {
+          "from": "journal/journal.py",
+          "to": "journal.py",
+          "purpose": "Journal model, outcome resolution, sync engine."
+        },
+        {
+          "from": "journal/journal_sync.py",
+          "to": "journal_sync.py",
+          "purpose": "CLI rebuild of the journal."
+        },
+        {
+          "from": "journal/templates/partials/journal.html",
+          "to": "templates/partials/journal.html",
+          "purpose": "Page markup."
+        },
+        {
+          "from": "journal/tests/test_journal.py",
+          "to": "tests/test_journal.py",
+          "purpose": "Journal engine tests."
+        }
+      ],
+      "fragments": [
+        {
+          "from": "journal/fragments/dashboard.js",
+          "target": "static/dashboard.js",
+          "anchor": "[inactive:journal]",
+          "note": "The Journal page module."
+        },
+        {
+          "from": "journal/fragments/style.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:journal]",
+          "note": "Custom date-range rules."
+        },
+        {
+          "from": "journal/fragments/app_routes.py",
+          "target": "app.py",
+          "anchor": "[inactive:journal]",
+          "note": "Journal routes."
+        },
+        {
+          "from": "_shared/fragments/app_imports.py",
+          "target": "app.py",
+          "anchor": "[inactive:imports]",
+          "note": "`journal_service` import."
+        },
+        {
+          "from": "_shared/fragments/app_render_index_original.py",
+          "target": "app.py",
+          "anchor": "[inactive:index-context]",
+          "note": "Add the `\"journal\": journal_service.page_context(args)` context key."
+        },
+        {
+          "from": "_shared/fragments/index_includes.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:pages]",
+          "note": "journal.html include."
+        },
+        {
+          "from": "_shared/fragments/app_nav_entries.py",
+          "target": "app.py",
+          "anchor": "[inactive:nav]",
+          "note": "Trade Journal NAV entry."
+        },
+        {
+          "from": "_shared/fragments/store_settings_keys.py",
+          "target": "services/store.py",
+          "anchor": "DEFAULT_SETTINGS / load_settings()",
+          "note": "journal_preset / notional keys."
+        },
+        {
+          "from": "_shared/fragments/conftest_fixtures.py",
+          "target": "tests/conftest.py",
+          "anchor": "[inactive:fixtures]",
+          "note": "synthetic_journal / weekday_range fixtures (shared with the P&L tests)."
+        },
+        {
+          "from": "_shared/fragments/style_responsive.css",
+          "target": "static/style.css",
+          "anchor": "Responsive block",
+          "note": "Book-grid media rules."
+        }
+      ],
+      "tests": [],
+      "state": [
+        {
+          "from": "journal/state/trade_journal.json",
+          "to": "state/trade_journal.json",
+          "purpose": "The trade journal data (778 KB, preserved)."
+        }
+      ],
+      "verify": [
+        "python -m pytest tests/test_journal.py -q",
+        "open /?page=journal and run the end-of-day sync"
+      ],
+      "notes": [
+        "journal.py imports strategies and scanner.get_strategy_trade_levels; journal_service imports selection, labels and services/jobs (active).",
+        "Restore the `journal_preset`/`notional` settings keys or the page falls back to defaults."
+      ]
+    },
+    "api-monitor": {
+      "title": "API Calls & Data monitor",
+      "page": "api-monitor",
+      "partial": "api_monitor.html",
+      "description": "Observability page for the Upstox integration: the request log with latency/status, a manual test call, the dataset inspector for cached CSVs and the API health summary.",
+      "endpoints": [
+        "GET  /api/api-monitor",
+        "POST /api/api-monitor/test",
+        "POST /api/api-monitor/clear",
+        "GET  /api/api-monitor/dataset"
+      ],
+      "dependencies": [
+        "_shared"
+      ],
+      "files": [
+        {
+          "from": "api-monitor/services/api_monitor_service.py",
+          "to": "services/api_monitor_service.py",
+          "purpose": "Monitor view model, test call, dataset inspector."
+        },
+        {
+          "from": "api-monitor/templates/partials/api_monitor.html",
+          "to": "templates/partials/api_monitor.html",
+          "purpose": "Page markup."
+        }
+      ],
+      "fragments": [
+        {
+          "from": "api-monitor/fragments/dashboard.js",
+          "target": "static/dashboard.js",
+          "anchor": "[inactive:api-monitor]",
+          "note": "The API-monitor page module."
+        },
+        {
+          "from": "api-monitor/fragments/style.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:api-monitor]",
+          "note": "Health / dataset / preview rules."
+        },
+        {
+          "from": "api-monitor/fragments/app_routes.py",
+          "target": "app.py",
+          "anchor": "[inactive:api-monitor]",
+          "note": "API-monitor routes."
+        },
+        {
+          "from": "_shared/fragments/app_imports.py",
+          "target": "app.py",
+          "anchor": "[inactive:imports]",
+          "note": "`api_monitor_service` import."
+        },
+        {
+          "from": "_shared/fragments/app_render_index_original.py",
+          "target": "app.py",
+          "anchor": "[inactive:index-context]",
+          "note": "Add the `\"api\": api_monitor_service.context()` context key."
+        },
+        {
+          "from": "_shared/fragments/index_includes.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:pages]",
+          "note": "api_monitor.html include."
+        },
+        {
+          "from": "_shared/fragments/app_nav_entries.py",
+          "target": "app.py",
+          "anchor": "[inactive:nav]",
+          "note": "API Calls & Data NAV entry."
+        },
+        {
+          "from": "_shared/fragments/style_responsive.css",
+          "target": "static/style.css",
+          "anchor": "Responsive block",
+          "note": "dataset-summary media rules."
+        }
+      ],
+      "tests": [],
+      "state": [],
+      "verify": [
+        "python -m pytest tests/test_api_tracker.py -q",
+        "open /?page=api-monitor and run the test call"
+      ],
+      "notes": [
+        "api_tracker.py stayed active because data_loader/instruments/nifty_oi log through it; only the page service moved.",
+        "api_monitor_service.py imports get_resolver() from services.common, so restore the _shared common-equity fragment first."
+      ]
+    },
+    "strategies": {
+      "title": "Strategies manager",
+      "page": "strategies",
+      "partial": "strategies.html",
+      "description": "Strategy-manager workspace: browse the equity strategy engines, their parameters and source, inspect the tracked strategy state and preview signal behaviour.",
+      "endpoints": [
+        "GET  /api/strategies",
+        "POST /api/strategies",
+        "POST /api/strategies/inspect"
+      ],
+      "dependencies": [
+        "_shared"
+      ],
+      "files": [
+        {
+          "from": "strategies/services/strategies_service.py",
+          "to": "services/strategies_service.py",
+          "purpose": "Strategy study context, create/inspect."
+        },
+        {
+          "from": "strategies/templates/partials/strategies.html",
+          "to": "templates/partials/strategies.html",
+          "purpose": "Page markup."
+        },
+        {
+          "from": "strategies/tests/test_strategies.py",
+          "to": "tests/test_strategies.py",
+          "purpose": "Strategy engines + CLI."
+        },
+        {
+          "from": "strategies/tests/test_strategies_api.py",
+          "to": "tests/test_strategies_api.py",
+          "purpose": "Strategies routes."
+        }
+      ],
+      "fragments": [
+        {
+          "from": "strategies/fragments/dashboard.js",
+          "target": "static/dashboard.js",
+          "anchor": "[inactive:strategies]",
+          "note": "The Strategies page module."
+        },
+        {
+          "from": "strategies/fragments/style.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:strategies]",
+          "note": "Param tile, doc block and flow rules."
+        },
+        {
+          "from": "strategies/fragments/app_routes.py",
+          "target": "app.py",
+          "anchor": "[inactive:strategies]",
+          "note": "Strategies routes."
+        },
+        {
+          "from": "_shared/fragments/app_imports.py",
+          "target": "app.py",
+          "anchor": "[inactive:imports]",
+          "note": "`strategies_service` import."
+        },
+        {
+          "from": "_shared/fragments/app_render_index_original.py",
+          "target": "app.py",
+          "anchor": "[inactive:index-context]",
+          "note": "Add the `\"strategies_ctx\": strategies_service.study_context(args)` context key (also needed by the sidebar engine card)."
+        },
+        {
+          "from": "_shared/fragments/index_includes.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:pages]",
+          "note": "strategies.html include."
+        },
+        {
+          "from": "_shared/fragments/app_nav_entries.py",
+          "target": "app.py",
+          "anchor": "[inactive:nav]",
+          "note": "Strategies NAV entry."
+        },
+        {
+          "from": "_shared/fragments/style_responsive.css",
+          "target": "static/style.css",
+          "anchor": "Responsive block",
+          "note": "flow-grid media rules."
+        }
+      ],
+      "tests": [],
+      "state": [],
+      "verify": [
+        "python -m pytest tests/test_strategies.py tests/test_strategies_api.py -q",
+        "open /?page=strategies and inspect an engine"
+      ],
+      "notes": [
+        "Requires inactive/_shared/equity (the `strategies/` plugin package and the strategy modules) and journal."
+      ]
+    },
+    "theme-studio": {
+      "title": "Theme Studio",
+      "page": "theme",
+      "partial": "theme_studio.html",
+      "description": "Appearance editor: preset gallery, live custom-palette editor with contrast warnings, saved themes, ambient/compact/hover-sidebar toggles and palette export. The theme *engine* stayed active because the shell and the Nifty atmosphere buttons need it.",
+      "endpoints": [
+        "POST /api/theme (custom palette + appearance toggles)",
+        "POST /api/theme/save",
+        "POST /api/theme/delete",
+        "POST /api/theme/reset",
+        "GET  /api/theme/export"
+      ],
+      "dependencies": [],
+      "files": [
+        {
+          "from": "theme-studio/templates/partials/theme_studio.html",
+          "to": "templates/partials/theme_studio.html",
+          "purpose": "Page markup."
+        },
+        {
+          "from": "theme-studio/tests/test_theme_studio.py",
+          "to": "tests/test_theme_studio.py",
+          "purpose": "Studio API + preview tests."
+        }
+      ],
+      "fragments": [
+        {
+          "from": "theme-studio/fragments/dashboard.js",
+          "target": "static/dashboard.js",
+          "anchor": "[inactive:theme-studio]",
+          "note": "The Theme Studio UI module (the appearance engine above the anchor stayed active)."
+        },
+        {
+          "from": "theme-studio/fragments/style.css",
+          "target": "static/style.css",
+          "anchor": "[inactive:theme-studio]",
+          "note": "Preset gallery, swatch and preview rules."
+        },
+        {
+          "from": "theme-studio/fragments/app_theme_set.py",
+          "target": "app.py",
+          "anchor": "[inactive:theme-studio]",
+          "note": "POST /api/theme."
+        },
+        {
+          "from": "theme-studio/fragments/app_theme_admin.py",
+          "target": "app.py",
+          "anchor": "[inactive:theme-studio-admin]",
+          "note": "Save / delete / reset / export routes."
+        },
+        {
+          "from": "theme-studio/fragments/theme_mutations.py",
+          "target": "services/theme.py",
+          "anchor": "[inactive:studio-mutations]",
+          "note": "set_palette / save_current_theme / delete_saved_theme / reset_theme / export_palette."
+        },
+        {
+          "from": "theme-studio/fragments/sidebar_theme_link.html",
+          "target": "templates/partials/_sidebar.html",
+          "anchor": "[inactive:theme-mini]",
+          "note": "Sidebar appearance link."
+        },
+        {
+          "from": "_shared/fragments/app_render_index_original.py",
+          "target": "app.py",
+          "anchor": "[inactive:index-context]",
+          "note": "Add the `\"theme_ctx\"` context key."
+        },
+        {
+          "from": "_shared/fragments/index_includes.html",
+          "target": "templates/index.html",
+          "anchor": "[inactive:pages]",
+          "note": "theme_studio.html include."
+        },
+        {
+          "from": "_shared/fragments/app_nav_entries.py",
+          "target": "app.py",
+          "anchor": "[inactive:nav]",
+          "note": "Theme Studio NAV entry."
+        },
+        {
+          "from": "_shared/fragments/style_responsive.css",
+          "target": "static/style.css",
+          "anchor": "Responsive block",
+          "note": "theme-hero / preview-metrics media rules."
+        }
+      ],
+      "tests": [],
+      "state": [],
+      "verify": [
+        "python -m pytest tests/test_theme_studio.py tests/test_theme.py -q",
+        "open /?page=theme and apply a preset + save a custom palette"
+      ],
+      "notes": [
+        "GET /api/theme and POST /api/theme/apply stayed active — do not duplicate them.",
+        "The dashboard.js fragment starts *after* `window.DeskTheme`; the appearance engine (hexToRgb … applyThemeDom, DeskTheme) is still in static/dashboard.js."
+      ]
+    }
+  },
+  "shared": {
+    "path": "_shared",
+    "description": "Modules used by two or more deactivated features, plus the fragments cut out of files that are still active. Restore this folder **first** — every feature RESTORE.md assumes it is back.",
+    "files": [
+      {
+        "from": "_shared/equity/strategies/__init__.py",
+        "to": "strategies/__init__.py",
+        "purpose": "Equity strategy plugin registry."
+      },
+      {
+        "from": "_shared/equity/strategies/bullish_3c.py",
+        "to": "strategies/bullish_3c.py",
+        "purpose": "3-candle plugin."
+      },
+      {
+        "from": "_shared/equity/strategies/bullish_adapter.py",
+        "to": "strategies/bullish_adapter.py",
+        "purpose": "Signal adapter."
+      },
+      {
+        "from": "_shared/equity/strategies/bullish_h1.py",
+        "to": "strategies/bullish_h1.py",
+        "purpose": "H1 plugin."
+      },
+      {
+        "from": "_shared/equity/strategies/bullish_h2.py",
+        "to": "strategies/bullish_h2.py",
+        "purpose": "H2 plugin."
+      },
+      {
+        "from": "_shared/equity/strategies/bullish_h3.py",
+        "to": "strategies/bullish_h3.py",
+        "purpose": "H3 plugin."
+      },
+      {
+        "from": "_shared/equity/strategies/bullish_h4.py",
+        "to": "strategies/bullish_h4.py",
+        "purpose": "H4 plugin."
+      },
+      {
+        "from": "_shared/equity/strategies/bullish_h5.py",
+        "to": "strategies/bullish_h5.py",
+        "purpose": "H5 plugin."
+      },
+      {
+        "from": "_shared/equity/strategies/bullish_vwap.py",
+        "to": "strategies/bullish_vwap.py",
+        "purpose": "VWAP plugin."
+      },
+      {
+        "from": "_shared/equity/strategies/template.py",
+        "to": "strategies/template.py",
+        "purpose": "New-strategy template."
+      },
+      {
+        "from": "_shared/equity/strategy_core.py",
+        "to": "strategy_core.py",
+        "purpose": "Backtest primitives + CLI."
+      },
+      {
+        "from": "_shared/equity/hybrid_engine.py",
+        "to": "hybrid_engine.py",
+        "purpose": "Hybrid engine base."
+      },
+      {
+        "from": "_shared/equity/hybrid_h1_pyramid.py",
+        "to": "hybrid_h1_pyramid.py",
+        "purpose": "H1 strategy."
+      },
+      {
+        "from": "_shared/equity/hybrid_h2_confirmation_extension.py",
+        "to": "hybrid_h2_confirmation_extension.py",
+        "purpose": "H2 strategy."
+      },
+      {
+        "from": "_shared/equity/hybrid_h3_aplus_confluence.py",
+        "to": "hybrid_h3_aplus_confluence.py",
+        "purpose": "H3 strategy."
+      },
+      {
+        "from": "_shared/equity/hybrid_h4_trend_runner.py",
+        "to": "hybrid_h4_trend_runner.py",
+        "purpose": "H4 strategy."
+      },
+      {
+        "from": "_shared/equity/hybrid_h5_adaptive_master.py",
+        "to": "hybrid_h5_adaptive_master.py",
+        "purpose": "H5 strategy."
+      },
+      {
+        "from": "_shared/equity/three_candle_bullish.py",
+        "to": "three_candle_bullish.py",
+        "purpose": "3-candle engine."
+      },
+      {
+        "from": "_shared/equity/vwap_bullish.py",
+        "to": "vwap_bullish.py",
+        "purpose": "VWAP engine."
+      },
+      {
+        "from": "_shared/equity/indicators.py",
+        "to": "indicators.py",
+        "purpose": "Legacy indicator helpers (unused by the active app)."
+      },
+      {
+        "from": "_shared/equity/scanner.py",
+        "to": "scanner.py",
+        "purpose": "Watchlist scanner."
+      },
+      {
+        "from": "_shared/equity/selection.py",
+        "to": "selection.py",
+        "purpose": "One-setup-per-stock selection (journal/P&L)."
+      },
+      {
+        "from": "_shared/equity/instruments.py",
+        "to": "instruments.py",
+        "purpose": "Upstox instrument master resolver."
+      },
+      {
+        "from": "_shared/services/charts.py",
+        "to": "services/charts.py",
+        "purpose": "/api/chart payload builder."
+      },
+      {
+        "from": "_shared/services/labels.py",
+        "to": "services/labels.py",
+        "purpose": "Chip labels + journal presets."
+      },
+      {
+        "from": "_shared/tests/test_charts.py",
+        "to": "tests/test_charts.py",
+        "purpose": "Chart payload tests."
+      },
+      {
+        "from": "_shared/tests/test_instruments.py",
+        "to": "tests/test_instruments.py",
+        "purpose": "Resolver tests."
+      },
+      {
+        "from": "_shared/tests/test_jobs.py",
+        "to": "tests/test_jobs.py",
+        "purpose": "Job registry + scan/backtest job routes."
+      },
+      {
+        "from": "_shared/tests/test_selection.py",
+        "to": "tests/test_selection.py",
+        "purpose": "Selection tests."
+      }
+    ],
+    "fragments": [
+      {
+        "from": "_shared/fragments/common_equity_helpers.py",
+        "target": "services/common.py",
+        "anchor": "[inactive:equity-helpers]",
+        "note": "Resolver, candle-cache helpers, sparkline, timeframe_label, watchlist_with_status + __all__ entries."
+      },
+      {
+        "from": "_shared/fragments/store_watchlist.py",
+        "target": "services/store.py",
+        "anchor": "[inactive:store-feature-state]",
+        "note": "Watchlist persistence."
+      },
+      {
+        "from": "_shared/fragments/store_manual_keys_chartink.py",
+        "target": "services/store.py",
+        "anchor": "[inactive:store-feature-state]",
+        "note": "Manual instrument keys + Chartink UI state."
+      },
+      {
+        "from": "_shared/fragments/store_strategy_helpers.py",
+        "target": "services/store.py",
+        "anchor": "[inactive:store-strategy-helpers]",
+        "note": "tracked_strategy_ids() / journal_notional()."
+      },
+      {
+        "from": "_shared/fragments/store_settings_keys.py",
+        "target": "services/store.py",
+        "anchor": "DEFAULT_SETTINGS / load_settings()",
+        "note": "Settings keys + validation for the deactivated features."
+      },
+      {
+        "from": "_shared/fragments/dashboard_engine_controls.js",
+        "target": "static/dashboard.js",
+        "anchor": "[inactive:engine-controls] + [inactive:engine-controls-call]",
+        "note": "bindSettings() and its boot() call."
+      },
+      {
+        "from": "_shared/fragments/style_filter_pills.css",
+        "target": "static/style.css",
+        "anchor": "[inactive:filter-pills]",
+        "note": "Filter pills / tabs."
+      },
+      {
+        "from": "_shared/fragments/style_mini_charts.css",
+        "target": "static/style.css",
+        "anchor": "[inactive:mini-charts]",
+        "note": "Mini SVG chart / chart-tip rules."
+      },
+      {
+        "from": "_shared/fragments/style_details_misc.css",
+        "target": "static/style.css",
+        "anchor": "[inactive:details-misc]",
+        "note": "details.panel / bullets rules."
+      },
+      {
+        "from": "_shared/fragments/style_responsive.css",
+        "target": "static/style.css",
+        "anchor": "Responsive block",
+        "note": "Page-specific media-query rules."
+      },
+      {
+        "from": "_shared/fragments/app_imports.py",
+        "target": "app.py",
+        "anchor": "[inactive:imports]",
+        "note": "Reference import block."
+      },
+      {
+        "from": "_shared/fragments/app_nav_entries.py",
+        "target": "app.py",
+        "anchor": "[inactive:nav]",
+        "note": "All eight NAV entries."
+      },
+      {
+        "from": "_shared/fragments/app_render_index_original.py",
+        "target": "app.py",
+        "anchor": "[inactive:index-context]",
+        "note": "Reference context block."
+      },
+      {
+        "from": "_shared/fragments/app_chart_route.py",
+        "target": "app.py",
+        "anchor": "[inactive:chart]",
+        "note": "/api/chart route."
+      },
+      {
+        "from": "_shared/fragments/index_includes.html",
+        "target": "templates/index.html",
+        "anchor": "[inactive:pages]",
+        "note": "All eight partial includes."
+      },
+      {
+        "from": "_shared/fragments/index_boot_keys.html",
+        "target": "templates/index.html",
+        "anchor": "[inactive:boot]",
+        "note": "Extra __BOOT__ keys."
+      },
+      {
+        "from": "_shared/fragments/index_topbar_pills.html",
+        "target": "templates/index.html",
+        "anchor": "[inactive:topbar]",
+        "note": "Topbar pills."
+      },
+      {
+        "from": "_shared/fragments/conftest_fixtures.py",
+        "target": "tests/conftest.py",
+        "anchor": "[inactive:fixtures]",
+        "note": "synthetic_journal / weekday_range."
+      }
+    ],
+    "verify": [
+      "python -c \"import strategies, strategy_core, scanner, selection, instruments, services.charts, services.labels\"",
+      "python -m pytest tests/test_charts.py tests/test_instruments.py tests/test_jobs.py tests/test_selection.py -q"
+    ]
+  }
+}

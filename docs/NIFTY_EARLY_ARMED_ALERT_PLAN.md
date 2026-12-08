@@ -29,19 +29,27 @@ Phase 2 becomes **ARMED** (breakout/breakdown + pullback complete, waiting for t
 ```text
 🟡 NIFTY PE · ARMED
 ──────────────────
-Breakout 25,648.00
-Pullback 25,640.20
-Trigger  25,639.20 ↓
+Breakout 14:05 · 25,648.00
+Pullback 14:20 · 25,640.20
+Trigger  14:25 · 25,639.20 ↓
 ──────────────────
-OI @ breakout  BLOCK · diff 3.41L  (min 12.00L)
-  Put 14.79L · Call 18.20L
-OI now         PASS · diff 12.80L  (+9.39L)
-  Put 13.30L · Call 26.10L
-Gate           BLOCK → PASS · improving
+OI @ breakout  BLOCK · diff 3.41L  (min 12.00L)  🔴
+  Put 14.79L · Call 18.20L · Strike 25,650
+OI now         PASS  · diff 12.80L  (+9.39L)  🟢
+  Put 13.30L · Call 26.10L · Strike 25,650
+Gate           BLOCK → PASS · improving  🟢
 ──────────────────
 Spot 25,642.10 · 2.9 pts from trigger
 14:25 IST · 14:20–14:25 bar · Curated · waiting for trigger
 ```
+
+The levels, OI and gate rows stay in one aligned monospace block (sent as inline `<code>` rows, so
+there is no code-block header or copy button), while the header and the Spot/time lines stay normal
+text. Each level leads with the 5-minute candle it belongs to: **Breakout** is the breakout bar,
+**Pullback** the armed bar, and **Trigger** the next candle the trigger would confirm on (the armed bar
+closes at 14:25). Both OI reads name the **strike** they were taken at, and each gate state carries an
+emoji badge at the end of its row — Telegram messages cannot carry text colours or custom fonts, so
+🟢/🔴 is the only colour available, and trailing it keeps the columns aligned.
 
 The footer now shows the **bar close / confirmation time** and the bar range. The armed state is only
 known after the 5-minute bar closes; the old footer showed the bar start (14:20), which made a normal

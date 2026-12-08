@@ -1,0 +1,7 @@
+/* ── API monitor ───────────────────────────────────────────────────────── */
+
+.health { font-size: 0.95rem !important; }
+.dataset-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+.dataset-audit { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.preview-note { font-size: 0.7rem; color: var(--muted2); margin: 6px 0; }
+

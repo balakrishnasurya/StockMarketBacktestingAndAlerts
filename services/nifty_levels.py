@@ -6,11 +6,13 @@ This module keeps a *second*, user-editable ladder per session:
 * it is seeded from that session's auto ladder the first time the curated
   track is needed;
 * every level can be locked, re-priced, re-tagged or annotated;
+* manual, locked and re-priced levels are carried into the next session's
+  first seed (``carry`` / ``carried_from`` describe that on each row);
 * manual levels can be added, auto levels can be removed (and restored);
 * ``sync_session`` pulls new auto levels in without touching locked or
-  edited ones;
-* ``reset_session`` throws the session away and lets the next request seed
-  it again.
+  edited rows;
+* ``reset_session`` keeps locked, manual and explicitly carried rows and
+  lets the next request re-seed the Auto rows around them.
 
 Nothing here imports Flask. All writes are atomic and guarded by a process
 lock, and every mutation bumps a store-wide revision that the desk uses as
@@ -360,6 +362,39 @@ def _edited(row: Mapping[str, Any]) -> bool:
         return False
 
 
+def _resolve_carry(row: Mapping[str, Any]) -> bool:
+    """Whether a curated row should follow the user into the next session.
+
+    An explicit ``carry`` flag always wins. Otherwise a manual row, a locked
+    row or a row the user re-priced is kept; untouched Auto rows follow the
+    rebuilt Auto ladder instead.
+    """
+    flag = row.get("carry")
+    if isinstance(flag, bool):
+        return flag
+    return (
+        str(row.get("origin") or "") == "manual"
+        or bool(row.get("locked"))
+        or _edited(row)
+    )
+
+
+def _keep_across_seed(row: Mapping[str, Any]) -> bool:
+    """Rows a re-seed must not drop: locked, manual, or explicitly kept.
+
+    An explicit ``carry`` flag wins both ways, so a manual row marked "this
+    session only" is dropped by Reset while older manual rows (written before
+    the flag existed) are still kept.
+    """
+    if row.get("carry") is True:
+        return True
+    if bool(row.get("locked")):
+        return True
+    if row.get("carry") is False:
+        return False
+    return str(row.get("origin") or "") == "manual"
+
+
 def _auto_gap(row: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> float | None:
     try:
         price = float(row.get("price"))
@@ -455,6 +490,93 @@ def _merge_locked(
     return rows, len(locked)
 
 
+def _carry_source(store: Mapping[str, Any], session: str) -> str | None:
+    """The latest stored session strictly before ``session``.
+
+    Using an earlier date (never a later one) keeps replay honest: a historical
+    session can only carry levels that already existed when it was traded.
+    """
+    sessions = store.get("sessions")
+    if not isinstance(sessions, Mapping):
+        return None
+    earlier = [str(key) for key in sessions if str(key) < session]
+    return max(earlier) if earlier else None
+
+
+def _carry_candidates(
+    store: Mapping[str, Any], session: str, auto_ladder: Ladder
+) -> tuple[str | None, list[dict], dict]:
+    """Rows from the previous session that should seed this session.
+
+    Returns ``(source, rows, stats)``. Rows follow the ``_resolve_carry``
+    policy and then the same ±band, duplicate and cap rules a manual add
+    enforces, so a carried ladder can never be less valid than the one it
+    came from.
+    """
+    source = _carry_source(store, session)
+    stats = {"skipped_band": 0, "skipped_duplicate": 0, "skipped_cap": 0}
+    if source is None:
+        return None, [], stats
+    sessions = store.get("sessions") or {}
+    entry = sessions.get(source)
+    anchor = float(auto_ladder.close)
+    kept: list[dict] = []
+    for row in _valid_rows(entry):
+        if not _resolve_carry(row):
+            continue
+        value, error = _validate_price(row.get("price"), anchor)
+        if error:
+            stats["skipped_band"] += 1
+            continue
+        if _duplicate(value, kept) is not None:
+            stats["skipped_duplicate"] += 1
+            continue
+        if len(kept) >= MAX_LEVELS:
+            stats["skipped_cap"] += 1
+            continue
+        kept.append(
+            {**row, "price": value, "carry": True, "carried_from": source}
+        )
+    return source, kept, stats
+
+
+def _merge_rows(
+    seeds: Sequence[Mapping[str, Any]],
+    candidates: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict], int]:
+    """Merge kept/carried rows over a fresh Auto seed.
+
+    A candidate replaces the seed row it came from (same origin fingerprint or
+    price within the duplicate tolerance) so a lock, note or re-price survives;
+    anything else is appended. Returns ``(rows, dropped)`` where ``dropped``
+    counts candidates left out because the per-session cap was reached.
+    """
+    rows = [dict(row) for row in seeds]
+    dropped = 0
+    for candidate in candidates:
+        row = dict(candidate)
+        origin_id = str(row.get("origin_id") or "")
+        replaced = False
+        for index, seed_row in enumerate(rows):
+            same_origin = bool(origin_id) and (
+                str(seed_row.get("origin_id") or "") == origin_id
+            )
+            if same_origin or _same_price(
+                row.get("price"), seed_row.get("price"), DUPLICATE_TOL
+            ):
+                rows[index] = row
+                replaced = True
+                break
+        if replaced:
+            continue
+        if len(rows) < MAX_LEVELS:
+            rows.append(row)
+        else:
+            dropped += 1
+    rows.sort(key=lambda item: float(item.get("price") or 0.0))
+    return rows[:MAX_LEVELS], dropped
+
+
 def seed_session(
     session_date: Any,
     auto_ladder: Ladder | None,
@@ -493,12 +615,42 @@ def seed_session(
                     "created": False,
                     "kept_locked": 0,
                 }
-        rows, kept_locked = _merge_locked(seeds, existing)
+        # A forced re-seed of an already seeded session keeps the legacy
+        # contract: Auto comes back, only locked rows survive, edits are lost.
+        legacy = bool(force and entry.get("seeded"))
+        carried: list[dict] = []
+        carry_source: str | None = None
+        carry_stats = {"skipped_band": 0, "skipped_duplicate": 0, "skipped_cap": 0}
+        ran_carry = bool(seeds and not entry.get("carry_done"))
+        if legacy:
+            rows, kept_locked = _merge_locked(seeds, existing)
+        else:
+            if ran_carry and auto_ladder is not None:
+                carry_source, carried, carry_stats = _carry_candidates(
+                    store, session, auto_ladder
+                )
+            kept = [row for row in existing if _keep_across_seed(row)]
+            rows, dropped = _merge_rows(seeds, [*kept, *carried])
+            if ran_carry:
+                carry_stats["skipped_cap"] += dropped
+            kept_locked = sum(1 for row in kept if row.get("locked"))
+        carried_ids = {str(row.get("id") or "") for row in carried}
+        carried_count = sum(
+            1 for row in rows if str(row.get("id") or "") in carried_ids
+        )
         entry["levels"] = rows
         entry["removed"] = []
         entry["seeded"] = bool(seeds)
         entry["seeded_at"] = iso(_now()) if seeds else None
         entry["updated_at"] = iso(_now())
+        if ran_carry and not legacy:
+            entry["carry_done"] = True
+            entry["last_carry"] = {
+                "source": carry_source,
+                "carried": carried_count,
+                **carry_stats,
+                "at": iso(_now()),
+            }
         revision = _bump(store)
         _trim(store)
         if not _save_store(store):
@@ -510,6 +662,8 @@ def seed_session(
             "revision": revision,
             "created": True,
             "kept_locked": kept_locked,
+            "carried": carried_count,
+            "carry_source": carry_source,
         }
 
 
@@ -536,12 +690,35 @@ def _ensure_seeded(
         if entry is not None and entry.get("seeded"):
             return entry, False, None
         assert entry is not None
-        rows, _ = _merge_locked(_seed_rows(auto_ladder), _valid_rows(entry))
+        ran_carry = not entry.get("carry_done")
+        carry_source: str | None = None
+        carried: list[dict] = []
+        carry_stats = {"skipped_band": 0, "skipped_duplicate": 0, "skipped_cap": 0}
+        if ran_carry:
+            carry_source, carried, carry_stats = _carry_candidates(
+                store, session, auto_ladder
+            )
+        kept = [row for row in _valid_rows(entry) if _keep_across_seed(row)]
+        rows, dropped = _merge_rows(_seed_rows(auto_ladder), [*kept, *carried])
+        if ran_carry:
+            carry_stats["skipped_cap"] += dropped
+        carried_ids = {str(row.get("id") or "") for row in carried}
+        carried_count = sum(
+            1 for row in rows if str(row.get("id") or "") in carried_ids
+        )
         entry["levels"] = rows
         entry["removed"] = []
         entry["seeded"] = True
         entry["seeded_at"] = iso(_now())
         entry["updated_at"] = iso(_now())
+        if ran_carry:
+            entry["carry_done"] = True
+            entry["last_carry"] = {
+                "source": carry_source,
+                "carried": carried_count,
+                **carry_stats,
+                "at": iso(_now()),
+            }
         _bump(store)
         _trim(store)
         if not _save_store(store):
@@ -604,6 +781,8 @@ def _curated_payload_level(row: Mapping[str, Any]) -> dict:
         "origin_price": row.get("origin_price"),
         "locked": bool(row.get("locked")),
         "note": str(row.get("note") or ""),
+        "carry": _resolve_carry(row),
+        "carried_from": row.get("carried_from"),
         "source": TRACK_CURATED,
         "edited": _edited(row),
     }
@@ -642,6 +821,7 @@ def levels_state(
     manual = sum(1 for row in curated_rows if str(row.get("origin")) == "manual")
     locked = sum(1 for row in curated_rows if row.get("locked"))
     edited = sum(1 for row in curated_rows if _edited(row))
+    carried = sum(1 for row in curated_rows if _resolve_carry(row))
     state = {
         "session": session,
         "revision": int(store.get("revision") or 0),
@@ -663,11 +843,15 @@ def levels_state(
             "manual": manual,
             "locked": locked,
             "edited": edited,
+            "carried": carried,
             "removed": len(removed),
         },
         # Additive: set when the auto seed could not be persisted (D3). The
         # session is then reported unseeded instead of showing rows that vanish.
         "note": seed_error,
+        "last_carry": entry.get("last_carry")
+        if isinstance(entry, Mapping)
+        else None,
     }
     return state
 
@@ -788,6 +972,7 @@ def add_level(
     tag: str | None = None,
     note: str = "",
     spot: float | None = None,
+    carry: bool | None = None,
 ) -> dict:
     session = normalise_session(session_date)
     with _LEVELS_LOCK:
@@ -818,6 +1003,8 @@ def add_level(
             "origin_price": None,
             "locked": False,
             "note": _clean_text(note, 120),
+            # Manual levels persist by default; the editor can opt a level out.
+            "carry": True if carry is None else bool(carry),
         }
         entry["levels"] = rows + [row]
         entry["updated_at"] = iso(_now())
@@ -836,6 +1023,31 @@ def add_level(
             level=_curated_payload_level(row),
             warning=warning,
         )
+
+
+def set_carry(session_date: Any, level_id: str, carry: bool) -> dict:
+    """Mark or unmark a level to follow the user into the next session.
+
+    Works on locked rows too: a lock protects the price, not the carry choice.
+    Idempotent — an unchanged flag does not bump the store revision.
+    """
+    session = normalise_session(session_date)
+    with _LEVELS_LOCK:
+        store = _load_store()
+        entry = _session_entry(store, session, create=False)
+        if entry is None or not entry.get("seeded"):
+            return _fail("Curated levels are not seeded for this session.")
+        row = _find_row(entry, level_id)
+        if row is None:
+            return _fail("Level not found.")
+        if _resolve_carry(row) == bool(carry):
+            return _result(store, session, level=_curated_payload_level(row))
+        row["carry"] = bool(carry)
+        entry["updated_at"] = iso(_now())
+        _bump(store)
+        if not _save_store(store):
+            return _fail(SAVE_FAILED)
+        return _result(store, session, level=_curated_payload_level(row))
 
 
 def remove_level(session_date: Any, level_id: str) -> dict:
@@ -1038,30 +1250,37 @@ def sync_session(session_date: Any, auto_ladder: Ladder | None) -> dict:
 
 
 def reset_session(session_date: Any) -> dict:
-    """Discard the curated set; the next request seeds it from auto again.
+    """Discard the Auto rows; the next request re-seeds around kept levels.
 
-    Locked levels survive a reset (the README promises a lock protects a level
-    from resets): they are kept in the entry and re-applied over the next seed.
+    Locked, manual and explicitly carried rows survive a reset: they are kept
+    in the (unseeded) entry and re-applied over the next seed. ``carry_done``
+    is stamped so Reset cannot be undone by re-pulling the previous session.
     """
     session = normalise_session(session_date)
     with _LEVELS_LOCK:
         store = _load_store()
         entry = _session_entry(store, session, create=False)
-        locked = [row for row in _valid_rows(entry) if row.get("locked")]
-        existed = store["sessions"].pop(session, None) is not None
-        if locked:
-            preserved = _session_entry(store, session, create=True)
-            assert preserved is not None
-            preserved["levels"] = [dict(row) for row in locked]
-            preserved["removed"] = []
-            preserved["seeded"] = False
-            preserved["seeded_at"] = None
-            preserved["updated_at"] = iso(_now())
+        kept = [dict(row) for row in _valid_rows(entry) if _keep_across_seed(row)]
+        existed = session in store["sessions"]
+        preserved = _session_entry(store, session, create=True)
+        assert preserved is not None
+        preserved["levels"] = kept
+        preserved["removed"] = []
+        preserved["seeded"] = False
+        preserved["seeded_at"] = None
+        preserved["updated_at"] = iso(_now())
+        preserved["carry_done"] = True
         _bump(store)
         _trim(store)
         if not _save_store(store):
             return _fail(SAVE_FAILED)
-        return _result(store, session, existed=existed, kept_locked=len(locked))
+        return _result(
+            store,
+            session,
+            existed=existed,
+            kept_locked=sum(1 for row in kept if row.get("locked")),
+            kept_carried=sum(1 for row in kept if _resolve_carry(row)),
+        )
 
 
 __all__ = [
@@ -1087,6 +1306,7 @@ __all__ = [
     "reset_session",
     "restore_level",
     "seed_session",
+    "set_carry",
     "sync_session",
     "update_level",
 ]

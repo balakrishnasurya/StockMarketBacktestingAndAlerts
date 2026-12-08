@@ -477,3 +477,66 @@ def test_settings_accepts_level_tracks(client, isolated_state):
     response = client.post("/api/settings", json={"nifty_level_tracks": []})
     assert response.status_code == 200
     assert response.get_json()["settings"]["nifty_level_tracks"] == ["auto"]
+
+
+def test_levels_carry_route_toggles_and_is_idempotent(client, fake_levels):
+    state = client.get("/api/nifty/levels").get_json()
+    session = state["session"]
+    target = state["curated"]["items"][0]
+    assert target["carry"] is False
+
+    enabled = client.post(
+        "/api/nifty/levels/carry",
+        json={"session": session, "id": target["id"], "carry": True},
+    )
+    assert enabled.status_code == 200
+    payload = enabled.get_json()
+    assert payload["level"]["carry"] is True
+    assert payload["levels_state"]["counts"]["carried"] == 1
+    revision = payload["levels_state"]["revision"]
+
+    again = client.post(
+        "/api/nifty/levels/carry",
+        json={"session": session, "id": target["id"], "carry": True},
+    )
+    assert again.status_code == 200
+    assert again.get_json()["levels_state"]["revision"] == revision
+
+    # A lock protects the price, not the carry choice.
+    locked = client.post(
+        "/api/nifty/levels/lock",
+        json={"session": session, "id": target["id"], "locked": True},
+    )
+    assert locked.status_code == 200
+    changed = client.post(
+        "/api/nifty/levels/carry",
+        json={"session": session, "id": target["id"], "carry": False},
+    )
+    assert changed.status_code == 200
+    assert changed.get_json()["level"]["carry"] is False
+
+    missing = client.post(
+        "/api/nifty/levels/carry",
+        json={"session": session, "id": "nope", "carry": True},
+    )
+    assert missing.status_code == 400
+
+
+def test_levels_add_records_the_carry_choice(client, fake_levels):
+    state = client.get("/api/nifty/levels").get_json()
+    session = state["session"]
+
+    one_off = client.post(
+        "/api/nifty/levels/add",
+        json={"session": session, "price": 25_600.0, "tag": "ONE", "carry": False},
+    )
+    assert one_off.status_code == 200
+    assert one_off.get_json()["level"]["carry"] is False
+
+    kept = client.post(
+        "/api/nifty/levels/add",
+        json={"session": session, "price": 25_620.0, "tag": "KEEP"},
+    )
+    assert kept.status_code == 200
+    assert kept.get_json()["level"]["carry"] is True
+    assert kept.get_json()["levels_state"]["counts"]["carried"] == 1

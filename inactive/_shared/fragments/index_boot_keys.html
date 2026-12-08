@@ -1,0 +1,8 @@
+{# Extra __BOOT__ keys removed from templates/index.html (original lines 25-27).
+   Restore the ones a page needs at the [inactive:boot] marker in the BOOT
+   object. BOOT.backtest is dereferenced by the template, so a restored
+   backtest page needs both the server context and this key. #}
+
+  scan: {{ (scan_view or {})|js }},
+  backtest: {{ {'cached_symbols': backtest.cached_symbols, 'strategies': backtest.strategies}|js }},
+  nifty: {{ {'sessions': []}|js }}

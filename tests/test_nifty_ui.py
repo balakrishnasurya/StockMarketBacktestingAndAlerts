@@ -168,6 +168,7 @@ TRACK_IDS = (
     "levelAddForm",
     "levelAddPrice",
     "levelAddTag",
+    "levelAddCarry",
     "levelSyncBtn",
     "levelResetBtn",
     "levelEditorClose",
@@ -228,6 +229,8 @@ def test_dashboard_wires_two_tracks_and_level_editor():
         "data-level-lock",
         "data-level-remove",
         "data-level-restore",
+        "data-level-carry",
+        "setLevelCarry",
         "nifty_level_tracks",
         "eventTrackFilter",
         "traceTrackFilter",
@@ -248,6 +251,7 @@ def test_dashboard_wires_replay_parity():
         "postReplayLevels",
         "handleReplayLevelListClick",
         "handleReplayLevelPriceChange",
+        "replayLevelAddCarry",
         "source: 'replay'",
         "renderReplayChain",
         "renderReplayPaper",
@@ -274,6 +278,8 @@ def test_nifty_css_has_track_and_editor_states():
         ".paper-tracks",
         ".level-row",
         ".level-lock-btn",
+        ".level-carry-btn",
+        ".level-carry-toggle",
         ".level-price-input",
     ):
         assert snippet in css, snippet
@@ -587,14 +593,6 @@ def test_nifty_accessible_ohlc_summary_is_fed():
 
 
 # ── FIX-E additions: client theme tokens + chart group semantics ────────
-def test_theme_studio_preview_recomputes_the_dim_text_token():
-    script = _script()
-    # The preview edits text/surface, so the server's --muted2 mix is stale and
-    # must be dropped before themeCss() re-derives it (otherwise the studio
-    # freezes --text-dim at the last saved value).
-    preview = script.split("function previewThemeFromInputs()", 1)[1].split("function renderSavedThemes", 1)[0]
-    assert "delete theme.muted2;" in preview
-    assert "themeCss(theme)" in preview
 def test_nifty_client_theme_tokens_match_the_server():
     """`setAtmosphere()` re-applies these tokens, so they must mirror theme.py."""
     script = _script()

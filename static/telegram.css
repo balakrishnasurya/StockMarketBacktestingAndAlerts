@@ -86,6 +86,10 @@
   border-top: 1px solid var(--card-border);
 }
 .tg-early-block .hint { margin: 4px 0 0; }
+.tg-lab-block { margin-top: 13px; padding: 11px 13px; border: 1px solid var(--card-border); border-radius: 9px; background: rgba(var(--surface-rgb), .25); }
+.tg-lab-block h3 { color: var(--text-strong); font-size: .79rem; margin-bottom: 7px; }
+.tg-lab-block .hint { margin: 8px 0 0; }
+.tg-lab-recent { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--card-border); color: var(--muted); font: .69rem/1.6 'JetBrains Mono', monospace; }
 
 .tg-save-row {
   display: flex;
@@ -151,6 +155,9 @@
   font-size: 0.78rem;
   line-height: 1.5;
   overflow-wrap: anywhere;
+  /* Telegram shows message newlines as line breaks; a plain block would fold
+     the ticket rows into one paragraph. */
+  white-space: pre-wrap;
 }
 .tg-bubble b { color: var(--text-strong); }
 .tg-bubble pre {
@@ -163,6 +170,18 @@
   line-height: 1.45;
   white-space: pre;
   overflow-x: auto;
+}
+/* Ticket rows arrive as one inline <code> line each: monospace columns without
+   the code-block chrome Telegram paints over a <pre> block. */
+.tg-bubble code {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(var(--bg-rgb, 11, 15, 25), 0.45);
+  font-family: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  font-size: 0.7rem;
+  line-height: 1.45;
+  white-space: pre;
 }
 .tg-bubble i { color: var(--muted); }
 .tg-preview-actions { align-items: center; margin-top: 10px; }

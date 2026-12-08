@@ -1,0 +1,18 @@
+/* ── Details / misc ────────────────────────────────────────────────────── */
+
+details.panel { padding: 0; overflow: hidden; }
+details.panel > summary {
+  padding: 12px 16px;
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-soft);
+  list-style: none;
+}
+details.panel > summary::-webkit-details-marker { display: none; }
+details.panel > summary:hover { color: var(--text); }
+.details-body { padding: 0 16px 14px; }
+.bullets { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 0.76rem; color: var(--muted); }
+.bullets b { color: var(--text-soft); }
+.bullets code { color: var(--accent-2); }
+

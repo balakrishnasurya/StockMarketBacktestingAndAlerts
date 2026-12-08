@@ -104,6 +104,14 @@ def test_replay_level_editor_button_controls_its_own_card(client):
     assert 'aria-expanded="false"' in tag
 
 
+def test_level_editors_offer_the_carry_choice(client):
+    html = _html(client)
+    assert html.count('id="levelAddCarry"') == 1
+    assert html.count('id="replayLevelAddCarry"') == 1
+    assert 'id="levelAddCarry" checked' in html
+    assert 'id="replayLevelAddCarry" checked' in html
+
+
 def test_replay_gate_card_has_the_scope_chip(client):
     html = _html(client)
     assert html.count('id="replayPhaseGateScope"') == 1

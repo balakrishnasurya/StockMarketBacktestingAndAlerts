@@ -38,6 +38,8 @@ NOTIFICATION_KEYS = (
     "nifty_notify_early_enabled",
     "nifty_notify_live_enabled",
     "nifty_notify_reclaim_enabled",
+    "nifty_lab_armed_test_enabled",
+    "nifty_lab_trigger_test_enabled",
     "nifty_notify_paused_until",
 )
 
@@ -243,6 +245,9 @@ def validate_patch(patch: dict) -> tuple[dict | None, str | None]:
         clean["nifty_notify_reclaim_enabled"] = bool(
             patch["nifty_notify_reclaim_enabled"]
         )
+    for key in ("nifty_lab_armed_test_enabled", "nifty_lab_trigger_test_enabled"):
+        if key in patch:
+            clean[key] = bool(patch[key])
 
     return clean, None
 

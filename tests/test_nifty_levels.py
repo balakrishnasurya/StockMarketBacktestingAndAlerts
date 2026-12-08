@@ -749,3 +749,261 @@ def test_huge_json_numbers_are_rejected_not_raised(isolated_state):
     assert allowed["level"]["price"] == 25_660.0
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Carry-forward: kept levels survive the next trading session
+# ─────────────────────────────────────────────────────────────────────────────
+
+CARRY_DAY = "2026-11-30"
+NEXT_DAY = "2026-12-01"
+
+
+def _raw_manual(price: float, *, carry: bool = True, row_id: str | None = None) -> dict:
+    return {
+        "id": row_id or f"m|{price:.2f}",
+        "price": float(price),
+        "tag": "MAN",
+        "depth": -1,
+        "touches": 0,
+        "major": False,
+        "origin": "manual",
+        "origin_id": None,
+        "origin_price": None,
+        "locked": False,
+        "note": "",
+        "carry": carry,
+    }
+
+
+def _write_source_store(rows: list[dict], session: str = CARRY_DAY) -> None:
+    write_raw_store(
+        {
+            "version": lv.STORE_VERSION,
+            "revision": 3,
+            "sessions": {
+                session: {
+                    "seeded": True,
+                    "seeded_at": "2026-11-30T09:20:00+05:30",
+                    "updated_at": "2026-11-30T09:20:00+05:30",
+                    "levels": rows,
+                    "removed": [],
+                }
+            },
+        }
+    )
+
+
+def test_new_session_carries_manual_locked_and_edited_rows(isolated_state):
+    first = base_ladder()
+    lv.seed_session(CARRY_DAY, first)
+    state = lv.levels_state(CARRY_DAY, first)
+    assert lv.add_level(CARRY_DAY, 25_600.0, tag="sup")["ok"] is True
+    assert (
+        lv.lock_level(CARRY_DAY, row_by_price(state, 25_500.0)["id"], True)["ok"]
+        is True
+    )
+    edited = row_by_price(state, 25_650.0)
+    assert lv.update_level(CARRY_DAY, edited["id"], price=25_660.0)["ok"] is True
+
+    second = make_ladder([(25_505.0, "W"), (25_655.0, "D"), (25_755.0, "M")])
+    result = lv.seed_session(NEXT_DAY, second)
+    assert result["ok"] is True
+    assert result["carry_source"] == CARRY_DAY
+    assert result["carried"] == 3
+
+    state = lv.levels_state(NEXT_DAY, second)
+    assert state["last_carry"]["source"] == CARRY_DAY
+    assert state["last_carry"]["carried"] == 3
+    assert state["counts"]["carried"] == 3
+
+    manual_row = row_by_price(state, 25_600.0)
+    assert manual_row["origin"] == "manual"
+    assert manual_row["carried_from"] == CARRY_DAY
+    assert manual_row["carry"] is True
+
+    locked_row = row_by_price(state, 25_500.0)
+    assert locked_row["locked"] is True
+    assert locked_row["carried_from"] == CARRY_DAY
+
+    edited_row = row_by_price(state, 25_660.0)
+    assert edited_row["edited"] is True
+    assert edited_row["carried_from"] == CARRY_DAY
+
+    untouched = row_by_price(state, 25_655.0)
+    assert untouched["carried_from"] is None
+
+
+def test_carry_skips_out_of_band_rows(isolated_state):
+    _write_source_store([_raw_manual(30_000.0), _raw_manual(25_600.0)])
+    second = base_ladder()  # close 25,600 → band is ±2,560
+
+    result = lv.seed_session(NEXT_DAY, second)
+    state = lv.levels_state(NEXT_DAY, second)
+    assert result["carried"] == 1
+    assert state["last_carry"]["skipped_band"] == 1
+    assert state["counts"]["curated"] == 4
+    assert all(
+        abs(item["price"] - 30_000.0) > 0.01 for item in state["curated"]["items"]
+    )
+
+
+def test_carry_skips_duplicate_rows(isolated_state):
+    _write_source_store([_raw_manual(25_600.0), _raw_manual(25_600.5)])
+    second = base_ladder()
+
+    result = lv.seed_session(NEXT_DAY, second)
+    state = lv.levels_state(NEXT_DAY, second)
+    assert result["carried"] == 1
+    assert state["last_carry"]["skipped_duplicate"] == 1
+    assert [
+        item["price"]
+        for item in state["curated"]["items"]
+        if item["origin"] == "manual"
+    ] == [25_600.0]
+
+
+def test_carry_respects_max_levels(isolated_state, monkeypatch):
+    monkeypatch.setattr(lv, "MAX_LEVELS", 4)
+    _write_source_store(
+        [_raw_manual(25_610.0), _raw_manual(25_620.0), _raw_manual(25_630.0)]
+    )
+    second = base_ladder()  # three Auto rows, then one carried row fits
+
+    result = lv.seed_session(NEXT_DAY, second)
+    state = lv.levels_state(NEXT_DAY, second)
+    assert result["carried"] == 1
+    assert state["counts"]["curated"] == 4
+    assert state["last_carry"]["skipped_cap"] == 2
+
+
+def test_carry_toggle_excludes_manual_and_includes_untouched_auto(isolated_state):
+    first = base_ladder()
+    lv.seed_session(CARRY_DAY, first)
+    state = lv.levels_state(CARRY_DAY, first)
+    assert lv.add_level(CARRY_DAY, 25_600.0, tag="one", carry=False)["ok"] is True
+
+    target = row_by_price(state, 25_750.0)
+    assert lv.set_carry(CARRY_DAY, target["id"], True)["ok"] is True
+    revision = lv.current_revision()
+    assert lv.set_carry(CARRY_DAY, target["id"], True)["ok"] is True
+    assert lv.current_revision() == revision  # idempotent, no revision bump
+
+    second = make_ladder([(25_505.0, "W"), (25_655.0, "D"), (25_755.0, "M")])
+    result = lv.seed_session(NEXT_DAY, second)
+    state = lv.levels_state(NEXT_DAY, second)
+    assert result["carried"] == 1
+    assert all(
+        abs(item["price"] - 25_600.0) > 0.01 for item in state["curated"]["items"]
+    )
+    kept = row_by_price(state, 25_750.0)
+    assert kept["carry"] is True
+    assert kept["carried_from"] == CARRY_DAY
+
+
+def test_carry_flag_can_change_on_a_locked_row(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    target = row_by_price(lv.levels_state(SESSION, auto), 25_500.0)
+    assert lv.lock_level(SESSION, target["id"], True)["ok"] is True
+    assert lv.set_carry(SESSION, target["id"], False)["ok"] is True
+    assert row_by_price(lv.levels_state(SESSION, auto), 25_500.0)["carry"] is False
+    assert lv.set_carry(SESSION, "missing", True)["ok"] is False
+
+
+def test_reset_drops_session_only_manual_rows(isolated_state):
+    auto = base_ladder()
+    lv.seed_session(SESSION, auto)
+    assert (
+        lv.add_level(SESSION, 25_600.0, tag="one", carry=False)["ok"] is True
+    )
+    state = lv.levels_state(SESSION, auto)
+    assert row_by_price(state, 25_600.0)["carry"] is False
+
+    lv.reset_session(SESSION)
+    state = lv.levels_state(SESSION, auto)
+    assert all(
+        abs(item["price"] - 25_600.0) > 0.01 for item in state["curated"]["items"]
+    )
+    assert state["counts"]["manual"] == 0
+
+
+def test_carry_source_is_latest_earlier_session(isolated_state):
+    lv.seed_session("2026-11-28", base_ladder())
+    assert (
+        lv.add_level("2026-11-28", 25_600.0, tag="old", carry=False)["ok"] is True
+    )
+    lv.seed_session("2026-11-30", base_ladder())
+    assert lv.add_level("2026-11-30", 25_700.0, tag="new")["ok"] is True
+    lv.seed_session("2026-12-02", base_ladder())
+    assert lv.add_level("2026-12-02", 25_800.0, tag="later")["ok"] is True
+
+    result = lv.seed_session("2026-12-01", base_ladder())
+    state = lv.levels_state("2026-12-01", base_ladder())
+    prices = [item["price"] for item in state["curated"]["items"]]
+    assert result["carry_source"] == "2026-11-30"
+    assert 25_700.0 in prices
+    assert 25_600.0 not in prices  # an earlier session is never a source
+    assert 25_800.0 not in prices  # a later session is never a source
+
+
+def test_carry_runs_once_and_is_idempotent(isolated_state):
+    first = base_ladder()
+    lv.seed_session(CARRY_DAY, first)
+    lv.add_level(CARRY_DAY, 25_600.0, tag="keep")
+    second = make_ladder([(25_505.0, "W"), (25_655.0, "D"), (25_755.0, "M")])
+    lv.seed_session(NEXT_DAY, second)
+
+    before = lv.levels_state(NEXT_DAY, second)
+    revision = before["revision"]
+    payload = lv.LEVELS_STORE_FILE.read_bytes()
+
+    lv.levels_state(NEXT_DAY, second)
+    again = lv.seed_session(NEXT_DAY, second)
+    after = lv.levels_state(NEXT_DAY, second)
+    assert again["created"] is False
+    assert after["revision"] == revision
+    assert after["counts"]["manual"] == 1
+    assert after["last_carry"] == before["last_carry"]
+    assert lv.LEVELS_STORE_FILE.read_bytes() == payload
+
+
+def test_reset_keeps_kept_rows_and_prevents_recarry(isolated_state):
+    first = base_ladder()
+    lv.seed_session(CARRY_DAY, first)
+    state = lv.levels_state(CARRY_DAY, first)
+    assert lv.add_level(CARRY_DAY, 25_600.0, tag="keep")["ok"] is True
+    assert (
+        lv.lock_level(CARRY_DAY, row_by_price(state, 25_500.0)["id"], True)["ok"]
+        is True
+    )
+    assert (
+        lv.update_level(
+            CARRY_DAY, row_by_price(state, 25_650.0)["id"], price=25_660.0
+        )["ok"]
+        is True
+    )
+
+    reset = lv.reset_session(CARRY_DAY)
+    assert reset["ok"] is True
+    assert reset["kept_locked"] == 1
+    assert reset["kept_carried"] == 2
+
+    state = lv.levels_state(CARRY_DAY, first)
+    prices = [item["price"] for item in state["curated"]["items"]]
+    assert state["counts"]["edited"] == 0
+    assert 25_600.0 in prices
+    assert 25_500.0 in prices
+    assert 25_660.0 not in prices
+    assert state["counts"]["manual"] == 1
+    assert state["counts"]["locked"] == 1
+
+    second = make_ladder([(25_505.0, "W"), (25_655.0, "D"), (25_755.0, "M")])
+    result = lv.seed_session(NEXT_DAY, second)
+    carried_state = lv.levels_state(NEXT_DAY, second)
+    prices = [item["price"] for item in carried_state["curated"]["items"]]
+    assert result["carried"] == 2
+    assert carried_state["last_carry"]["source"] == CARRY_DAY
+    assert 25_600.0 in prices
+    assert 25_500.0 in prices
+    assert 25_660.0 not in prices
+
+

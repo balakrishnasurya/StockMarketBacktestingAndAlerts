@@ -1,0 +1,48 @@
+{# Engine & timeframe card removed from templates/partials/_sidebar.html
+   (original lines 39-82). Paste at the [inactive:engine-card] anchor; the
+   scanner settings API and the bindSettings() JS must be restored too. #}
+
+    <details class="engine-card" open>
+      <summary><span>⚙️ Engine &amp; Timeframe</span><span class="chevron"></span></summary>
+      <div class="engine-body">
+        <label class="side-label" for="engineSelect">Engine</label>
+        <select class="input select" id="engineSelect">
+          {% for s in strategies_ctx.strategies %}
+          <option value="{{ s.id }}" {{ 'selected' if s.id == settings.engine else '' }}>{{ s.name }}</option>
+          {% endfor %}
+        </select>
+
+        <div class="side-label">Timeframe</div>
+        <div class="tf-pills" id="tfPills">
+          {% for tf in ['5m', '15m', '1h', '1D', 'Custom'] %}
+          <button type="button" class="tf-pill {{ 'active' if settings.tf_choice == tf else '' }}" data-tf="{{ tf }}">{{ tf }}</button>
+          {% endfor %}
+        </div>
+        <div class="custom-tf {{ '' if settings.tf_choice == 'Custom' else 'hidden' }}" id="customTf">
+          <select class="input select" id="unitSelect">
+            {% for unit in ['minutes', 'hours', 'days', 'weeks', 'months'] %}
+            <option value="{{ unit }}" {{ 'selected' if settings.unit == unit else '' }}>{{ unit }}</option>
+            {% endfor %}
+          </select>
+          <input class="input" id="intervalInput" type="number" min="1" max="300" value="{{ settings.interval }}" aria-label="Interval">
+        </div>
+
+        <label class="switch-row">
+          <input type="checkbox" id="scanAllEngines" {{ 'checked' if settings.scan_all_engines else '' }}>
+          <span>Scan all {{ strategies_ctx.strategies|length }} engines</span>
+        </label>
+        <div class="engine-picker {{ '' if not settings.scan_all_engines else 'hidden' }}" id="enginePicker">
+          <select class="input select" id="trackedEngines" multiple size="{{ [strategies_ctx.strategies|length, 8]|min }}">
+            {% for s in strategies_ctx.strategies %}
+            <option value="{{ s.id }}" {{ 'selected' if s.id in settings.tracked_strategies else '' }}>{{ s.name }}</option>
+            {% endfor %}
+          </select>
+          <p class="hint">Ctrl/Cmd-click to pick the engines the scanner evaluates.</p>
+        </div>
+
+        <div class="engine-foot">
+          <span>⏱ <b id="tfLabel">{{ settings.interval }}{{ {'minutes':'m','hours':'h','days':'D','weeks':'W','months':'M'}.get(settings.unit, settings.unit) }}</b></span>
+          <span>🧠 <b id="engineCount">{{ strategies_ctx.strategies|length }}</b> engines</span>
+        </div>
+      </div>
+    </details>

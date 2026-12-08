@@ -1142,6 +1142,7 @@ body.theme-light .level-column { background: rgba(15, 23, 42, 0.02); }
 .level-source.manual { color: var(--violet-soft); }
 .level-delta { font-family: 'JetBrains Mono', monospace; font-size: 0.55rem; white-space: nowrap; }
 .level-lock-btn,
+.level-carry-btn,
 .level-remove-btn {
   border: 0;
   background: transparent;
@@ -1152,10 +1153,23 @@ body.theme-light .level-column { background: rgba(15, 23, 42, 0.02); }
   line-height: 1;
 }
 .level-lock-btn:hover,
+.level-carry-btn:hover,
 .level-remove-btn:hover { color: var(--text-main); }
 .level-lock-btn.is-locked { color: var(--warn-soft); }
+.level-carry-btn { opacity: 0.45; }
+.level-carry-btn.is-carried { color: var(--violet-soft); opacity: 1; }
 .level-remove-btn { margin-left: auto; }
 .level-remove-btn:hover { color: var(--neg-soft); }
+.level-carry-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 0.6rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.level-carry-toggle input { accent-color: var(--violet-soft); }
 .level-add-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .level-add-row .level-price-input { width: 100px; text-align: left; }
 .level-add-row .level-tag-input {

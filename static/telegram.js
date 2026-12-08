@@ -356,6 +356,13 @@
     return node.innerHTML;
   }
 
+  function renderLabRecent(rows) {
+    const host = $('#tgLabRecent');
+    if (!host) return;
+    const tests = (Array.isArray(rows) ? rows : []).filter((item) => ['lab_armed', 'lab_trigger'].includes(item.kind)).slice(0, 4);
+    host.innerHTML = tests.length ? tests.map((item) => `<div>${escapeText(fmtTime(item.at))} IST · TEST ${escapeText(item.kind.slice(4).toUpperCase())} · ${item.ok ? `delivered #${escapeText(item.message_id)}` : `failed: ${escapeText(item.error || 'unknown error')}`}</div>`).join('') : 'No replay test deliveries yet.';
+  }
+
   function syncDeskTracks(config) {
     const tracks = (config.tracks || [])
       .filter((item) => item.enabled)
@@ -406,6 +413,8 @@
     if ($('#tgEarly')) $('#tgEarly').checked = Boolean(settings.nifty_notify_early_enabled);
     if ($('#tgLive')) $('#tgLive').checked = Boolean(settings.nifty_notify_live_enabled);
     if ($('#tgReclaim')) $('#tgReclaim').checked = Boolean(settings.nifty_notify_reclaim_enabled);
+    if ($('#tgLabArmed')) $('#tgLabArmed').checked = Boolean(settings.nifty_lab_armed_test_enabled);
+    if ($('#tgLabTrigger')) $('#tgLabTrigger').checked = Boolean(settings.nifty_lab_trigger_test_enabled);
     if ($('#tgStyle')) $('#tgStyle').value = settings.nifty_notify_style || 'c1';
     state.style = currentStyle();
     if (!state.scenario && config.options?.scenarios?.length) {
@@ -416,6 +425,7 @@
     }
     renderStatus(config);
     renderActivity(config.status?.notifier || config.notifier || {});
+    renderLabRecent(config.recent);
     renderPreview();
     clearDirty();
   }
@@ -437,6 +447,8 @@
       nifty_notify_early_enabled: Boolean($('#tgEarly')?.checked),
       nifty_notify_live_enabled: Boolean($('#tgLive')?.checked),
       nifty_notify_reclaim_enabled: Boolean($('#tgReclaim')?.checked),
+      nifty_lab_armed_test_enabled: Boolean($('#tgLabArmed')?.checked),
+      nifty_lab_trigger_test_enabled: Boolean($('#tgLabTrigger')?.checked),
       nifty_notify_style: currentStyle(),
     };
   }
@@ -476,6 +488,7 @@
       const { notifier } = statusParts(payload);
       renderStatus(payload);
       renderActivity(notifier);
+      renderLabRecent(payload.log);
     } catch (_) {
       /* status polling is best effort */
     }

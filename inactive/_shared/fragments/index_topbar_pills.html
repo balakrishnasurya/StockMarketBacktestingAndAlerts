@@ -1,0 +1,10 @@
+{# Topbar pills removed from templates/index.html (original lines 54-60):
+   timeframe, engine count and last-scan pills. #}
+
+        <span class="pill pill-cyan">⏱ {{ settings.interval }}{{ {'minutes':'m','hours':'h','days':'D','weeks':'W','months':'M'}.get(settings.unit, settings.unit) }}</span>
+        <span class="pill pill-violet">🧠 {{ strategies_ctx.strategies|length }} engines</span>
+        {% if scan_view and scan_view.at_display %}
+        <span class="pill pill-muted">🕘 Scan {{ scan_view.at_display }}</span>
+        {% else %}
+        <span class="pill pill-muted">🕘 No scan this session</span>
+        {% endif %}

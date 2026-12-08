@@ -1,0 +1,6 @@
+{# Alerts nav badge removed from _sidebar.html (original lines 30-32).
+   Paste back inside the nav loop at the [inactive:nav-badge] anchor. #}
+
+        {% if item.id == 'alerts' and scan_view and scan_view.counts %}
+        <span class="nav-badge">{{ scan_view.counts.get('actionable', 0) }}</span>
+        {% endif %}

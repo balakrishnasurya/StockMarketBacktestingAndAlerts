@@ -1,0 +1,17 @@
+/* ── Strategies ────────────────────────────────────────────────────────── */
+
+.param-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.param-tile { padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(var(--muted-rgb, 148, 163, 184), 0.12); background: rgba(var(--bg-rgb), 0.32); }
+.param-tile span { display: block; font-size: 0.6rem; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted2); }
+.param-tile b { display: block; margin-top: 1px; font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; color: var(--text-soft); }
+.doc-block { margin: 0; max-height: 260px; overflow: auto; padding: 10px 12px; border-radius: 9px; background: rgba(var(--bg-rgb), 0.45); border: 1px solid rgba(var(--muted-rgb, 148, 163, 184), 0.1); font-size: 0.76rem; color: var(--text-soft); white-space: pre-wrap; }
+.code-block { margin: 0; max-height: 520px; overflow: auto; padding: 12px 14px; border-radius: 9px; background: rgba(var(--bg-rgb), 0.55); border: 1px solid rgba(var(--muted-rgb, 148, 163, 184), 0.12); font-size: 0.7rem; line-height: 1.6; color: var(--text-soft); }
+.flow-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.flow-card { padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(var(--muted-rgb, 148, 163, 184), 0.14); background: rgba(var(--bg-rgb), 0.32); }
+.flow-card h3 { margin: 5px 0 4px; font-size: 0.82rem; color: var(--text); }
+.flow-card p { font-size: 0.7rem; color: var(--muted); line-height: 1.55; }
+.flow-card b { color: var(--text-soft); }
+.flow-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 0.6rem; font-weight: 700; letter-spacing: 0.06em; color: var(--accent-2); background: rgba(var(--accent-rgb), 0.12); border: 1px solid rgba(var(--accent-rgb), 0.28); }
+
+.inspect-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 9px; }
+

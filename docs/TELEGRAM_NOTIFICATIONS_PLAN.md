@@ -95,8 +95,10 @@ Diff     3.41L  (min 12.00L)
 14:25 IST · Curated
 ```
 
-The plan and gate rows are sent inside a Telegram `<pre>` block so the columns stay aligned; the
-header and footer are normal HTML text. The plan values come from the track's signal
+The plan and gate rows are sent as aligned monospace rows so the columns stay aligned; the
+header and footer are normal HTML text. They default to one inline `<code>` line per row, because
+Telegram paints a `<pre>` block with its own header bar and a copy button that a bot cannot switch
+off; set `TICKET_BLOCK_MODE = "pre"` in `services/nifty_notifier.py` for the old single code block. The plan values come from the track's signal
 (`tracks.<variant>.signals`), falling back to the trace's paper levels. The gate block is shown only
 for `PASS` / `BLOCK`; `UNKNOWN`, `NOT_REACHED` and a missing ladder hide the whole block. `Strike`
 and `Diff` rows are dropped individually if the desk has no value. `TELEGRAM_DASHBOARD_URL` adds an

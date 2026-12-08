@@ -1,0 +1,5 @@
+/* ── Journal ───────────────────────────────────────────────────────────── */
+
+.custom-dates { display: flex; gap: 8px; }
+.custom-dates .field { min-width: 120px; }
+

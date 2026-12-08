@@ -1,0 +1,40 @@
+/* Responsive rules removed together with the inactive pages.
+
+   Restore procedure: paste these rules back into the "Responsive" block at the
+   bottom of static/style.css (they were interleaved with the kept rules).
+   See inactive/RESTORE.md. */
+
+@media (max-width: 1500px) {
+  .wl-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .kpi-strip.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+@media (max-width: 1280px) {
+  .kpi-strip.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wl-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .flow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 1100px) {
+  .split, .split-even, .bt-charts, .dossier-grid { grid-template-columns: minmax(0, 1fr); }
+  .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 820px) {
+  .kpi-strip, .kpi-strip.six, .kpi-strip.four, .kpi-strip.three, .bt-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .book-grid { grid-template-columns: minmax(0, 1fr); }
+  .flow-grid { grid-template-columns: minmax(0, 1fr); }
+  .dataset-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pnl-hero-value { font-size: 1.9rem; }
+}
+
+@media (max-width: 560px) {
+  .kpi-strip, .kpi-strip.six, .kpi-strip.four, .kpi-strip.three, .bt-metrics, .wl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .controls-bar { gap: 8px; }
+  .controls-bar .field { flex: 1 1 100%; }
+  .inline-fields .field { flex: 1 1 100%; }
+  .input.search { width: 100%; }
+  .theme-hero { flex-direction: column; align-items: flex-start; }
+  .preview-metrics { grid-template-columns: minmax(0, 1fr); }
+}

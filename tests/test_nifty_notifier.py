@@ -881,16 +881,18 @@ def test_early_ticket_has_levels_and_put_call_oi_without_plan():
     setup = nifty_notifier.extract_early_setups(payload, now=_early_now())[0]
     text = nifty_notifier.format_early_setup(setup, payload)
     assert "NIFTY PE · ARMED" in text
-    assert "Breakout 25,648.00" in text
-    assert "Pullback 25,640.20" in text
-    assert "Trigger  25,639.20" in text
+    assert "Breakout 14:05 · 25,648.00" in text
+    assert "Pullback 14:20 · 25,640.20" in text
+    assert "Trigger  14:25 · 25,639.20 ↓" in text
     assert "OI @ breakout" in text
     assert "diff 3.41L" in text
-    assert "Put 14.79L · Call 18.20L" in text
+    assert "🔴" in text
+    assert "Put 14.79L · Call 18.20L · Strike 25,650" in text
     assert "OI now" in text
     assert "diff 12.80L" in text
     assert "(+9.39L)" in text
-    assert "Put 13.30L · Call 26.10L" in text
+    assert "🟢" in text
+    assert "Put 13.30L · Call 26.10L · Strike 25,650" in text
     assert "BLOCK → PASS · improving" in text
     assert "Spot 25,642.10" in text
     assert "14:25 IST" in text
@@ -900,6 +902,28 @@ def test_early_ticket_has_levels_and_put_call_oi_without_plan():
     assert "Stop" not in text
     assert "Target" not in text
     assert "R:R" not in text
+
+
+def test_armed_ticket_keeps_the_aligned_block_with_candle_times():
+    payload = telegram_preview.sample_payload("pe_armed_improving")
+    setup = nifty_notifier.extract_early_setups(payload, now=_early_now())[0]
+    text = nifty_notifier.format_early_setup(setup, payload)
+    # Aligned monospace rows (the structure), but no <pre>: inline <code> rows
+    # carry no code-block header, so there is no copy button.
+    assert "<pre>" not in text
+    assert text.count("<code>") == text.count("</code>") > 0
+    assert "<code>Breakout 14:05 · 25,648.00</code>" in text
+    assert "<code>Pullback 14:20 · 25,640.20</code>" in text
+    assert "<code>Trigger  14:25 · 25,639.20 ↓</code>" in text
+    assert "<code>  Put 14.79L · Call 18.20L · Strike 25,650</code>" in text
+    assert f"<code>{nifty_notifier.TICKET_SEPARATOR}</code>" in text
+
+
+def test_ticket_block_mode_pre_restores_one_code_block(monkeypatch):
+    monkeypatch.setattr(nifty_notifier, "TICKET_BLOCK_MODE", "pre")
+    assert nifty_notifier._ticket_block(["Breakout 1.00", "  Put 2.00L"]) == (
+        "<pre>Breakout 1.00\n  Put 2.00L</pre>"
+    )
 
 
 def test_early_check_sends_one_armed_alert_and_records_activity(notify_env):
@@ -1397,8 +1421,8 @@ def test_forming_armed_alert_fires_from_live_bar(notify_env):
     assert len(recorder.sent) == 1
     text = recorder.sent[0]
     assert "NIFTY CE · ARMED" in text
-    assert "Pullback 25,654.75" in text
-    assert "Trigger  25,655.75" in text
+    assert "Pullback 10:00 · 25,654.75" in text
+    assert "Trigger  10:05 · 25,655.75" in text
     assert "live 10:00–10:05 bar" in text
     assert "10:00 IST" in text
     # It never pretends the bar closed.

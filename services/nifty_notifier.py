@@ -332,6 +332,14 @@ def _match_trace(
 
 TICKET_SEPARATOR = "─" * 18
 TRACK_NAMES = {"auto": "Auto", "curated": "Curated"}
+# Telegram messages cannot carry custom fonts or text colours; emoji is the only
+# colour channel there is, so gate states are badged instead of coloured.
+GATE_BADGES = {"PASS": "🟢", "BLOCK": "🔴"}
+# Telegram paints a ``<pre>`` block with its own header bar and a "copy" button,
+# which a bot cannot switch off. Inline ``<code>`` keeps the monospace columns
+# without that chrome, so the ticket body ships one ``<code>`` line at a time.
+# Set to "pre" to go back to a single code block (copy button included).
+TICKET_BLOCK_MODE = "code"
 
 
 def _track_name(variant: str) -> str:
@@ -350,6 +358,24 @@ def _rr_text(ratio: float | None) -> str | None:
 def _ticket_line(label: str, value: str) -> str:
     """One aligned ticket row: labels line up in the 8-character column."""
     return f"{label:<8} {value}"
+
+
+def _gate_badge(name: str) -> str:
+    """🟢/🔴 for one gate state — the only colour a Telegram message has."""
+    return GATE_BADGES.get(str(name or "").strip().upper(), "⚪")
+
+
+def _ticket_block(block: list[str]) -> str:
+    """HTML for one aligned ticket body (levels, OI and gate rows).
+
+    ``<pre>`` holds the columns but Telegram adds a code-block header with a
+    copy button to it; inline ``<code>`` keeps the same monospace columns
+    without the header. ``TICKET_BLOCK_MODE`` chooses between the two.
+    """
+    rows = [html.escape(row, quote=False) for row in block]
+    if str(TICKET_BLOCK_MODE).strip().lower() == "pre":
+        return "<pre>" + "\n".join(rows) + "</pre>"
+    return "\n".join(f"<code>{row}</code>" for row in rows)
 
 
 def _plan_rows(trigger: dict, payload: dict) -> list[tuple[str, str]]:
@@ -494,9 +520,9 @@ def format_trigger(
 ) -> str:
     """HTML ticket for one CE/PE trigger (C1 default, C2/C3 alternatives).
 
-    The plan and gate blocks are rendered inside ``<pre>`` so the columns stay
-    aligned in Telegram. The header, footer and optional disclaimer stay
-    normal HTML text.
+    The plan and gate blocks are written in monospace rows (``TICKET_BLOCK_MODE``)
+    so the columns stay aligned in Telegram without a code-block copy header.
+    The header, footer and optional disclaimer stay normal HTML text.
     """
     payload = payload or {}
     style = str(style or "c1").strip().lower()
@@ -528,7 +554,7 @@ def format_trigger(
 
     lines = [f"{emoji} <b>NIFTY {html.escape(side)} · TRIGGER</b>"]
     if block:
-        lines.append("<pre>" + html.escape("\n".join(block), quote=False) + "</pre>")
+        lines.append(_ticket_block(block))
 
     meta = []
     if stamp:
@@ -1064,7 +1090,7 @@ def format_early_setup(
     *,
     footer: bool = False,
 ) -> str:
-    """Extended armed-setup ticket: levels, OI breakout → now, spot distance."""
+    """Extended armed-setup ticket: candle-timed levels, OI with strike, spot."""
     payload = payload or {}
     side = str(setup.get("side") or "").upper()
     emoji = "🟡"
@@ -1075,13 +1101,10 @@ def format_early_setup(
     armed_time = str(setup.get("armed_time") or "").strip()
     direction = "↑" if side == CE else "↓"
 
-    rows: list[tuple[str, str]] = []
-    if breakout_level is not None:
-        rows.append(("Breakout", f"{breakout_level:,.2f}"))
-    if pullback is not None:
-        rows.append(("Pullback", f"{pullback:,.2f}"))
-    if trigger is not None:
-        rows.append(("Trigger", f"{trigger:,.2f} {direction}"))
+    breakout_time = str(setup.get("breakout_time") or "").strip()
+    # The trigger cannot confirm before the candle after the armed bar closes;
+    # that candle is the one the trader should be watching.
+    trigger_time = _bar_close_label(armed_time)
 
     breakout_gate = setup.get("gate_breakout") or {}
     armed_gate = setup.get("gate_armed") or {}
@@ -1094,64 +1117,83 @@ def format_early_setup(
     breakout_name = str(breakout_gate.get("gate") or "").upper()
     armed_name = str(armed_gate.get("gate") or "").upper()
 
+    def oi_depth(gate: dict) -> str | None:
+        """Put/Call OI in lakhs, plus the strike both legs were read at."""
+        put_text = _oi_lakh(gate.get("put_oi"))
+        call_text = _oi_lakh(gate.get("call_oi"))
+        if not (put_text or call_text):
+            return None
+        line = "  Put " + (put_text or "—") + " · Call " + (call_text or "—")
+        strike = _finite(gate.get("strike"))
+        if strike is not None:
+            line += f" · Strike {strike:,.0f}"
+        return line
+
+    def level_row(stamp: str, level: float, suffix: str = "") -> str:
+        """``14:05 · 25,648.00`` — candle time first, then the exact level."""
+        when = f"{stamp:<5}" if stamp else f"{'—':<5}"
+        row = f"{when} · {level:,.2f}"
+        return f"{row} {suffix}".rstrip()
+
     def oi_line(label: str, value: str) -> str:
-        # OI labels are longer than the 8-character plan column; align them in
-        # their own 14-character column so the two blocks both read cleanly.
+        # OI labels are longer than the 8-character level column; align them in
+        # their own 14-character column so both reads line up.
         return f"{label:<14} {value}"
 
-    oi_lines: list[str] = []
+    # The ticket keeps the aligned monospace block (it is what makes the numbers
+    # scan), but every row now carries the candle time and the OI strike.
+    block: list[str] = []
+    level_rows: list[str] = []
+    if breakout_level is not None:
+        level_rows.append(_ticket_line("Breakout", level_row(breakout_time, breakout_level)))
+    if pullback is not None:
+        level_rows.append(_ticket_line("Pullback", level_row(armed_time, pullback)))
+    if trigger is not None:
+        level_rows.append(
+            _ticket_line("Trigger", level_row(trigger_time or "", trigger, direction))
+        )
+    if level_rows:
+        block.append(TICKET_SEPARATOR)
+        block.extend(level_rows)
+        block.append(TICKET_SEPARATOR)
+
+    oi_rows: list[str] = []
     if breakout_diff is not None:
-        value = f"{breakout_name or '?'} · diff {breakout_diff:,.2f}L"
+        # Gate names are padded to the 5-character column so "diff" and the
+        # threshold/delta columns line up between BLOCK and PASS.
+        value = f"{breakout_name or '?':<5} · diff {breakout_diff:,.2f}L"
         if threshold is not None:
             value += f"  (min {threshold:,.2f}L)"
         value += _snapshot_note(
             breakout_gate.get("observed_at"), setup.get("breakout_time")
         )
-        oi_lines.append(oi_line("OI @ breakout", value))
-        put_text = _oi_lakh(breakout_gate.get("put_oi"))
-        call_text = _oi_lakh(breakout_gate.get("call_oi"))
-        if put_text or call_text:
-            oi_lines.append(
-                "  Put "
-                + (put_text or "—")
-                + " · Call "
-                + (call_text or "—")
-            )
+        oi_rows.append(oi_line("OI @ breakout", f"{value}  {_gate_badge(breakout_name)}"))
+        depth = oi_depth(breakout_gate)
+        if depth:
+            oi_rows.append(depth)
     if armed_diff is not None:
-        value = f"{armed_name or '?'} · diff {armed_diff:,.2f}L"
+        value = f"{armed_name or '?':<5} · diff {armed_diff:,.2f}L"
         if delta is not None:
             value += f"  ({delta:+,.2f}L)"
         value += _snapshot_note(
             armed_gate.get("observed_at"), setup.get("armed_time")
         )
-        oi_lines.append(oi_line("OI now", value))
-        put_text = _oi_lakh(armed_gate.get("put_oi"))
-        call_text = _oi_lakh(armed_gate.get("call_oi"))
-        if put_text or call_text:
-            oi_lines.append(
-                "  Put "
-                + (put_text or "—")
-                + " · Call "
-                + (call_text or "—")
-            )
+        oi_rows.append(oi_line("OI now", f"{value}  {_gate_badge(armed_name)}"))
+        depth = oi_depth(armed_gate)
+        if depth:
+            oi_rows.append(depth)
     if breakout_name or armed_name:
         transition = f"{breakout_name or '?'} → {armed_name or '?'}"
         if delta is not None and delta > 0:
             transition += " · improving"
-        oi_lines.append(oi_line("Gate", transition))
-
-    block: list[str] = []
-    if rows:
-        block.append(TICKET_SEPARATOR)
-        block.extend(_ticket_line(label, value) for label, value in rows)
-        block.append(TICKET_SEPARATOR)
-    if oi_lines:
-        block.extend(oi_lines)
+        oi_rows.append(oi_line("Gate", f"{transition}  {_gate_badge(armed_name)}"))
+    if oi_rows:
+        block.extend(oi_rows)
         block.append(TICKET_SEPARATOR)
 
     lines = [f"{emoji} <b>NIFTY {html.escape(side)} · ARMED</b>"]
     if block:
-        lines.append("<pre>" + html.escape("\n".join(block), quote=False) + "</pre>")
+        lines.append(_ticket_block(block))
 
     ticker = payload.get("ticker") or {}
     spot = _finite(ticker.get("spot"))
@@ -1374,7 +1416,7 @@ def format_reclaim(
     )
     lines = [title]
     if block:
-        lines.append("<pre>" + html.escape("\n".join(block), quote=False) + "</pre>")
+        lines.append(_ticket_block(block))
     meta: list[str] = []
     observed = _preview_observed_stamp(setup)
     if observed:

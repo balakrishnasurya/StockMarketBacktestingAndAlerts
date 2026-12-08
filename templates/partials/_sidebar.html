@@ -27,72 +27,20 @@
       <a class="nav-link {{ 'active' if item.id == active else '' }}" href="#/{{ item.id }}" data-page="{{ item.id }}" data-tooltip="{{ item.label }}" title="{{ item.label }}"{% if item.id == active %} aria-current="page"{% endif %}>
         <span class="nav-icon">{{ item.icon }}</span>
         <span class="nav-label">{{ item.label }}</span>
-        {% if item.id == 'alerts' and scan_view and scan_view.counts %}
-        <span class="nav-badge">{{ scan_view.counts.get('actionable', 0) }}</span>
-        {% endif %}
       </a>
       {% endfor %}
+      {# [inactive:nav-badge] The alerts-page badge read scan_view.counts —
+         deactivated with the scanner feature (inactive/RESTORE.md). #}
     </nav>
   </div>
 
   <div class="sidebar-scroll">
-    <details class="engine-card" open>
-      <summary><span>⚙️ Engine &amp; Timeframe</span><span class="chevron"></span></summary>
-      <div class="engine-body">
-        <label class="side-label" for="engineSelect">Engine</label>
-        <select class="input select" id="engineSelect">
-          {% for s in strategies_ctx.strategies %}
-          <option value="{{ s.id }}" {{ 'selected' if s.id == settings.engine else '' }}>{{ s.name }}</option>
-          {% endfor %}
-        </select>
+    {# [inactive:engine-card] The Engine & Timeframe card (engineSelect, tfPills,
+       scanAllEngines, trackedEngines) configured the deactivated scanner — see
+       inactive/alerts/RESTORE.md. #}
 
-        <div class="side-label">Timeframe</div>
-        <div class="tf-pills" id="tfPills">
-          {% for tf in ['5m', '15m', '1h', '1D', 'Custom'] %}
-          <button type="button" class="tf-pill {{ 'active' if settings.tf_choice == tf else '' }}" data-tf="{{ tf }}">{{ tf }}</button>
-          {% endfor %}
-        </div>
-        <div class="custom-tf {{ '' if settings.tf_choice == 'Custom' else 'hidden' }}" id="customTf">
-          <select class="input select" id="unitSelect">
-            {% for unit in ['minutes', 'hours', 'days', 'weeks', 'months'] %}
-            <option value="{{ unit }}" {{ 'selected' if settings.unit == unit else '' }}>{{ unit }}</option>
-            {% endfor %}
-          </select>
-          <input class="input" id="intervalInput" type="number" min="1" max="300" value="{{ settings.interval }}" aria-label="Interval">
-        </div>
-
-        <label class="switch-row">
-          <input type="checkbox" id="scanAllEngines" {{ 'checked' if settings.scan_all_engines else '' }}>
-          <span>Scan all {{ strategies_ctx.strategies|length }} engines</span>
-        </label>
-        <div class="engine-picker {{ '' if not settings.scan_all_engines else 'hidden' }}" id="enginePicker">
-          <select class="input select" id="trackedEngines" multiple size="{{ [strategies_ctx.strategies|length, 8]|min }}">
-            {% for s in strategies_ctx.strategies %}
-            <option value="{{ s.id }}" {{ 'selected' if s.id in settings.tracked_strategies else '' }}>{{ s.name }}</option>
-            {% endfor %}
-          </select>
-          <p class="hint">Ctrl/Cmd-click to pick the engines the scanner evaluates.</p>
-        </div>
-
-        <div class="engine-foot">
-          <span>⏱ <b id="tfLabel">{{ settings.interval }}{{ {'minutes':'m','hours':'h','days':'D','weeks':'W','months':'M'}.get(settings.unit, settings.unit) }}</b></span>
-          <span>🧠 <b id="engineCount">{{ strategies_ctx.strategies|length }}</b> engines</span>
-        </div>
-      </div>
-    </details>
-
-    <a class="theme-mini" href="#/theme" data-page="theme">
-      <span class="theme-mini-swatches">
-        <i style="background:{{ theme.bg }}"></i>
-        <i style="background:{{ theme.surface }}"></i>
-        <i style="background:{{ theme.accent }}"></i>
-        <i style="background:{{ theme.glow }}"></i>
-      </span>
-      <span>
-        <b>{{ theme.preset }}</b>
-        <small>🎨 Appearance · open the studio</small>
-      </span>
-    </a>
+    {# [inactive:theme-mini] The appearance link pointed at the deactivated
+       Theme Studio page (inactive/theme-studio/RESTORE.md). #}
 
     <div class="sidebar-note">
       <span class="chip chip-new">ALERT ONLY</span>

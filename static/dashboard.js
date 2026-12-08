@@ -1,13 +1,14 @@
 /* ==========================================================================
    NSE Strategy Desk — static/dashboard.js
    Vanilla JS: navigation, fetch/JSON API, Lightweight Charts, drawing tools,
-   alerts polling, journal/backtest/P&L panels, theme studio and Nifty desk.
+   the NIFTY Live Desk and the Telegram page registration.
+   Deactivated page modules are documented in inactive/RESTORE.md.
    No framework, no build step.
    ========================================================================== */
 (() => {
   'use strict';
 
-  const BOOT = window.__BOOT__ || { page: 'command-center', settings: {}, theme: {}, market: {} };
+  const BOOT = window.__BOOT__ || { page: 'nifty', settings: {}, theme: {}, market: {} };
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const on = (target, event, handler, opts) => target && target.addEventListener(event, handler, opts);
@@ -375,49 +376,7 @@
     }
   }
 
-  function bindSettings() {
-    const engine = $('#engineSelect');
-    on(engine, 'change', () => saveSettings({ engine: engine.value }));
-
-    $$('#tfPills .tf-pill').forEach((pill) => {
-      on(pill, 'click', () => {
-        const tf = pill.dataset.tf;
-        if (tf === 'Custom') {
-          $$('#tfPills .tf-pill').forEach((item) => item.classList.toggle('active', item === pill));
-          $('#customTf').classList.remove('hidden');
-          return;
-        }
-        saveSettings({ tf_choice: tf });
-      });
-    });
-
-    on($('#unitSelect'), 'change', () => {
-      saveSettings({ unit: $('#unitSelect').value, interval: Number($('#intervalInput').value) || 5, tf_choice: 'Custom' });
-    });
-    on($('#intervalInput'), 'change', () => {
-      saveSettings({ unit: $('#unitSelect').value, interval: Number($('#intervalInput').value) || 5, tf_choice: 'Custom' });
-    });
-
-    const allToggle = $('#scanAllEngines');
-    on(allToggle, 'change', () => {
-      $('#enginePicker').classList.toggle('hidden', allToggle.checked);
-      if (allToggle.checked) {
-        saveSettings({ scan_all_engines: true });
-      } else {
-        let selected = $$('#trackedEngines option:checked').map((option) => option.value);
-        if (!selected.length) {
-          $$('#trackedEngines option').forEach((option) => { option.selected = true; });
-          selected = $$('#trackedEngines option').map((option) => option.value);
-        }
-        saveSettings({ scan_all_engines: false, tracked_strategies: selected }, { reload: false });
-      }
-    });
-    on($('#trackedEngines'), 'change', () => {
-      const selected = $$('#trackedEngines option:checked').map((option) => option.value);
-      if (!selected.length) { toast('Pick at least one engine.', 'warn'); return; }
-      saveSettings({ scan_all_engines: false, tracked_strategies: selected }, { reload: false });
-    });
-  }
+  // [inactive:engine-controls] Block removed from the active app. Restore from inactive/_shared/fragments/dashboard_engine_controls.js (see inactive/RESTORE.md).
 
   // ── Mini SVG charts ───────────────────────────────────────────────────
   const miniCharts = new Map();
@@ -1797,20 +1756,10 @@
   };
   window.DeskCharts = DeskCharts;
 
-  // ── Command Center ────────────────────────────────────────────────────
-  function initCommandCenter() {
-    const select = $('#ccChartSymbol');
-    on(select, 'change', () => {
-      const el = document.getElementById('ccChart');
-      if (el && select.value) DeskCharts.mount(el, { symbol: select.value, range: 'today', cached: true });
-    });
-  }
-
-  pageInit['command-center'] = initCommandCenter;
-
+  // [inactive:command-center] Block removed from the active app. Restore from inactive/command-center/fragments/dashboard.js (see inactive/RESTORE.md).
   // ── Boot ──────────────────────────────────────────────────────────────
   function boot() {
-    bindSettings();
+    // [inactive:engine-controls-call] bindSettings(); — restore with inactive/_shared/fragments/dashboard_engine_controls.js
     $$('[data-chart-reload]').forEach((button) => {
       on(button, 'click', () => {
         const el = document.getElementById(button.dataset.chartReload);
@@ -1884,944 +1833,12 @@
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
 
-  const Alerts = {
-    results: (BOOT.scan && BOOT.scan.results) || [],
-    scan: BOOT.scan || null,
-    filter: 'All',
-    search: '',
-    running: false,
-    lastScanAt: BOOT.scan && BOOT.scan.at ? new Date(BOOT.scan.at).getTime() : 0,
-    timer: null,
-  };
-
-  function activeScanRows() {
-    const query = Alerts.search.trim().toUpperCase();
-    return Alerts.results.filter((row) => {
-      const status = String(row.status || 'none');
-      if (Alerts.filter === 'Actionable' && !['NEW', 'ARMED', 'already_alerted'].includes(status)) return false;
-      if (Alerts.filter === 'NEW' && status !== 'NEW') return false;
-      if (Alerts.filter === 'ARMED' && status !== 'ARMED') return false;
-      if (Alerts.filter === 'MISSED' && status !== 'MISSED') return false;
-      if (Alerts.filter === 'No signal' && status !== 'none') return false;
-      if (Alerts.filter === 'Issues' && !['error', 'insufficient_data', 'no_candles'].includes(status)) return false;
-      if (query && !String(row.symbol || '').toUpperCase().includes(query)) return false;
-      return true;
-    });
-  }
-
-  function scanRowHtml(row) {
-    const side = row.side_meta ? `<span class="chip chip-${row.side_meta.css}">${fmt.esc(row.side_meta.label)}</span>` : '—';
-    const tier = row.tier || 'neutral';
-    const label = row.status_label || String(row.status || '').replace(/_/g, ' ').toUpperCase();
-    return `<tr data-status="${fmt.esc(row.status || 'none')}" data-symbol="${fmt.esc(row.symbol || '')}">
-      <td><b>${fmt.esc(row.symbol || '')}</b></td>
-      <td class="muted">${fmt.esc(row.strategy_name || '')}</td>
-      <td>${side}</td>
-      <td class="num">${fmt.price(row.entry_price)}</td>
-      <td class="num neg">${fmt.price(row.stop_loss)}</td>
-      <td class="num pos">${fmt.price(row.tp1)}</td>
-      <td class="num">${fmt.price(row.tp2)}</td>
-      <td class="mono">${fmt.esc(row.rr || '—')}</td>
-      <td class="num">${fmt.price(row.price)}</td>
-      <td class="mono muted">${fmt.esc(String(row.candle_time || '—').slice(0, 19))}</td>
-      <td><span class="chip chip-${tier}">${fmt.esc(label)}</span></td>
-    </tr>`;
-  }
-
-  function renderScanResults(scan) {
-    Alerts.scan = scan;
-    Alerts.results = (scan && scan.results) || [];
-    const counts = (scan && scan.counts) || {};
-    const pills = $('#scanFilterPills');
-    if (pills) {
-      const values = {
-        All: counts.total || 0,
-        Actionable: counts.actionable || 0,
-        NEW: counts.NEW || 0,
-        ARMED: counts.ARMED || 0,
-        MISSED: counts.MISSED || 0,
-        'No signal': counts.none || 0,
-        Issues: counts.issues || 0,
-      };
-      $$('[data-scan-filter]', pills).forEach((button) => {
-        const b = button.querySelector('b');
-        if (b) b.textContent = values[button.dataset.scanFilter] ?? 0;
-      });
-    }
-    const rows = activeScanRows();
-    const body = $('#scanResultsBody') || $('#scanResultsBody2');
-    if (body) body.innerHTML = rows.map(scanRowHtml).join('');
-    const table = $('#scanResultsTable') || $('#scanResultsTableLive');
-    const wrap = table ? table.closest('.table-wrap') : null;
-    const empty = $('#scanEmpty');
-    if (rows.length) {
-      if (wrap) wrap.classList.remove('hidden');
-      if (empty) empty.classList.add('hidden');
-    } else if (Alerts.results.length) {
-      if (table) table.closest('.table-wrap').classList.add('hidden');
-      if (empty) {
-        empty.classList.remove('hidden');
-        empty.innerHTML = '<div class="empty-state"><div class="empty-icon">🔎</div><div class="empty-title">No rows match this filter</div><div class="empty-sub">Change the status pill or clear the symbol search.</div></div>';
-      }
-    }
-    const sub = $('#scanResultsSub');
-    if (sub && scan) sub.textContent = `${counts.symbols || 0} stocks · ${counts.total || 0} evaluations · ${scan.elapsed || 0}s`;
-    const foot = $('#scanResultsFoot') || $('#scanResultsFoot2');
-    if (foot && scan) foot.textContent = `Data as of ${scan.at_display || scan.at || ''} · ${rows.length} shown of ${counts.total || 0} rows`;
-    const exportBtn = $('#scanExportBtn');
-    if (exportBtn) exportBtn.disabled = !Alerts.results.length;
-    const scanMeta = $('.scan-meta');
-    if (scanMeta && scan) {
-      const first = scanMeta.querySelector('.sm-chip');
-      if (first) first.textContent = `🕘 Last scan ${scan.at_display || scan.at || ''}`;
-    }
-    const picker = $('#alertChartPicker');
-    if (picker) {
-      const symbols = [...new Set(Alerts.results.map((row) => row.symbol).filter(Boolean))];
-      const current = picker.value;
-      picker.innerHTML = symbols.map((symbol) => `<option value="${fmt.esc(symbol)}">${fmt.esc(symbol)}</option>`).join('');
-      if (symbols.includes(current)) picker.value = current;
-      else if (symbols.length) picker.value = symbols[0];
-    }
-    Alerts.lastScanAt = scan && scan.at ? new Date(scan.at).getTime() : Date.now();
-    const firstSignaled = Alerts.results.find((row) => row.side || ['NEW', 'ARMED'].includes(row.status));
-    if (firstSignaled) updateAlertChart(firstSignaled.symbol);
-  }
-
-  function updateAlertChart(symbol) {
-    const el = document.getElementById('alertChart');
-    if (!el) return;
-    const picker = $('#alertChartPicker');
-    if (picker && symbol && Array.from(picker.options).some((option) => option.value === symbol)) picker.value = symbol;
-    const row = Alerts.results.find((item) => item.symbol === symbol && (item.side || item.entry_price))
-      || Alerts.results.find((item) => item.symbol === symbol);
-    const label = document.getElementById('alertChartSymbol');
-    if (label) label.textContent = symbol || '—';
-    const config = {
-      symbol: symbol || el.dataset.chartSymbol || 'RELIANCE',
-      unit: BOOT.settings.unit || 'minutes',
-      interval: BOOT.settings.interval || 5,
-      strategy: row ? row.strategy : (BOOT.settings.engine || ''),
-      levels: row ? {
-        entry: row.entry_price, sl: row.stop_loss, tp1: row.tp1, tp2: row.tp2,
-      } : {},
-      side: row ? row.side : '',
-      candleTime: row ? row.candle_time : '',
-      range: 'today',
-    };
-    if (window.DeskCharts && document.getElementById('page-alerts').classList.contains('is-active')) {
-      DeskCharts.mount(el, config);
-    } else {
-      el.dataset.chartSymbol = config.symbol;
-      el.dataset.chartStrategy = config.strategy;
-      el.dataset.chartRange = config.range;
-    }
-  }
-
-  async function runScan({ auto = false } = {}) {
-    if (Alerts.running) return;
-    Alerts.running = true;
-    const buttons = [$('#scanNowBtn')];
-    buttons.forEach((button) => { if (button) button.disabled = true; });
-    const progress = $('#scanProgress');
-    if (progress) progress.hidden = false;
-    const log = $('#scanLog');
-    if (log) log.innerHTML = '';
-    const onProgress = bindProgress('scanProgress', 'scanBar', 'scanPct', 'scanMessage', 'scanLog');
-    try {
-      const job = await startJob('/api/scan', {});
-      await pollJob(job.id, { onProgress });
-      const latest = await api('/api/scan/latest');
-      if (latest.scan) renderScanResults(latest.scan);
-      const added = latest.scan ? latest.scan.alerts_added || 0 : 0;
-      if (added) {
-        toast(`${added} new alert${added === 1 ? '' : 's'} logged to the journal.`, 'success');
-        if (BOOT.settings.alerts_sound) beep();
-      } else {
-        toast(auto ? 'Auto-scan complete — no new alerts.' : 'Scan complete — no new alerts.', 'info');
-      }
-      if (progress) progress.hidden = true;
-    } catch (err) {
-      toast(err.message, 'error', 8000);
-      const message = $('#scanMessage');
-      if (message) message.textContent = `Scan failed: ${err.message}`;
-    } finally {
-      Alerts.running = false;
-      buttons.forEach((button) => { if (button) button.disabled = false; });
-    }
-  }
-
-  function startAutoScan() {
-    if (Alerts.timer) clearInterval(Alerts.timer);
-    Alerts.timer = setInterval(() => {
-      if (!BOOT.settings.alerts_auto_refresh) return;
-      if (currentPage() !== 'alerts') return;
-      if (document.visibilityState !== 'visible') return;
-      if (!(BOOT.settings.alerts_override_hours || marketOpenNow())) return;
-      const every = Math.max(1, Number(BOOT.settings.alerts_refresh_minutes) || 5) * 60000;
-      if (Date.now() - Alerts.lastScanAt < every) return;
-      runScan({ auto: true });
-    }, 30000);
-  }
-
-  function initAlerts() {
-    on($('#scanNowBtn'), 'click', () => runScan());
-    $$('[data-trigger-scan]').forEach((button) => on(button, 'click', () => runScan()));
-
-    // Scan settings
-    const panel = $('#scanSettings');
-    if (panel) {
-      on($('#scanSettingsBtn'), 'click', () => { panel.hidden = !panel.hidden; });
-      on($('#scanSettingsClose'), 'click', () => { panel.hidden = true; });
-      on($('#scanSettingsSave'), 'click', async () => {
-        const patch = {
-          alerts_auto_refresh: $('#setAutoRefresh').checked,
-          alerts_sound: $('#setSound').checked,
-          alerts_override_hours: $('#setOverrideHours').checked,
-          alerts_refresh_minutes: Number($('#setRefreshMinutes').value) || 5,
-        };
-        const data = await saveSettings(patch, { reload: false });
-        if (data) {
-          BOOT.settings = data.settings;
-          panel.hidden = true;
-          toast('Scan settings saved.', 'success');
-        }
-      });
-    }
-
-    // Filter pills + search
-    on($('#scanFilterPills'), 'click', (event) => {
-      const button = event.target.closest('[data-scan-filter]');
-      if (!button) return;
-      Alerts.filter = button.dataset.scanFilter;
-      $$('[data-scan-filter]').forEach((item) => item.classList.toggle('active', item === button));
-      renderScanResults(Alerts.scan);
-    });
-    on($('#scanSearch'), 'input', (event) => {
-      Alerts.search = event.target.value;
-      renderScanResults(Alerts.scan);
-    });
-
-    // Symbol picker + chart reload
-    const picker = $('#alertChartPicker');
-    on(picker, 'change', () => updateAlertChart(picker.value));
-
-    // Export
-    on($('#scanExportBtn'), 'click', () => {
-      const rows = activeScanRows();
-      if (!rows.length) { toast('No scan rows to export.', 'warn'); return; }
-      downloadCsv(
-        `alerts_${new Date().toISOString().slice(0, 10)}.csv`,
-        ['Symbol', 'Signal', 'Entry', 'Stop Loss', 'TP1', 'TP2', 'R:R', 'Current', 'Candle Time', 'Status', 'Strategy'],
-        rows.map((row) => [row.symbol, row.side, row.entry_price, row.stop_loss, row.tp1, row.tp2, row.rr, row.price, row.candle_time, row.status_label || row.status, row.strategy_name]),
-      );
-    });
-
-    // Watchlist controls
-    on($('#watchlistAddBtn'), 'click', async () => {
-      const input = $('#watchlistInput');
-      const symbols = (input.value || '').trim();
-      if (!symbols) { toast('Enter at least one symbol.', 'warn'); return; }
-      const data = await api('/api/watchlist/add', { method: 'POST', body: { symbols } });
-      if (data.added && data.added.length) {
-        toast(`Added ${data.added.join(', ')}.${data.skipped && data.skipped.length ? ` Skipped ${data.skipped.length} (limit).` : ''}`, 'success');
-        setTimeout(() => location.reload(), 550);
-      } else {
-        toast('Watchlist is full or those symbols already exist.', 'warn');
-      }
-    });
-    on($('#removeSymbolsBtn'), 'click', async () => {
-      const select = $('#removeSymbols');
-      const symbols = Array.from(select.selectedOptions || []).map((option) => option.value);
-      if (!symbols.length) { toast('Select symbols to remove.', 'warn'); return; }
-      await api('/api/watchlist/remove', { method: 'POST', body: { symbols } });
-      toast(`Removed ${symbols.join(', ')}.`, 'success');
-      setTimeout(() => location.reload(), 450);
-    });
-    on($('#clearWatchlistBtn'), 'click', async () => {
-      if (!window.confirm('Clear the entire watchlist?')) return;
-      await api('/api/watchlist/clear', { method: 'POST', body: {} });
-      location.reload();
-    });
-    on($('#manualKeyBtn'), 'click', async () => {
-      const symbol = $('#manualKeySymbol')?.value;
-      const key = ($('#manualKeyValue')?.value || '').trim();
-      if (!symbol || !key) { toast('Pick a symbol and paste its instrument key.', 'warn'); return; }
-      await api('/api/watchlist/manual-key', { method: 'POST', body: { symbol, key } });
-      toast(`Mapped ${symbol} → ${key}.`, 'success');
-      setTimeout(() => location.reload(), 450);
-    });
-
-    // Chartink sync / undo / dismiss
-    on($('#chartinkBtn'), 'click', async () => {
-      const button = $('#chartinkBtn');
-      if (button) { button.disabled = true; button.textContent = '⇄ Syncing…'; }
-      try {
-        const data = await api('/api/watchlist/chartink', { method: 'POST', body: {} });
-        toast(`Chartink replaced the watchlist with ${data.watchlist.length} symbols.`, 'success');
-        setTimeout(() => location.reload(), 700);
-      } catch (err) {
-        toast(`Chartink sync failed: ${err.message}`, 'error', 9000);
-      } finally {
-        if (button) { button.disabled = false; button.textContent = '⇄ Chartink'; }
-      }
-    });
-    on($('#chartinkUndoBtn'), 'click', async () => {
-      await api('/api/watchlist/undo', { method: 'POST', body: {} });
-      toast('Watchlist restored.', 'success');
-      setTimeout(() => location.reload(), 450);
-    });
-    on($('#chartinkDismissBtn'), 'click', async () => {
-      const banner = $('#chartinkBanner');
-      if (banner) banner.classList.add('hidden');
-      try { await api('/api/watchlist/chartink/dismiss', { method: 'POST', body: {} }); } catch (_) { /* optional */ }
-    });
-
-    // Alert history
-    on($('#clearHistoryBtn'), 'click', async () => {
-      if (!window.confirm('Clear persisted alert history?')) return;
-      await api('/api/alerts/history/clear', { method: 'POST', body: {} });
-      toast('Alert history cleared.', 'success');
-      setTimeout(() => location.reload(), 450);
-    });
-
-    startAutoScan();
-    // Initial scan chart gets the best row for the default symbol.
-    const pickerEl = $('#alertChartPicker');
-    if (pickerEl && pickerEl.value) updateAlertChart(pickerEl.value);
-  }
-
-  pageInit.alerts = initAlerts;
-
-  // ── Today's P&L ───────────────────────────────────────────────────────
-  const PnL = { filter: 'All hits', search: '' };
-
-  function filterHits() {
-    const table = $('#hitTable');
-    if (!table) return;
-    const query = PnL.search.trim().toUpperCase();
-    $$('tbody tr', table).forEach((row) => {
-      const kind = row.dataset.hitKind || '';
-      const symbol = (row.dataset.symbol || '').toUpperCase();
-      let visible = true;
-      if (PnL.filter === 'Take profit' && kind === 'SL') visible = false;
-      if (PnL.filter === 'Stop loss' && kind !== 'SL') visible = false;
-      if (query && !symbol.includes(query)) visible = false;
-      row.classList.toggle('row-hidden', !visible);
-    });
-  }
-
-  async function pnlSync(day) {
-    if (!day) return;
-    showDock('Syncing session');
-    try {
-      const job = await startJob('/api/pnl/sync', { day });
-      await pollJob(job.id, {
-        onProgress: updateDock,
-        onDone: () => { $('#jobDockMessage').textContent = 'Journal settled.'; },
-      });
-      toast('Session rebuilt and settled.', 'success');
-      setTimeout(() => location.reload(), 700);
-    } catch (err) {
-      hideDock(0);
-      toast(`Sync failed: ${err.message}`, 'error', 8000);
-    }
-  }
-
-  function dossierHtml(data) {
-    const view = data.view || {};
-    const pnlClass = fmt.tone(view.total);
-    const path = data.path || { markers: [] };
-    const markers = (path.markers || []).map((marker) => {
-      if (marker.pct === null || marker.pct === undefined) return '';
-      return `<span class="path-mark" style="left:${Math.max(0, Math.min(100, marker.pct))}%;background:${marker.color}" title="${fmt.esc(marker.label)} ${fmt.price(marker.value)}"></span>`;
-    }).join('');
-    const facts = (data.facts || []).map((fact) => `<div class="fact"><span>${fmt.esc(fact.label)}</span><b>${fmt.esc(fact.value ?? '—')}</b></div>`).join('');
-    const roles = (data.book_roles || []).map((role) => {
-      const css = { ACTIVE: 'new', DUPLICATE: 'missed', CONFIRM: 'armed' }[role.role] || 'neutral';
-      return `<span class="chip chip-${css}">${fmt.esc(role.letter)} · ${fmt.esc(role.role)}</span>`;
-    }).join('');
-    return `
-      <div class="bt-head">
-        <div>
-          <h2>${fmt.esc(data.symbol)} · ${fmt.esc(data.side || '')}</h2>
-          <p class="panel-sub">${fmt.esc(data.strategy_name)} · ${fmt.esc(data.session)} · ${fmt.esc(data.kind_label)}</p>
-        </div>
-        <div class="dossier-pnl ${pnlClass}">${fmt.money(view.total, 0, true)} <small class="muted">${fmt.pct(view.return_pct)}</small></div>
-      </div>
-      <div class="path-track">
-        ${markers}
-        ${path.mfe_pct !== null && path.mfe_pct !== undefined ? `<span class="path-band" style="left:${Math.max(0, Math.min(100, Math.min(path.mae_pct ?? 0, path.mfe_pct)))}%;width:${Math.abs(Math.max(0, Math.min(100, path.mfe_pct)) - Math.max(0, Math.min(100, path.mae_pct ?? 0)))}%"></span>` : ''}
-      </div>
-      <div class="path-legend">${(path.markers || []).map((marker) => `<span><i style="background:${marker.color}"></i>${fmt.esc(marker.label)} ${fmt.price(marker.value)}</span>`).join('')}</div>
-      <div class="dossier-grid" style="margin-top:12px">
-        <div>
-          <div class="chart-panel" id="dossierChart"></div>
-        </div>
-        <div>
-          <div class="panel" style="padding:12px">
-            <div class="panel-head"><div><h3 class="panel-title">Facts</h3><p class="panel-sub">Everything the ledger hides</p></div></div>
-            <div class="dossier-facts">${facts}</div>
-            <h3 class="sub-head">Setup-book roles</h3>
-            <div class="role-chips">${roles}</div>
-            ${data.peers && data.peers.length ? `<h3 class="sub-head">Same-candle engines</h3><p class="muted" style="font-size:0.74rem">${data.peers.map(fmt.esc).join(' · ')}</p>` : ''}
-          </div>
-        </div>
-      </div>`;
-  }
-
-  async function openDossier(entryId) {
-    if (!entryId) return;
-    openModal({
-      title: '🔎 Loading trade dossier',
-      sub: 'Building the session chart, facts and setup-book roles…',
-      body: '<div class="chart-loading"><span class="job-spinner"></span>Loading the setup…</div>',
-      wide: true,
-    });
-    try {
-      const charges = document.querySelector('#page-pnl .seg-btn.active')?.textContent.includes('Net') ? '1' : '0';
-      const data = await api(`/api/pnl/trade/${encodeURIComponent(entryId)}?charges=${charges}`);
-      if (!data.ok) throw new Error(data.error || 'Trade not found.');
-      openModal({
-        title: `🔎 ${fmt.esc(data.symbol)} trade dossier`,
-        sub: `${fmt.esc(data.strategy_name)} · ${fmt.esc(data.session)} · hypothetical research trade`,
-        body: dossierHtml(data),
-        wide: true,
-      });
-      if (data.chart && data.chart.ok) {
-        DeskCharts.mountWithPayload($('#dossierChart'), data.chart, { height: 420, showDrawings: true });
-      } else {
-        $('#dossierChart').innerHTML = `<div class="chart-error">${fmt.esc((data.chart && data.chart.error) || 'No chart data.')}</div>`;
-      }
-    } catch (err) {
-      openModal({
-        title: 'Trade dossier',
-        sub: 'The setup could not be loaded.',
-        body: `<div class="chart-error">${fmt.esc(err.message)}</div>`,
-        wide: true,
-      });
-      toast(err.message, 'error', 7000);
-    }
-  }
-
-  function initPnl() {
-    on($('#hitFilterPills'), 'click', (event) => {
-      const button = event.target.closest('[data-hit-filter]');
-      if (!button) return;
-      PnL.filter = button.dataset.hitFilter;
-      $$('[data-hit-filter]').forEach((item) => item.classList.toggle('active', item === button));
-      filterHits();
-    });
-    on($('#hitSearch'), 'input', (event) => {
-      PnL.search = event.target.value;
-      filterHits();
-    });
-    $$('[data-pnl-sync]').forEach((button) => on(button, 'click', () => pnlSync(button.dataset.pnlSync)));
-    document.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-dossier]');
-      if (!button) return;
-      openDossier(button.dataset.dossier);
-    });
-  }
-
-  pageInit.pnl = initPnl;
-
-  // ── Journal ───────────────────────────────────────────────────────────
-  function initJournal() {
-    const preset = $('#journalPreset');
-    const customDates = $('#journalCustomDates');
-    on(preset, 'change', () => {
-      if (customDates) customDates.classList.toggle('hidden', preset.value !== 'Custom');
-    });
-
-    on($('#journalApplyFilters'), 'click', async () => {
-      const notionalInput = $('#journalNotional');
-      if (notionalInput) {
-        try { await api('/api/settings', { method: 'POST', body: { notional: Number(notionalInput.value) || 25000 } }); } catch (_) { /* non-fatal */ }
-      }
-      const params = new URLSearchParams({ page: 'journal', preset: preset.value });
-      const strategy = $('select[name="strategy"]');
-      if (strategy) params.set('strategy', strategy.value);
-      const outcome = $('#journalOutcome');
-      if (outcome) params.set('outcome', outcome.value);
-      const search = $('#journalSearch');
-      if (search && search.value) params.set('search', search.value);
-      if (preset.value === 'Custom') {
-        const from = $('input[name="from"]');
-        const to = $('input[name="to"]');
-        if (from) params.set('from', from.value);
-        if (to) params.set('to', to.value);
-      }
-      location.href = `/?${params.toString()}`;
-    });
-
-    on($('#journalSyncBtn'), 'click', async () => {
-      const dates = (parseScript('journalSyncDates')) || [];
-      if (!dates.length) { toast('No weekdays to sync in this range.', 'warn'); return; }
-      const button = $('#journalSyncBtn');
-      if (button) button.disabled = true;
-      try {
-        const notionalInput = $('#journalNotional');
-        if (notionalInput) await api('/api/settings', { method: 'POST', body: { notional: Number(notionalInput.value) || 25000 } });
-        const onProgress = bindProgress('journalProgress', 'journalBar', 'journalPct', 'journalMessage', 'journalLog');
-        const job = await startJob('/api/journal/sync', { dates });
-        await pollJob(job.id, { onProgress });
-        toast('Journal rebuilt and settled.', 'success');
-        setTimeout(() => location.reload(), 650);
-      } catch (err) {
-        toast(err.message, 'error', 9000);
-        if (button) button.disabled = false;
-      }
-    });
-
-    const confirm = $('#journalClearConfirm');
-    const clear = $('#journalClearBtn');
-    on(confirm, 'change', () => { if (clear) clear.disabled = !confirm.checked; });
-    on(clear, 'click', async () => {
-      if (!confirm.checked) return;
-      if (!window.confirm('Delete every journal entry? This cannot be undone.')) return;
-      await api('/api/journal/clear', { method: 'POST', body: {} });
-      toast('Trade journal cleared.', 'success');
-      setTimeout(() => location.reload(), 450);
-    });
-  }
-
-  pageInit.journal = initJournal;
-
-  // ── Backtest ──────────────────────────────────────────────────────────
-  const Backtest = { running: false, result: null };
-
-  function metricHtml(label, value, delta, tone, icon) {
-    return `<div class="kpi tone-${tone || 'flat'}">
-      <div class="kpi-head"><span class="kpi-label">${fmt.esc(label)}</span><span class="kpi-icon">${icon || ''}</span></div>
-      <div class="kpi-value">${value}</div>
-      <div class="kpi-delta">${fmt.esc(delta || ' ')}</div>
-    </div>`;
-  }
-
-  function renderBacktest(result) {
-    Backtest.result = result;
-    const host = $('#btResults');
-    if (!host) return;
-    const empty = $('#btEmpty');
-    if (empty) empty.hidden = true;
-    host.hidden = false;
-    const m = result.metrics || {};
-    const trades = result.trades || [];
-    const equity = result.equity_curve || [];
-    const pf = m.profit_factor === 'inf' || m.profit_factor === Infinity ? '∞' : (m.profit_factor ?? '—');
-    const metrics = [
-      metricHtml('Total trades', m.trades ?? trades.length, `${result.candles || 0} candles`, 'blue', '📋'),
-      metricHtml('Win rate', `${m.win_rate_pct ?? 0}%`, `${m.wins ?? 0} winners`, (m.win_rate_pct || 0) >= 50 ? 'pos' : 'neg', '🎯'),
-      metricHtml('Total P&L', fmt.money(m.total_pnl, 0, true), `${m.total_return_pct ?? 0}% return`, fmt.tone(m.total_pnl), '💰'),
-      metricHtml('Max drawdown', `${m.max_drawdown_pct ?? 0}%`, 'closed-trade equity', 'neg', '📉'),
-      metricHtml('Avg win', fmt.money(m.avg_win, 0, true), `${m.sum_wins ? fmt.money(m.sum_wins, 0) : ''}`, 'pos', '✅'),
-      metricHtml('Avg loss', fmt.money(m.avg_loss, 0, true), `${m.sum_losses ? fmt.money(m.sum_losses, 0) : ''}`, 'neg', '❌'),
-      metricHtml('Profit factor', String(pf), 'gross win / gross loss', 'violet', '⚖️'),
-      metricHtml('Source', result.source === 'cache' ? 'Local cache' : 'Live Upstox', `${result.from || ''} → ${result.to || ''}`, 'cyan', '🗃️'),
-    ].join('');
-
-    let rows = '';
-    let tiers = '';
-    trades.forEach((trade, index) => {
-      const net = Number(trade.net_pnl) || 0;
-      const reason = String(trade.reason || '').toUpperCase();
-      const tier = reason.includes('TP2') ? 'tp2' : reason.includes('TP1') ? 'tp1' : reason.includes('SL') ? 'sl' : net > 0 ? 'profit' : net < 0 ? 'loss' : 'flat';
-      const entry = String(trade.entry_time || '').replace('T', ' ').slice(0, 16);
-      const exit = String(trade.exit_time || '').replace('T', ' ').slice(0, 16);
-      rows += `<tr>
-        <td class="mono muted">${index + 1}</td>
-        <td class="mono">${fmt.esc(entry)}</td>
-        <td><span class="chip chip-${String(trade.direction || 'BUY').toUpperCase() === 'SELL' ? 'sell' : 'buy'}">${fmt.esc(String(trade.direction || 'BUY').toUpperCase())}</span></td>
-        <td class="num">${fmt.price(trade.entry_price)}</td>
-        <td class="mono">${fmt.esc(exit)}</td>
-        <td class="num">${fmt.price(trade.exit_price)}</td>
-        <td class="num">${trade.qty ?? ''}</td>
-        <td class="num ${fmt.tone(trade.gross_pnl)}">${fmt.money(trade.gross_pnl, 0, true)}</td>
-        <td class="num">${fmt.money(trade.costs, 0)}</td>
-        <td class="num ${fmt.tone(net)}">${fmt.money(net, 0, true)}</td>
-        <td><span class="chip chip-${tier}">${fmt.esc(String(trade.reason || '—').replace(/_/g, ' '))}</span></td>
-      </tr>`;
-    });
-
-    const labels = equity.map((_, index) => `#${index}`);
-    host.innerHTML = `
-      <div class="panel">
-        <div class="bt-head">
-          <div>
-            <h2>📊 Backtest results · <span class="accent">${fmt.esc(result.symbol)}</span></h2>
-            <p class="panel-sub">${fmt.esc(result.strategy_name)} · ${result.source === 'cache' ? 'local disk cache' : 'live Upstox candles'} · ${fmt.num(result.candles)} candles simulated</p>
-          </div>
-          <div class="row-actions">
-            <button class="btn btn-sm" type="button" id="btDownload">⬇ Download trades CSV</button>
-            <button class="btn btn-sm" type="button" id="btClear">🧹 Clear results</button>
-          </div>
-        </div>
-        <div class="bt-metrics">${metrics}</div>
-        <p class="hint">${fmt.esc(m.cost_note || '')} ${fmt.esc(m.drawdown_note || '')}</p>
-        <div class="bt-charts">
-          <div>
-            <h3 class="sub-head">📈 Equity curve</h3>
-            <div class="mini-chart" id="btEquity" data-height="230"></div>
-          </div>
-          <div>
-            <h3 class="sub-head">📉 Drawdown profile</h3>
-            <div class="mini-chart" id="btDrawdown" data-height="230"></div>
-          </div>
-        </div>
-        <h3 class="sub-head">💵 Per-trade net P&L</h3>
-        <div class="mini-chart" id="btTradeBars" data-height="190"></div>
-        <h3 class="sub-head">📋 Trade log</h3>
-        <div class="table-wrap tall">
-          <table class="data-table">
-            <thead><tr><th>#</th><th>Entry time</th><th>Dir</th><th class="num">Entry</th><th>Exit time</th><th class="num">Exit</th><th class="num">Qty</th><th class="num">Gross</th><th class="num">Costs</th><th class="num">Net P&amp;L</th><th>Exit reason</th></tr></thead>
-            <tbody>${rows || '<tr><td colspan="11" class="muted">No trades in this run.</td></tr>'}</tbody>
-          </table>
-        </div>
-      </div>`;
-    if (equity.length > 1) {
-      const dd = [];
-      let peak = equity[0];
-      equity.forEach((value) => {
-        peak = Math.max(peak, value);
-        dd.push(peak ? ((value - peak) / peak) * 100 : 0);
-      });
-      DeskCharts.lineChart($('#btEquity'), { labels, values: equity }, { height: 230, color: 'auto' });
-      DeskCharts.lineChart($('#btDrawdown'), { labels, values: dd }, { height: 230, color: '#f43f5e' });
-      DeskCharts.barChart($('#btTradeBars'), { labels: trades.map((_, index) => `#${index + 1}`), values: trades.map((trade) => Number(trade.net_pnl) || 0) }, { height: 190 });
-    }
-    on($('#btDownload'), 'click', () => {
-      const headers = ['#', 'Entry Time', 'Direction', 'Entry', 'Exit Time', 'Exit', 'Qty', 'Gross', 'Costs', 'Net P&L', 'Exit Reason'];
-      const data = trades.map((trade, index) => [index + 1, trade.entry_time, trade.direction, trade.entry_price, trade.exit_time, trade.exit_price, trade.qty, trade.gross_pnl, trade.costs, trade.net_pnl, trade.reason]);
-      downloadCsv(`${result.symbol}_${result.strategy}_trades.csv`, headers, data);
-    });
-    on($('#btClear'), 'click', () => {
-      host.hidden = true;
-      host.innerHTML = '';
-      Backtest.result = null;
-      if (empty) empty.hidden = false;
-    });
-  }
-
-  async function runBacktest(payload, sourceLabel) {
-    if (Backtest.running) return;
-    Backtest.running = true;
-    const buttons = [$('#btRun'), $('#btRunCached')];
-    buttons.forEach((button) => { if (button) button.disabled = true; });
-    const log = $('#btLog');
-    if (log) log.innerHTML = '';
-    const progress = $('#btProgress');
-    if (progress) progress.hidden = false;
-    const onProgress = bindProgress('btProgress', 'btBar', 'btPct', 'btMessage', 'btLog');
-    const empty = $('#btEmpty');
-    if (empty) empty.hidden = true;
-    try {
-      const job = await startJob('/api/backtest', payload);
-      const done = await pollJob(job.id, { onProgress });
-      renderBacktest(done.result);
-      toast(`Backtest complete · ${done.result.metrics.trades || 0} trades.`, 'success');
-      if (progress) progress.hidden = true;
-    } catch (err) {
-      toast(err.message, 'error', 9000);
-      const message = $('#btMessage');
-      if (message) message.textContent = `Backtest failed: ${err.message}`;
-    } finally {
-      Backtest.running = false;
-      buttons.forEach((button) => { if (button) button.disabled = false; });
-    }
-  }
-
-  function initBacktest() {
-    on($('#btRunCached'), 'click', () => {
-      const symbol = $('#btCacheSymbol')?.value;
-      if (!symbol) { toast('No cached symbol selected.', 'warn'); return; }
-      runBacktest({
-        symbol,
-        strategy: BOOT.settings.engine,
-        unit: BOOT.settings.unit,
-        interval: BOOT.settings.interval,
-        capital: Number($('#btCacheCapital')?.value) || 100000,
-        qty: 10,
-        use_cache: true,
-      });
-    });
-    on($('#btForm'), 'submit', (event) => {
-      event.preventDefault();
-      const payload = {
-        symbol: ($('#btSymbol')?.value || '').trim().toUpperCase(),
-        manual_key: ($('#btManualKey')?.value || '').trim(),
-        from: $('#btFrom')?.value,
-        to: $('#btTo')?.value,
-        capital: Number($('#btCapital')?.value) || 100000,
-        qty: Number($('#btQty')?.value) || 10,
-        no_cache: Boolean($('#btNoCache')?.checked),
-        strategy: BOOT.settings.engine,
-        unit: BOOT.settings.unit,
-        interval: BOOT.settings.interval,
-      };
-      if (!payload.symbol) { toast('Enter a symbol.', 'warn'); return; }
-      runBacktest(payload);
-    });
-  }
-
-  pageInit.backtest = initBacktest;
-
-  // ── API monitor ───────────────────────────────────────────────────────
-  const ApiMonitor = { filterType: 'All', filterSymbol: 'All' };
-
-  function apiFilterRows() {
-    const table = $('#apiCallsTable');
-    if (!table) return;
-    $$('tbody tr', table).forEach((row) => {
-      const typeOk = ApiMonitor.filterType === 'All' || row.dataset.type === ApiMonitor.filterType;
-      const symbolOk = ApiMonitor.filterSymbol === 'All' || row.dataset.symbol === ApiMonitor.filterSymbol;
-      row.classList.toggle('row-hidden', !(typeOk && symbolOk));
-    });
-  }
-
-  function datasetHtml(data) {
-    if (!data.ok) return `<p class="muted">${fmt.esc(data.error || 'Dataset unavailable.')}</p>`;
-    const summary = data.summary || {};
-    const audit = data.audit || {};
-    const rows = (data.rows || []).map((row) => `<tr>${(data.columns || []).map((column) => `<td class="mono">${fmt.esc(row[column] ?? '')}</td>`).join('')}</tr>`).join('');
-    return `
-      <div class="dataset-summary">
-        ${metricHtml('Rows', fmt.num(summary.rows), data.source, 'blue', '🧮')}
-        ${metricHtml('Latest close', fmt.price(summary.latest_close), '', 'pos', '💰')}
-        ${metricHtml('Range', `${fmt.price(summary.low)} – ${fmt.price(summary.high)}`, '', 'gold', '📏')}
-        ${metricHtml('From', summary.from || 'N/A', '', 'cyan', '📅')}
-        ${metricHtml('To', summary.to || 'N/A', '', 'violet', '📅')}
-      </div>
-      <div class="dataset-audit">
-        <span class="chip chip-${audit.nulls ? 'sl' : 'profit'}">Nulls ${audit.nulls}</span>
-        <span class="chip chip-${audit.duplicates ? 'sl' : 'profit'}">Duplicate TS ${audit.duplicates}</span>
-        <span class="chip chip-open">${fmt.esc(audit.timezone || 'IST')}</span>
-        <span class="chip chip-${audit.sorted ? 'profit' : 'sl'}">Sorted ${audit.sorted ? 'yes' : 'no'}</span>
-        <button class="btn btn-sm" type="button" id="datasetFullBtn">${data.full ? 'Show head & tail' : 'Show all rows'}</button>
-      </div>
-      ${data.truncated ? '<p class="preview-note">Full view is capped to the first and last 1,000 rows; the CSV cache on disk keeps everything.</p>' : ''}
-      <h3 class="sub-head">📈 Close price trend</h3>
-      <div class="mini-chart" id="datasetTrend" data-height="220"></div>
-      <div class="table-wrap" style="margin-top:10px"><table class="data-table compact-table"><thead><tr>${(data.columns || []).map((column) => `<th>${fmt.esc(column)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
-  }
-
-  async function loadDataset(name, full = false) {
-    const panel = $('#datasetPanel');
-    if (!panel || !name) return;
-    panel.innerHTML = '<div class="chart-loading"><span class="job-spinner"></span>Loading dataset…</div>';
-    try {
-      const data = await api(`/api/api-monitor/dataset?name=${encodeURIComponent(name)}${full ? '&full=1' : ''}`);
-      panel.innerHTML = datasetHtml(data);
-      if (data.ok && data.trend && data.trend.length) {
-        DeskCharts.lineChart($('#datasetTrend'), {
-          labels: data.trend.map((row) => row.t),
-          values: data.trend.map((row) => row.c),
-        }, { height: 220, color: 'auto' });
-      }
-      on($('#datasetFullBtn'), 'click', () => loadDataset(name, !full));
-    } catch (err) {
-      panel.innerHTML = `<p class="muted">${fmt.esc(err.message)}</p>`;
-    }
-  }
-
-  function initApiMonitor() {
-    on($('#apiTestBtn'), 'click', async () => {
-      const button = $('#apiTestBtn');
-      if (button) button.disabled = true;
-      const result = $('#apiTestResult');
-      try {
-        const data = await api('/api/api-monitor/test', {
-          method: 'POST',
-          body: {
-            symbol: $('#apiTestSymbol')?.value,
-            unit: $('#apiTestUnit')?.value,
-            interval: Number($('#apiTestInterval')?.value) || 1,
-          },
-        });
-        if (result) {
-          result.hidden = false;
-          result.className = `result-line ${data.ok ? 'ok' : 'err'}`;
-          result.innerHTML = data.ok
-            ? `✅ ${fmt.esc(data.message)} <button class="btn btn-sm" type="button" id="apiReloadAfterTest">Reload log</button>`
-            : `⛔ ${fmt.esc(data.error || 'Test failed.')}`;
-          const reload = $('#apiReloadAfterTest');
-          if (reload) on(reload, 'click', () => location.reload());
-        }
-      } catch (err) {
-        if (result) { result.hidden = false; result.className = 'result-line err'; result.textContent = err.message; }
-      } finally {
-        if (button) button.disabled = false;
-      }
-    });
-
-    on($('#apiFilterType'), 'change', (event) => { ApiMonitor.filterType = event.target.value; apiFilterRows(); });
-    on($('#apiFilterSymbol'), 'change', (event) => { ApiMonitor.filterSymbol = event.target.value; apiFilterRows(); });
-
-    on($('#apiExportBtn'), 'click', () => {
-      const table = $('#apiCallsTable');
-      if (!table) { toast('No API calls to export.', 'warn'); return; }
-      const headers = $$('thead th', table).map((th) => th.textContent.trim());
-      const rows = $$('tbody tr', table).filter((row) => !row.classList.contains('row-hidden')).map((row) => $$('td', row).map((td) => td.textContent.trim()));
-      downloadCsv('upstox_api_calls_log.csv', headers, rows);
-    });
-
-    on($('#apiClearBtn'), 'click', async () => {
-      if (!window.confirm('Clear the in-memory API call log?')) return;
-      await api('/api/api-monitor/clear', { method: 'POST', body: {} });
-      toast('API call log cleared.', 'success');
-      setTimeout(() => location.reload(), 350);
-    });
-
-    on($('#datasetLoadBtn'), 'click', () => loadDataset($('#datasetSelect')?.value, false));
-  }
-
-  pageInit['api-monitor'] = initApiMonitor;
-
-  // ── Strategies manager ────────────────────────────────────────────────
-  const StrategyStudio = {
-    presets: parseScript('strategyPresets') || [],
-    idTouched: false,
-    currentPreset: null,
-  };
-
-  function slugify(text) {
-    return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  }
-
-  function presetByName(name) {
-    return StrategyStudio.presets.find((preset) => preset.name === name) || null;
-  }
-
-  function strategySource() {
-    const name = ($('#newStratName')?.value || '').trim() || 'My Strategy';
-    const description = ($('#newStratDesc')?.value || '').trim() || 'Custom strategy.';
-    const imports = ($('#newStratImports')?.value || '').trim();
-    const params = ($('#newStratParams')?.value || '').trim();
-    const logic = ($('#newStratLogic')?.value || '').replace(/\s+$/, '');
-    const sl = Number($('#newStratSL')?.value) || 3;
-    const tp = Number($('#newStratTP')?.value) || 8;
-    const mc = Number($('#newStratMC')?.value) || 50;
-    const indented = logic.split('\n').map((line) => (line.startsWith('    ') ? line : `    ${line}`)).join('\n');
-    return `"""${name}\n${description}\n"""\n${imports}\n\nSTOP_LOSS_PCT   = ${(sl / 100).toFixed(4)}   # ${sl.toFixed(1)}%\nTAKE_PROFIT_PCT = ${(tp / 100).toFixed(4)}  # ${tp.toFixed(1)}%\nMIN_CANDLES     = ${Math.round(mc)}\n${params ? `${params}\n` : ''}\n\ndef signal(df):\n    """Evaluate the last row of df. Returns 'BUY', 'SELL', or None."""\n    if len(df) < MIN_CANDLES:\n        return None\n    close = df["close"]\n\n${indented}\n`;
-  }
-
-  function updateStrategyPreview() {
-    const preview = $('#newStratPreview');
-    if (preview) preview.textContent = strategySource();
-  }
-
-  function fillPreset(name) {
-    const preset = presetByName(name);
-    if (!preset) return;
-    StrategyStudio.currentPreset = preset;
-    if ($('#newStratDesc')) $('#newStratDesc').value = preset.desc;
-    if ($('#newStratImports')) $('#newStratImports').value = preset.imports;
-    if ($('#newStratParams')) $('#newStratParams').value = preset.params;
-    if ($('#newStratLogic')) $('#newStratLogic').value = preset.logic;
-    if ($('#newStratMC')) $('#newStratMC').value = preset.min_candles;
-    updateStrategyPreview();
-  }
-
-  function initStrategies() {
-    $$('[data-strategy-tab]').forEach((tab) => {
-      on(tab, 'click', () => {
-        $$('[data-strategy-tab]').forEach((item) => item.classList.toggle('active', item === tab));
-        $$('[data-strategy-panel]').forEach((panel) => panel.classList.toggle('hidden', panel.dataset.strategyPanel !== tab.dataset.strategyTab));
-      });
-    });
-
-    const presetSelect = $('#newStratPreset');
-    if (presetSelect) {
-      fillPreset(presetSelect.value);
-      on(presetSelect, 'change', () => fillPreset(presetSelect.value));
-    }
-    const nameInput = $('#newStratName');
-    const idInput = $('#newStratId');
-    on(nameInput, 'input', () => {
-      if (!StrategyStudio.idTouched && idInput) idInput.value = slugify(nameInput.value);
-      updateStrategyPreview();
-    });
-    on(idInput, 'input', () => { StrategyStudio.idTouched = Boolean(idInput.value); updateStrategyPreview(); });
-    ['#newStratDesc', '#newStratImports', '#newStratParams', '#newStratLogic', '#newStratSL', '#newStratTP', '#newStratMC'].forEach((selector) => {
-      on($(selector), 'input', updateStrategyPreview);
-    });
-    on($('#newStratPreviewBtn'), 'click', updateStrategyPreview);
-
-    on($('#newStratSaveBtn'), 'click', async () => {
-      const button = $('#newStratSaveBtn');
-      const result = $('#newStratResult');
-      if (button) button.disabled = true;
-      try {
-        const data = await api('/api/strategies', {
-          method: 'POST',
-          body: {
-            name: $('#newStratName')?.value,
-            id: $('#newStratId')?.value,
-            description: $('#newStratDesc')?.value,
-            stop_loss: Number($('#newStratSL')?.value),
-            take_profit: Number($('#newStratTP')?.value),
-            min_candles: Number($('#newStratMC')?.value),
-            imports: $('#newStratImports')?.value,
-            params: $('#newStratParams')?.value,
-            logic: $('#newStratLogic')?.value,
-          },
-        });
-        if (data.ok) {
-          toast(data.message || 'Strategy saved.', 'success');
-          if (result) {
-            result.hidden = false;
-            result.innerHTML = `<div class="notice info">✅ ${fmt.esc(data.message)} The registry has been patched — reloading to show it in the engine picker.</div><pre class="code-block" style="margin-top:8px">${fmt.esc(data.source)}</pre>`;
-          }
-          setTimeout(() => location.reload(), 2200);
-        } else {
-          throw new Error(data.error || 'Could not save the strategy.');
-        }
-      } catch (err) {
-        if (result) { result.hidden = false; result.innerHTML = `<div class="notice" style="border-color:rgba(244,63,94,.4);color:#fda4af">⛔ ${fmt.esc(err.message)}</div>`; }
-        toast(err.message, 'error', 8000);
-      } finally {
-        if (button) button.disabled = false;
-      }
-    });
-
-    const inspectForm = $('#inspectForm');
-    on(inspectForm, 'submit', async (event) => {
-      event.preventDefault();
-      const host = $('#inspectResult');
-      if (!host) return;
-      host.hidden = false;
-      host.innerHTML = '<div class="chart-loading"><span class="job-spinner"></span>Inspecting live state…</div>';
-      try {
-        const data = await api('/api/strategies/inspect', {
-          method: 'POST',
-          body: {
-            strategy: inspectForm.dataset.strategy,
-            symbol: $('#inspectSymbol')?.value,
-            unit: $('#inspectUnit')?.value,
-            interval: Number($('#inspectInterval')?.value) || 5,
-          },
-        });
-        if (!data.ok) throw new Error(data.error || 'Inspection failed.');
-        const recent = (data.recent || []).map((row) => `<tr><td class="mono">${fmt.esc(row.timestamp)}</td><td class="num">${fmt.price(row.open)}</td><td class="num">${fmt.price(row.high)}</td><td class="num">${fmt.price(row.low)}</td><td class="num">${fmt.price(row.close)}</td><td>${fmt.esc(row.volume)}</td><td>${fmt.esc(row.colour)}</td></tr>`).join('');
-        host.innerHTML = `
-          <div class="inspect-cards">
-            ${metricHtml('Current state', fmt.esc(data.state || '—'), `${data.candles} candles`, data.state === 'ARMED' ? 'gold' : 'cyan', '🔄')}
-            ${metricHtml('Trigger level', fmt.price(data.trigger_price), '', 'cyan', '🎯')}
-            ${metricHtml('Pullback extreme', fmt.price(data.pullback_extreme), '', 'neg', '🛑')}
-            ${metricHtml('Active signal', fmt.esc(data.signal || 'None'), '', data.signal === 'BUY' ? 'pos' : 'flat', '🔔')}
-          </div>
-          <div class="notice info" style="margin-top:9px">${fmt.esc(data.message || '')}</div>
-          <details class="mini-details"><summary>🕯️ Recent candles</summary>
-            <div class="table-wrap" style="margin-top:6px"><table class="data-table compact-table"><thead><tr><th>Time</th><th class="num">Open</th><th class="num">High</th><th class="num">Low</th><th class="num">Close</th><th class="num">Volume</th><th>Colour</th></tr></thead><tbody>${recent}</tbody></table></div>
-          </details>`;
-      } catch (err) {
-        host.innerHTML = `<div class="notice" style="border-color:rgba(244,63,94,.4);color:#fda4af">⛔ ${fmt.esc(err.message)}</div>`;
-      }
-    });
-  }
-
-  pageInit.strategies = initStrategies;
-
+  // [inactive:alerts] Block removed from the active app. Restore from inactive/alerts/fragments/dashboard.js (see inactive/RESTORE.md).
+  // [inactive:pnl] Block removed from the active app. Restore from inactive/pnl/fragments/dashboard.js (see inactive/RESTORE.md).
+  // [inactive:journal] Block removed from the active app. Restore from inactive/journal/fragments/dashboard.js (see inactive/RESTORE.md).
+  // [inactive:backtest] Block removed from the active app. Restore from inactive/backtest/fragments/dashboard.js (see inactive/RESTORE.md).
+  // [inactive:api-monitor] Block removed from the active app. Restore from inactive/api-monitor/fragments/dashboard.js (see inactive/RESTORE.md).
+  // [inactive:strategies] Block removed from the active app. Restore from inactive/strategies/fragments/dashboard.js (see inactive/RESTORE.md).
   // ── Theme Studio ──────────────────────────────────────────────────────
   const ThemeStudio = { theme: BOOT.theme || {} };
 
@@ -2998,177 +2015,7 @@
     get theme() { return ThemeStudio.theme; },
   };
 
-  function themeFromInputs() {
-    return {
-      bg: $('#themeBg')?.value || ThemeStudio.theme.bg,
-      surface: $('#themeSurface')?.value || ThemeStudio.theme.surface,
-      accent: $('#themeAccent')?.value || ThemeStudio.theme.accent,
-      glow: $('#themeGlow')?.value || ThemeStudio.theme.glow,
-      text: $('#themeText')?.value || ThemeStudio.theme.text,
-    };
-  }
-
-  function previewThemeFromInputs() {
-    const palette = themeFromInputs();
-    const theme = { ...ThemeStudio.theme, ...palette, preset: 'Custom' };
-    // The preview edits text/surface, so the server's --muted2 mix is stale:
-    // let themeCss() recompute it from the edited palette instead of freezing
-    // the dim text token at the last saved value.
-    delete theme.muted2;
-    const vars = themeCss(theme);
-    const atmosphere = vars.__atmosphere || 'midnight';
-    const mode = vars.__mode || 'dark';
-    delete vars.__atmosphere;
-    delete vars.__mode;
-    Object.entries(vars).forEach(([key, value]) => document.documentElement.style.setProperty(key, value));
-    document.body.classList.toggle('theme-light', mode === 'light');
-    document.body.classList.toggle('theme-dark', mode !== 'light');
-    document.body.dataset.themeAtmosphere = atmosphere;
-    document.body.classList.forEach((name) => { if (name.startsWith('atmo-')) document.body.classList.remove(name); });
-    document.body.classList.add(`atmo-${atmosphere}`);
-    const contrast = contrastRatio(theme.text, theme.bg);
-    if ($('#themeContrast')) $('#themeContrast').textContent = contrast.toFixed(2);
-    if ($('#contrastWarning')) $('#contrastWarning').classList.toggle('hidden', contrast >= 4.5);
-    if ($('#themeCurrentName')) $('#themeCurrentName').textContent = 'Custom';
-    $$('[data-swatch]').forEach((swatch) => { if (palette[swatch.dataset.swatch]) swatch.style.background = palette[swatch.dataset.swatch]; });
-    Object.entries({ Bg: palette.bg, Surface: palette.surface, Accent: palette.accent, Glow: palette.glow, Text: palette.text }).forEach(([key, value]) => {
-      const el = document.getElementById(`theme${key}Hex`);
-      if (el) el.textContent = value;
-    });
-    if ($('#themePresetSelect')) $('#themePresetSelect').value = 'Custom';
-    $$('[data-theme-preset]').forEach((button) => button.classList.remove('active'));
-  }
-
-  function renderSavedThemes(saved) {
-    const host = $('#savedThemes');
-    if (!host) return;
-    const entries = Object.entries(saved || {});
-    if (!entries.length) {
-      host.innerHTML = '<p class="muted" id="noSavedThemes">No saved palettes yet. Dial in the colours on the left, then save the palette below.</p>';
-      return;
-    }
-    host.innerHTML = entries.map(([name, spec]) => `
-      <div class="saved-theme" data-saved-theme="${fmt.esc(name)}">
-        <div><b>${fmt.esc(name)}</b>
-          <div class="theme-swatches small">
-            <span class="swatch" style="background:${spec.bg}"></span>
-            <span class="swatch" style="background:${spec.surface}"></span>
-            <span class="swatch" style="background:${spec.accent}"></span>
-            <span class="swatch" style="background:${spec.glow}"></span>
-            <span class="swatch" style="background:${spec.text}"></span>
-          </div>
-        </div>
-        <div class="row-actions">
-          <button class="btn btn-sm" type="button" data-theme-apply="${fmt.esc(name)}">Apply</button>
-          <button class="btn btn-sm btn-danger" type="button" data-theme-delete="${fmt.esc(name)}">🗑</button>
-        </div>
-      </div>`).join('');
-  }
-
-  async function applyNamedTheme(name) {
-    try {
-      const data = await api('/api/theme/apply', { method: 'POST', body: { name } });
-      ThemeStudio.theme = data.theme;
-      applyThemeDom(data.theme);
-      renderSavedThemes(data.theme.saved_themes || {});
-      toast(data.message || `Applied ${name}.`, 'success', 2600);
-    } catch (err) {
-      toast(err.message, 'error');
-    }
-  }
-
-  function initTheme() {
-    ['#themeBg', '#themeSurface', '#themeAccent', '#themeGlow', '#themeText'].forEach((selector) => {
-      on($(selector), 'input', previewThemeFromInputs);
-    });
-
-    on($('#themePresetSelect'), 'change', (event) => {
-      if (event.target.value === 'Custom') return;
-      applyNamedTheme(event.target.value);
-    });
-
-    document.addEventListener('click', (event) => {
-      const preset = event.target.closest('[data-theme-preset]');
-      if (preset) { applyNamedTheme(preset.dataset.themePreset); return; }
-      const apply = event.target.closest('[data-theme-apply]');
-      if (apply) { applyNamedTheme(apply.dataset.themeApply); return; }
-      const remove = event.target.closest('[data-theme-delete]');
-      if (remove) {
-        api('/api/theme/delete', { method: 'POST', body: { name: remove.dataset.themeDelete } })
-          .then((data) => {
-            ThemeStudio.theme = data.theme;
-            applyThemeDom(data.theme);
-            renderSavedThemes(data.theme.saved_themes || {});
-            showThemeNotice(data.message, data.saved_ok ? 'success' : 'error');
-          })
-          .catch((err) => toast(err.message, 'error'));
-      }
-    });
-
-    on($('#themeApplyPalette'), 'click', async () => {
-      try {
-        const data = await api('/api/theme', { method: 'POST', body: themeFromInputs() });
-        ThemeStudio.theme = data.theme;
-        applyThemeDom(data.theme);
-        renderSavedThemes(data.theme.saved_themes || {});
-        toast('Palette applied to every page.', 'success');
-      } catch (err) {
-        toast(err.message, 'error');
-      }
-    });
-
-    on($('#themeSaveBtn'), 'click', async () => {
-      const name = ($('#themeSaveName')?.value || '').trim();
-      try {
-        const data = await api('/api/theme/save', { method: 'POST', body: { name } });
-        ThemeStudio.theme = data.theme;
-        applyThemeDom(data.theme);
-        renderSavedThemes(data.theme.saved_themes || {});
-        showThemeNotice(data.message, data.saved_ok ? 'success' : 'error');
-        if (data.saved_ok && $('#themeSaveName')) $('#themeSaveName').value = '';
-      } catch (err) {
-        toast(err.message, 'error');
-      }
-    });
-
-    on($('#themeReset'), 'click', async () => {
-      const data = await api('/api/theme/reset', { method: 'POST', body: {} });
-      ThemeStudio.theme = data.theme;
-      applyThemeDom(data.theme);
-      renderSavedThemes(data.theme.saved_themes || {});
-      toast(data.message || 'Theme reset.', 'success');
-    });
-
-    ['#themeAmbient', '#themeCompact', '#themeHoverSidebar'].forEach((selector) => {
-      on($(selector), 'change', async () => {
-        const patch = {
-          ambient: $('#themeAmbient').checked,
-          compact: $('#themeCompact').checked,
-          hover_sidebar: $('#themeHoverSidebar').checked,
-        };
-        document.body.classList.toggle('compact', patch.compact);
-        document.body.classList.toggle('no-ambient', !patch.ambient);
-        document.body.classList.toggle('sidebar-hover', patch.hover_sidebar);
-        try {
-          const data = await api('/api/theme', { method: 'POST', body: patch });
-          ThemeStudio.theme = data.theme;
-        } catch (err) { toast(err.message, 'error'); }
-      });
-    });
-
-    applyThemeDom(ThemeStudio.theme);
-  }
-
-  function showThemeNotice(message, kind = 'info') {
-    const host = $('#themeNotice');
-    if (!host) return;
-    host.hidden = false;
-    host.textContent = message;
-    host.className = `hint ${kind === 'success' ? 'pos' : kind === 'error' ? 'warn' : ''}`;
-    setTimeout(() => { host.hidden = true; }, 5000);
-  }
-
-  pageInit.theme = initTheme;
+  // [inactive:theme-studio] Block removed from the active app. Restore from inactive/theme-studio/fragments/dashboard.js (see inactive/RESTORE.md).
 
   // ── Nifty Live Desk ───────────────────────────────────────────────────
   const ATMOSPHERE_THEMES = {
@@ -4067,7 +2914,7 @@
       );
       setTonedText(
         'curatedLevelMeta',
-        `${state.curated?.count || 0} levels · ${counts.locked || 0} locked · ${counts.manual || 0} manual`,
+        `${state.curated?.count || 0} levels · ${counts.locked || 0} locked · ${counts.manual || 0} manual · ${counts.carried || 0} kept`,
       );
 
       const autoHost = $('#autoLevelList');
@@ -4109,14 +2956,19 @@
     curatedLevelRow(row) {
       const locked = Boolean(row.locked);
       const edited = Boolean(row.edited);
+      const carried = Boolean(row.carry);
       const originPrice = row.origin_price != null ? Number(row.origin_price) : null;
       const delta = edited && originPrice != null ? Number(row.price) - originPrice : null;
+      const carryTitle = carried
+        ? `Kept${row.carried_from ? ` from ${row.carried_from}` : ''} — click to make it this session only`
+        : 'This session only — click to keep it for future sessions';
       return `<div class="level-row curated${locked ? ' is-locked' : ''}" data-level-row="${fmt.esc(row.id)}">
         <button type="button" class="level-lock-btn${locked ? ' is-locked' : ''}" data-level-lock="${fmt.esc(row.id)}" data-locked="${locked}" title="${locked ? 'Unlock level' : 'Lock level'}" aria-label="${locked ? 'Unlock level' : 'Lock level'}"><i class="fa-solid ${locked ? 'fa-lock' : 'fa-lock-open'}"></i></button>
         <input class="input level-price-input" type="number" step="0.05" inputmode="decimal" value="${fmt.esc(row.price)}" data-level-price="${fmt.esc(row.id)}" ${locked ? 'disabled' : ''} aria-label="Level price">
         <span class="level-tag">${fmt.esc(row.tag || '—')}</span>
         <span class="level-source ${row.origin === 'manual' ? 'manual' : 'auto'}">${row.origin === 'manual' ? 'MANUAL' : 'AUTO'}${edited ? ' · EDITED' : ''}</span>
         ${delta != null ? `<span class="level-delta ${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${niftyNumber(delta, 2)}</span>` : ''}
+        <button type="button" class="level-carry-btn${carried ? ' is-carried' : ''}" data-level-carry="${fmt.esc(row.id)}" data-carry="${carried}" title="${fmt.esc(carryTitle)}" aria-label="${carried ? 'Stop keeping this level' : 'Keep this level for future sessions'}"><i class="fa-solid fa-thumbtack"></i></button>
         <button type="button" class="level-remove-btn" data-level-remove="${fmt.esc(row.id)}" title="Remove level" aria-label="Remove level"><i class="fa-solid fa-xmark"></i></button>
       </div>`;
     },
@@ -4134,6 +2986,11 @@
       const lock = event.target.closest('[data-level-lock]');
       if (lock) {
         this.setLevelLock(lock.dataset.levelLock, lock.dataset.locked !== 'true');
+        return;
+      }
+      const carry = event.target.closest('[data-level-carry]');
+      if (carry) {
+        this.setLevelCarry(carry.dataset.levelCarry, carry.dataset.carry !== 'true');
         return;
       }
       const remove = event.target.closest('[data-level-remove]');
@@ -4189,6 +3046,11 @@
       if (data) toast(locked ? 'Level locked.' : 'Level unlocked.', 'info', 1600);
     },
 
+    async setLevelCarry(id, carry) {
+      const data = await this.postLevels('carry', { id, carry });
+      if (data) toast(carry ? 'Level will follow you into the next session.' : 'Level is this session only.', 'info', 1800);
+    },
+
     async updateLevelPrice(id, price) {
       const data = await this.postLevels('update', { id, price });
       if (data) toast('Level updated.', 'success', 1600);
@@ -4213,7 +3075,7 @@
         priceInput?.focus();
         return;
       }
-      const data = await this.postLevels('add', { price, tag: tagInput?.value || '' });
+      const data = await this.postLevels('add', { price, tag: tagInput?.value || '', carry: $('#levelAddCarry')?.checked ?? true });
       if (!data) return;
       if (priceInput) priceInput.value = '';
       if (tagInput) tagInput.value = '';
@@ -4227,7 +3089,7 @@
     },
 
     async resetLevels() {
-      if (!window.confirm('Reset the curated ladder to the Auto ladder for this session?')) return;
+      if (!window.confirm('Reset the Auto rows of the curated ladder for this session? Locked and kept levels are preserved.')) return;
       const data = await this.postLevels('reset');
       if (data) toast('Curated levels reset to Auto.', 'success', 2200);
     },
@@ -5795,7 +4657,7 @@
       );
       setTonedText(
         'replayCuratedLevelMeta',
-        `${state.curated?.count || 0} levels · ${counts.locked || 0} locked · ${counts.manual || 0} manual`,
+        `${state.curated?.count || 0} levels · ${counts.locked || 0} locked · ${counts.manual || 0} manual · ${counts.carried || 0} kept`,
       );
 
       const autoHost = $('#replayAutoLevelList');
@@ -5828,6 +4690,13 @@
       if (lock) {
         this.postReplayLevels('lock', { id: lock.dataset.levelLock, locked: lock.dataset.locked !== 'true' })
           .then((data) => { if (data) toast(lock.dataset.locked !== 'true' ? 'Replay level locked.' : 'Replay level unlocked.', 'info', 1600); });
+        return;
+      }
+      const carry = event.target.closest('[data-level-carry]');
+      if (carry) {
+        const next = carry.dataset.carry !== 'true';
+        this.postReplayLevels('carry', { id: carry.dataset.levelCarry, carry: next })
+          .then((data) => { if (data) toast(next ? 'Replay level will follow you into the next session.' : 'Replay level is this session only.', 'info', 1800); });
         return;
       }
       const remove = event.target.closest('[data-level-remove]');
@@ -5897,7 +4766,7 @@
         priceInput?.focus();
         return;
       }
-      const data = await this.postReplayLevels('add', { price, tag: tagInput?.value || '' });
+      const data = await this.postReplayLevels('add', { price, tag: tagInput?.value || '', carry: $('#replayLevelAddCarry')?.checked ?? true });
       if (!data) return;
       if (priceInput) priceInput.value = '';
       if (tagInput) tagInput.value = '';
@@ -5911,7 +4780,7 @@
     },
 
     async resetReplayLevels() {
-      if (!window.confirm('Reset this replay session\'s curated ladder to its Auto ladder?')) return;
+      if (!window.confirm('Reset the Auto rows of this replay session\'s curated ladder? Locked and kept levels are preserved.')) return;
       const data = await this.postReplayLevels('reset');
       if (data) toast('Replay curated levels reset to Auto.', 'success', 2200);
     },
@@ -6110,6 +4979,9 @@
   };
   window.NiftyDesk = NiftyDesk;
   pageInit.nifty = () => NiftyDesk.init();
+
+  pageInit.phase2_lab = () => window.Phase2Lab?.init();
+  pageInit.phase2_lab.refresh = () => window.Phase2Lab?.refresh();
 
   // The Telegram settings page is self-contained in static/telegram.js.
   pageInit.telegram = () => {

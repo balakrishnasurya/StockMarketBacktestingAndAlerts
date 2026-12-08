@@ -4,15 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NSE Strategy Desk · {% for item in nav %}{% if item.id == active %}{{ item.label }}{% endif %}{% endfor %}</title>
-<meta name="description" content="Read-only NSE strategy alerts, backtests and a hypothetical trade journal on Upstox candles.">
+<meta name="description" content="Read-only NIFTY Live Desk with Telegram alerts on Upstox candles.">
+{# Assets carry their file mtime so a cached stylesheet cannot go stale and
+   render new message HTML with old rules; the fallback keeps the shell working
+   on a server that predates asset(). #}
+{%- macro asset_url(name) -%}
+{{ asset(name) if asset is defined else url_for('static', filename=name) }}
+{%- endmacro %}
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='terminal-theme.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='nifty.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='telegram.css') }}">
+<link rel="stylesheet" href="{{ asset_url('style.css') }}">
+<link rel="stylesheet" href="{{ asset_url('terminal-theme.css') }}">
+<link rel="stylesheet" href="{{ asset_url('nifty.css') }}">
+<link rel="stylesheet" href="{{ asset_url('phase2_lab.css') }}">
+<link rel="stylesheet" href="{{ asset_url('telegram.css') }}">
 <style id="themeVars">{{ theme_css|safe }}</style>
 <script>
 window.__BOOT__ = {
@@ -21,10 +28,9 @@ window.__BOOT__ = {
   theme: {{ theme|js }},
   market: {{ market|js }},
   token: {{ token|js }},
-  nav: {{ nav|js }},
-  scan: {{ (scan_view or {})|js }},
-  backtest: {{ {'cached_symbols': backtest.cached_symbols, 'strategies': backtest.strategies}|js }},
-  nifty: {{ {'sessions': []}|js }}
+  nav: {{ nav|js }}
+  // [inactive:boot] Extra BOOT keys for deactivated pages (scan, backtest, nifty)
+  // were removed here — see inactive/RESTORE.md.
 };
 </script>
 </head>
@@ -44,45 +50,33 @@ window.__BOOT__ = {
         {% if market.open %}
         <span class="pill pill-emerald"><span class="dot"></span>LIVE · <span id="clock">{{ market.time }}</span></span>
         {% else %}
-        <span class="pill pill-amber" title="NSE equity market is closed — scans can still be run manually">🌙 CLOSED · {{ market.long_label }}</span>
+        <span class="pill pill-amber" title="NSE equity market is closed — the desk can still be refreshed manually">🌙 CLOSED · {{ market.long_label }}</span>
         {% endif %}
         {% if token == 'found' %}
         <span class="pill pill-emerald">🔑 Upstox ✓</span>
         {% else %}
         <span class="pill pill-rose" title="Set UPSTOX_ACCESS_TOKEN in .env">⚠️ Upstox token needed</span>
         {% endif %}
-        <span class="pill pill-cyan">⏱ {{ settings.interval }}{{ {'minutes':'m','hours':'h','days':'D','weeks':'W','months':'M'}.get(settings.unit, settings.unit) }}</span>
-        <span class="pill pill-violet">🧠 {{ strategies_ctx.strategies|length }} engines</span>
-        {% if scan_view and scan_view.at_display %}
-        <span class="pill pill-muted">🕘 Scan {{ scan_view.at_display }}</span>
-        {% else %}
-        <span class="pill pill-muted">🕘 No scan this session</span>
-        {% endif %}
+        {# [inactive:topbar] Timeframe, engines and scan pills belonged to the
+           deactivated scanner/backtest features — see inactive/RESTORE.md. #}
       </div>
       <div class="topbar-right">
         <span class="live-clock" id="liveClock">{{ now_ist.strftime('%H:%M:%S') }} IST</span>
-        <span class="chip chip-{{ 'profit' if resolver_status.loaded else 'open' }}" title="Upstox instrument master">
-          {{ resolver_status.symbols|num }} symbols
-        </span>
       </div>
     </div>
 
     <div class="page-stack">
-      {% include 'partials/command_center.html' %}
       {% include 'partials/nifty.html' %}
+      {% include 'partials/phase2_lab.html' %}
       {% include 'partials/telegram.html' %}
-      {% include 'partials/pnl.html' %}
-      {% include 'partials/alerts.html' %}
-      {% include 'partials/backtest.html' %}
-      {% include 'partials/journal.html' %}
-      {% include 'partials/api_monitor.html' %}
-      {% include 'partials/strategies.html' %}
-      {% include 'partials/theme_studio.html' %}
+      {# [inactive:pages] The command-center, alerts, pnl, backtest, journal,
+         api-monitor, strategies and theme-studio partials moved to inactive/ —
+         see inactive/RESTORE.md. #}
     </div>
 
     <footer class="footer">
       <div>
-        <b>Read-only research terminal.</b> Candle data from Upstox v3 · P&amp;L is hypothetical.
+        <b>Read-only research terminal.</b> Candle and option data from Upstox v3.
         No order is ever placed, modified or cancelled.
       </div>
       <div class="footer-meta">
@@ -110,8 +104,9 @@ window.__BOOT__ = {
 <div class="toast-host" id="toastHost" aria-live="polite"></div>
 <div class="modal-host" id="modalHost" hidden></div>
 
-<script src="{{ url_for('static', filename='vendor/lightweight-charts.standalone.v4.1.3.js') }}"></script>
-<script src="{{ url_for('static', filename='dashboard.js') }}"></script>
-<script src="{{ url_for('static', filename='telegram.js') }}"></script>
+<script src="{{ asset_url('vendor/lightweight-charts.standalone.v4.1.3.js') }}"></script>
+<script src="{{ asset_url('dashboard.js') }}"></script>
+<script src="{{ asset_url('phase2_lab.js') }}"></script>
+<script src="{{ asset_url('telegram.js') }}"></script>
 </body>
 </html>
