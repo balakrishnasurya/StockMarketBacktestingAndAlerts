@@ -94,7 +94,6 @@ def trace_item(
 
 BASE_NOTIFY_SETTINGS = {
     "nifty_telegram_enabled": True,
-    "nifty_notify_basis": "intrabar",
     "nifty_notify_interval_minutes": 1,
     "nifty_notify_sides": ["ce", "pe"],
     "nifty_notify_gate_outcomes": ["pass", "block", "unknown"],
@@ -200,7 +199,6 @@ def test_two_tracks_prefer_curated_sends_one_message(notify_env):
 def test_two_tracks_all_mode_sends_both(notify_env, monkeypatch):
     settings = dict(
         nifty_telegram_enabled=True,
-        nifty_notify_basis="intrabar",
         nifty_notify_interval_minutes=1,
         nifty_notify_sides=["ce", "pe"],
         nifty_notify_gate_outcomes=["pass", "block", "unknown"],
@@ -443,7 +441,6 @@ def test_disabled_and_unconfigured_short_circuit(notify_env, monkeypatch):
         "load_settings",
         lambda: {
             "nifty_telegram_enabled": False,
-            "nifty_notify_basis": "intrabar",
             "nifty_notify_interval_minutes": 1,
         },
     )
@@ -460,7 +457,6 @@ def test_disabled_and_unconfigured_short_circuit(notify_env, monkeypatch):
         "load_settings",
         lambda: {
             "nifty_telegram_enabled": True,
-            "nifty_notify_basis": "intrabar",
             "nifty_notify_interval_minutes": 1,
         },
     )
@@ -486,7 +482,7 @@ def test_real_live_payload_exposes_an_extractable_trigger(monkeypatch, tmp_path)
     frame = _synthetic_days(days=6, seed=1)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
 
-    payload = desk.live_payload(trigger_basis="intrabar")
+    payload = desk.live_payload()
     triggers = nifty_notifier.extract_triggers(payload)
 
     assert payload["ok"] is True
@@ -887,12 +883,12 @@ def test_early_ticket_has_levels_and_put_call_oi_without_plan():
     assert "OI @ breakout" in text
     assert "diff 3.41L" in text
     assert "🔴" in text
-    assert "Put 14.79L · Call 18.20L · Strike 25,650" in text
+    assert "Put 14.79L · Call 18.20L · OI strike 25,650" in text
     assert "OI now" in text
     assert "diff 12.80L" in text
     assert "(+9.39L)" in text
     assert "🟢" in text
-    assert "Put 13.30L · Call 26.10L · Strike 25,650" in text
+    assert "Put 13.30L · Call 26.10L · OI strike 25,650" in text
     assert "BLOCK → PASS · improving" in text
     assert "Spot 25,642.10" in text
     assert "14:25 IST" in text
@@ -915,7 +911,7 @@ def test_armed_ticket_keeps_the_aligned_block_with_candle_times():
     assert "<code>Breakout 14:05 · 25,648.00</code>" in text
     assert "<code>Pullback 14:20 · 25,640.20</code>" in text
     assert "<code>Trigger  14:25 · 25,639.20 ↓</code>" in text
-    assert "<code>  Put 14.79L · Call 18.20L · Strike 25,650</code>" in text
+    assert "<code>  Put 14.79L · Call 18.20L · OI strike 25,650</code>" in text
     assert f"<code>{nifty_notifier.TICKET_SEPARATOR}</code>" in text
 
 
@@ -1052,7 +1048,6 @@ PREVIEW_ENGINE = {
     "max_break_dist": 80.0,
     "trig_buf": 1.0,
     "inval_buf": 5.0,
-    "pb_tol": 40.0,
     "retest_dist": 15.0,
     "require_retest": False,
     "max_wait_pb": 6,

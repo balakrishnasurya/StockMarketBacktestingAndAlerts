@@ -113,7 +113,6 @@ def main(argv=None) -> int:
         max_wait_trig=int(args.wait),
         cooldown_bars=int(args.cooldown),
         oi_mode=OI_MODE_OFF,
-        entry_timing="Bar close",
         respect_build_window=False,
     )
     base = run_nifty_three_phase(frame, base_cfg)

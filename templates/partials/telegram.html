@@ -2,7 +2,7 @@
 <section class="page {{ 'is-active' if active == 'telegram' else '' }}" id="page-telegram" data-page="telegram">
   {{ section_head(
       '✈️ Telegram Alerts',
-      'Preview and control NIFTY Live Desk CE/PE notifications · changes apply to the server-side scheduler',
+      'Preview and control NIFTY Live Desk CE/PE notifications · includes ARMED OI PASS tickets with the selected strike and estimated option levels · changes apply to the server-side scheduler',
       '<span class="soft-pill ' ~ ('pos' if telegram.configured else 'warn') ~ '" id="tgHeaderState">' ~ ('Configured' if telegram.configured else 'Add Telegram keys to .env') ~ '</span>'
   ) }}
 
@@ -73,14 +73,7 @@
           </div>
         </div>
 
-        <div class="form-grid three">
-          <label class="field">
-            <span class="field-label">Trigger basis</span>
-            <select class="input select" id="tgBasis">
-              <option value="intrabar" {{ 'selected' if settings.nifty_notify_basis == 'intrabar' }}>Intrabar</option>
-              <option value="close" {{ 'selected' if settings.nifty_notify_basis == 'close' }}>Bar close</option>
-            </select>
-          </label>
+        <div class="form-grid">
           <label class="field">
             <span class="field-label">If both tracks fire</span>
             <select class="input select" id="tgDuplicateMode">
@@ -98,6 +91,25 @@
             </select>
           </label>
         </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">🎯 Option plan rules</h2>
+            <p class="panel-sub">How a passing ARMED/TRIGGER setup picks a contract and prices the estimated ticket.</p>
+          </div>
+          <span class="soft-pill">{{ option_plan_rules.selection_version }}</span>
+        </div>
+        <div class="tg-status-grid">
+          <div class="tg-stat"><span>Risk / reward</span><b>{{ option_plan_rules.risk_points|int }} / {{ option_plan_rules.reward_points|int }} NIFTY pts</b></div>
+          <div class="tg-stat"><span>Minimum |delta|</span><b>{{ option_plan_rules.min_delta }}</b></div>
+          <div class="tg-stat"><span>Max extrinsic</span><b>{{ (option_plan_rules.max_extrinsic_ratio * 100)|round(0)|int }}%</b></div>
+          <div class="tg-stat"><span>Max spread</span><b>{{ option_plan_rules.max_spread_points }} pt</b></div>
+          <div class="tg-stat"><span>Max quote age</span><b>{{ (option_plan_rules.max_snapshot_age_s|int) if option_plan_rules.max_snapshot_age_s else '—' }} s</b></div>
+          <div class="tg-stat"><span>Entry buffer</span><b>{{ option_plan_rules.entry_buffer_points|int }} pt</b></div>
+        </div>
+        <p class="hint">Long CE/PE, same expiry as the live OI chain, ITM only, ranked by a delta/extrinsic score with deterministic tie-breaks. The strategy returns one reference entry; Telegram shows <b>entry to entry+{{ option_plan_rules.entry_buffer_points|int }}</b> and keeps SL/TP at the reference entry, so the displayed R:R is the baseline at that entry. Thresholds are fixed for version 1 · rules <code>{{ option_plan_rules.config_version }}</code> · rejected candidates are logged with a reason on each plan.</p>
       </div>
 
       <div class="panel">
@@ -139,7 +151,7 @@
         <div class="tg-field-block tg-early-block">
           <label class="switch-row tg-master">
             <input type="checkbox" id="tgEarly" {{ 'checked' if settings.nifty_notify_early_enabled }}>
-            <span>Early setup alerts when Phase 2 becomes ARMED</span>
+            <span>Early ARMED alerts, including the one-time OI PASS ticket</span>
           </label>
           <label class="switch-row tg-master">
             <input type="checkbox" id="tgLive" {{ 'checked' if settings.nifty_notify_live_enabled }}>
@@ -150,6 +162,7 @@
             <span>Level-reclaim watch alerts while the bar is still open</span>
           </label>
           <p class="hint">Live alerts are deliberately unconfirmed: the forming bar can still close differently. Reclaim alerts fire within seconds of a Phase-1 level cross; ARMED and TRIGGER alerts also use the forming bar so a wick trigger is not five minutes late. A setup whose price is already far from the trigger is suppressed.</p>
+          <p class="hint">When a pending setup's live OI gate passes, one ARMED ticket is announced with the selected CE/PE contract and an <b>estimated</b> option entry, SL and TP (NIFTY 30-point risk converted through the contract delta). If a BLOCK early warning was already sent, the PASS arrives once as an “OI PASS UPDATE”. The estimate is not an instruction to enter before the NIFTY trigger fires; the Telegram entry range adds a 3-point execution buffer, while SL/TP stay at the reference entry.</p>
         </div>
         <div class="tg-field-block tg-lab-block">
           <h3>Phase 2 Lab replay tests</h3>
@@ -198,12 +211,12 @@
         <div class="panel-head">
           <div>
             <h2 class="panel-title">📱 Message preview</h2>
-            <p class="panel-sub">Sample data · not a live alert</p>
+            <p class="panel-sub">Sample data · not a live alert · ARMED PASS tickets carry the selected contract and estimated option plan</p>
           </div>
         </div>
         <div class="tg-tabs" id="tgTypeTabs">
           <button class="seg-btn active" type="button" data-tg-type="trigger">Trigger</button>
-          <button class="seg-btn" type="button" data-tg-type="early">Early setup</button>
+          <button class="seg-btn" type="button" data-tg-type="early">Early / ARMED</button>
         </div>
         <div class="tg-tabs" id="tgStyleTabs">
           <button class="seg-btn active" type="button" data-tg-style="c1">C1</button>
@@ -211,13 +224,14 @@
           <button class="seg-btn" type="button" data-tg-style="c3">C3</button>
         </div>
         <div class="tg-tabs tg-scenario-tabs" id="tgScenarioTabs">
-          <button class="seg-btn" type="button" data-tg-scenario="pe_block_curated">PE · BLOCK</button>
-          <button class="seg-btn" type="button" data-tg-scenario="ce_pass_auto">CE · PASS</button>
-          <button class="seg-btn" type="button" data-tg-scenario="ce_unknown_auto">Gate UNKNOWN</button>
+          {% for scenario in preview_options.scenarios %}
+          <button class="seg-btn{{ ' active' if loop.first else '' }}" type="button" data-tg-scenario="{{ scenario.id }}" title="{{ scenario.description }}">{{ scenario.tab or scenario.label }}</button>
+          {% endfor %}
         </div>
         <div class="tg-tabs tg-scenario-tabs" id="tgEarlyScenarioTabs" hidden>
-          <button class="seg-btn" type="button" data-tg-early-scenario="pe_armed_improving">PE · BLOCK → PASS</button>
-          <button class="seg-btn" type="button" data-tg-early-scenario="ce_armed_improving">CE · BLOCK → BLOCK</button>
+          {% for scenario in preview_options.early_scenarios %}
+          <button class="seg-btn{{ ' active' if loop.first else '' }}" type="button" data-tg-early-scenario="{{ scenario.id }}" title="{{ scenario.description }}">{{ scenario.tab or scenario.label }}</button>
+          {% endfor %}
         </div>
         <div class="tg-phone">
           <div class="tg-chat-head">
@@ -231,6 +245,7 @@
           <button class="btn btn-primary btn-sm" type="button" id="tgPreviewSampleBtn">Send this sample</button>
           <span class="hint" id="tgPreviewLabel">PE · BLOCK · Curated</span>
         </div>
+        <p class="hint" id="tgPreviewNote">Entry ranges are the reference entry plus a 3-point execution buffer; TP and SL are not shifted by it.</p>
       </div>
 
       <div class="panel">

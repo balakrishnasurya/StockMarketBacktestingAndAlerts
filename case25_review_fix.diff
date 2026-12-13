@@ -1,0 +1,220 @@
+diff --git a/nifty_three_phase.py b/nifty_three_phase.py
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -273,8 +273,9 @@
+     require_green_trig: bool = True
+     require_red_trig: bool = True
+     max_wait_pb: int = 6
+-    # Phase 2 Lab case #24 (3060d781efb1): with max_wait_trig = 0 the first
+-    # post-pullback candle may not cross; a later wick cross still triggers.
++    # Phase 2 Lab cases #24 (3060d781efb1) and #25 (db5308a5423b): with
++    # max_wait_trig = 0 the first post-pullback candle may not cross; a later
++    # wick cross still triggers (CE and PE).
+     max_wait_trig: int = 0  # 0 = unlimited attempts until triggered/invalidated/EOD
+     inval_buf: float = 5.0
+     # Phase 2 Lab case #9 (ce_invalidated): before a pullback arms, the setup
+
+diff --git a/tests/test_nifty_three_phase.py b/tests/test_nifty_three_phase.py
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -50,7 +50,8 @@
+ # case 21 (213d1743acb5) confirmed a wick crossing is not enough; case 22
+ # (eb2276445ab2) confirmed the zero default buffer on the PE side; case 23
+ # (0a25640921e6) confirmed exact-touch pullbacks arm despite legacy retest
+-# settings; case 24 (3060d781efb1) kept the delayed trigger with max_wait_trig = 0.
++# settings; case 24 (3060d781efb1) kept the delayed trigger with max_wait_trig = 0;
++# case 25 (db5308a5423b) confirmed the PE mirror.
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────────────────
+@@ -1325,6 +1326,36 @@
+     limited = n3.simulate_patterns(make_candles(rows), base_config(max_wait_trig=1), track_states=True)
+     assert [signal for signal in limited.signals if signal.side == n3.CE] == []
+     print("✅ test_ce_trigger_edge_case_late_cross_triggers_with_unlimited_wait PASSED")
++
++
++def test_pe_trigger_edge_case_late_cross_triggers_with_unlimited_wait():
++    """Lab case #25 (`db5308a5423b`): a later cross still triggers (PE).
++
++    The reviewer accepted the delayed PE trigger: the first post-pullback candle
++    stays above the 96.20 pullback low, and the next candle's wick below it
++    triggers when ``max_wait_trig = 0``.
++    """
++    rows = [
++        (101.0, 102.0, 100.0, 100.5),
++        (100.5, 101.0, 96.0, 96.5),    # 09:20 breakdown
++        (96.5, 99.0, 96.2, 98.5),      # 09:25 armed (pullback low 96.20)
++        (98.5, 99.0, 96.3, 97.5),      # 09:30 first post-pullback candle stays above
++        (97.5, 98.0, 95.8, 96.0),      # 09:35 later cross -> trigger
++    ]
++    pattern = n3.simulate_patterns(make_candles(rows), base_config(max_wait_trig=0), track_states=True)
++    assert [state.pe_event["kind"] if state.pe_event else None for state in pattern.states[1:]] == [
++        "breakout", "armed", None, "trigger",
++    ]
++    signals = [signal for signal in pattern.signals if signal.side == n3.PE]
++    assert [(signal.signal_idx, signal.level) for signal in signals] == [(4, 100.0)]
++    assert math.isclose(signals[0].entry, 96.2)
++    assert math.isclose(signals[0].stop, 126.2)
++    assert math.isclose(signals[0].target, 51.2)
++
++    # A finite wait still expires the setup before the late cross.
++    limited = n3.simulate_patterns(make_candles(rows), base_config(max_wait_trig=1), track_states=True)
++    assert [signal for signal in limited.signals if signal.side == n3.PE] == []
++    print("✅ test_pe_trigger_edge_case_late_cross_triggers_with_unlimited_wait PASSED")
+ 
+ 
+ def test_oi_blocked_trigger_arms_no_cooldown():
+@@ -1922,6 +1953,7 @@
+         test_pe_breakout_edge_case_default_buffer_is_zero,
+         test_ce_pullback_retest_edge_case_arms_on_an_exact_level_touch,
+         test_ce_trigger_edge_case_late_cross_triggers_with_unlimited_wait,
++        test_pe_trigger_edge_case_late_cross_triggers_with_unlimited_wait,
+         test_oi_blocked_trigger_arms_no_cooldown,
+         test_min_risk_rejection_arms_no_cooldown,
+         test_cooldown_resets_on_a_new_session,
+
+diff --git a/tests/test_phase2_lab.py b/tests/test_phase2_lab.py
+--- a/tests/test_phase2_lab.py
++++ b/tests/test_phase2_lab.py
+@@ -27,7 +27,8 @@
+ # case 21 (213d1743acb5) confirmed a wick crossing is not enough; case 22
+ # (eb2276445ab2) confirmed the zero default buffer on the PE side; case 23
+ # (0a25640921e6) confirmed exact-touch pullbacks arm despite legacy retest
+-# settings; case 24 (3060d781efb1) kept the delayed trigger with max_wait_trig = 0.
++# settings; case 24 (3060d781efb1) kept the delayed trigger with max_wait_trig = 0;
++# case 25 (db5308a5423b) confirmed the PE mirror.
+ 
+ 
+ @pytest.fixture
+@@ -479,6 +480,52 @@
+     ]
+     assert [(signal["side"], signal["time"], signal["level"], signal["entry"], signal["stop"], signal["target"]) for signal in run["signals"]] == [
+         ("CE", "09:35", 100.0, 104.0, 74.0, 149.0),
++    ]
++    assert run["suggestion_matches"] is True
++    assert [(check["rule"], check["key"], check["candle_time"]) for check in lab._case_code_checks(case, lab.source_view())] == [
++        ("breakout", "cross", "2026-11-16 09:20"),
++        ("pullback", "tolerance", "2026-11-16 09:25"),
++        ("trigger", "wick", "2026-11-16 09:35"),
++        ("trigger", "entry", "2026-11-16 09:35"),
++        ("trigger", "stop", "2026-11-16 09:35"),
++        ("trigger", "target", "2026-11-16 09:35"),
++    ]
++
++
++def test_edge_pe_trigger_late_case_triggers_on_the_next_cross(lab_store):
++    """Case 25 (`db5308a5423b`, revision 1): a delayed cross still triggers (PE)."""
++    fixture = {
++        "id": "db5308a5423b",
++        "revision": 1,
++        "title": "Edge: PE trigger arrives one candle late",
++        "question": (
++            "The first candle after the pullback stays above its low of 96.20; "
++            "the following candle crosses it. Should PE still trigger, or does "
++            "your next-candle rule expire the setup?"
++        ),
++        "rule": "trigger",
++        "side": "PE",
++        "levels": [100.0],
++        "settings": {"max_wait_trig": 0},
++        "bars": [
++            {"time": "2026-11-16 09:15", "open": 101.0, "high": 102.0, "low": 100.0, "close": 100.5, "expected_ce": "", "expected_pe": ""},
++            {"time": "2026-11-16 09:20", "open": 100.5, "high": 101.0, "low": 96.0, "close": 96.5, "expected_ce": "", "expected_pe": "breakout"},
++            {"time": "2026-11-16 09:25", "open": 96.5, "high": 99.0, "low": 96.2, "close": 98.5, "expected_ce": "", "expected_pe": "armed"},
++            {"time": "2026-11-16 09:30", "open": 98.5, "high": 99.0, "low": 96.3, "close": 97.5, "expected_ce": "", "expected_pe": ""},
++            {"time": "2026-11-16 09:35", "open": 97.5, "high": 98.0, "low": 95.8, "close": 96.0, "expected_ce": "", "expected_pe": "trigger"},
++        ],
++    }
++    case = lab.validate_case(fixture, case_id="db5308a5423b", revision=1, origin="custom")
++    run = lab._execute(case)
++    assert [(step["bar"]["time"][-5:], [event["kind"] for event in step["events"]["pe"]]) for step in run["steps"]] == [
++        ("09:15", []),
++        ("09:20", ["breakout"]),
++        ("09:25", ["armed"]),
++        ("09:30", []),
++        ("09:35", ["trigger"]),
++    ]
++    assert [(signal["side"], signal["time"], signal["level"], signal["entry"], signal["stop"], signal["target"]) for signal in run["signals"]] == [
++        ("PE", "09:35", 100.0, 96.2, 126.2, 51.2),
+     ]
+     assert run["suggestion_matches"] is True
+     assert [(check["rule"], check["key"], check["candle_time"]) for check in lab._case_code_checks(case, lab.source_view())] == [
+
+diff --git a/docs/LAB_CASE_TRACEABILITY.md b/docs/LAB_CASE_TRACEABILITY.md
+--- a/docs/LAB_CASE_TRACEABILITY.md
++++ b/docs/LAB_CASE_TRACEABILITY.md
+@@ -29,6 +29,7 @@
+ | **22** | `eb2276445ab2` | 1 | Edge: PE close equals buffered breakout threshold | `change_requested`, 2026-12-10, review `251d5525ec154ee2` | `bca8643c4e7e4c50` (No call) | — (rerun pending; now PE breakout at 09:20) |
+ | **23** | `0a25640921e6` | 1 | Edge: CE pullback retest touches level | `correct`, 2026-12-10, review `c164986851fb4c02` | `4e27eb030cdd46ba` (No call) | `db728f752b8a430e` (No call; accepted unchanged) |
+ | **24** | `3060d781efb1` | 1 | Edge: CE trigger arrives one candle late | `correct`, 2026-12-10, review `a3c6e5c0b0204081` | `eccda2a48e864804` (CE trigger at 09:35) | `cf3b5d574f774ace` (CE trigger at 09:35; accepted unchanged) |
++| **25** | `db5308a5423b` | 1 | Edge: PE trigger arrives one candle late | `correct`, 2026-12-10, review `5027e58ebba74185` | `66c42349263843e4` (PE trigger at 09:35) | `66c42349263843e4` (PE trigger at 09:35; accepted unchanged) |
+ 
+ Review wording:
+ 
+@@ -41,9 +42,10 @@
+   the legacy `require_retest`/`retest_dist` settings the red pullback whose low
+   touches the level still arms (settings retained only for older saved cases; no
+   code change; comment and regression test only).
+-- Case 24 accepted the delayed CE trigger: the first post-pullback candle may
+-  stay inside the pullback high, and a later wick cross still triggers while
+-  `max_wait_trig = 0` (no code change; comment and regression test only).
++- Cases 24/25 accepted the delayed trigger (CE/PE): the first post-pullback
++  candle may not cross the pullback high/low, and a later wick cross still
++  triggers while `max_wait_trig = 0` (no code change; comment and regression
++  test only).
+ - Case 7 accepted the existing re-arm rule: a second lower-high red pullback
+   trails the trigger line down to its high while the setup stays the same
+   breakout (no code change; comment and regression test only).
+@@ -107,7 +109,7 @@
+ | Pullback retest gate removed (`require_retest`/`retest_dist` become legacy no-ops) | 6 (CE reviewed) and 23 (exact-touch pullback) | CE/PE pullback arm blocks in `simulate_patterns`; `Nifty3PConfig.require_retest` / `retest_dist` deprecated; Lab `LEGACY_PARAMETERS`, anchors and code checks | `test_ce_retest_review_case_arms_without_a_tight_retest`, `test_retest_setting_no_longer_gates_ce_or_pe_arming`, `test_ce_pullback_retest_edge_case_arms_on_an_exact_level_touch`; `test_ce_retest_case_arms_a_shallow_pullback_without_a_retest`, `test_edge_ce_retest_touch_case_arms_on_an_exact_level_touch` (Lab) |
+ | Accepted CE re-arm behavior (no code change): a second lower-high red pullback trails the trigger line | 7 (CE only; PE mirror untouched and not reviewed) | CE state-2 re-arm branch in `simulate_patterns`; a case-numbered comment only | `test_ce_rearm_review_case_trails_trigger_to_the_lower_high`; `test_ce_rearm_case_trails_the_trigger_line_to_the_lower_high` (Lab) |
+ | Accepted CE expiry behavior (no code change): a breakout expires after `max_wait_pb` bars without a qualifying pullback | 8 (CE only; PE mirror untouched and not reviewed) | CE state-1 `wait_pullback` branch in `simulate_patterns`; a case-numbered comment only | `test_ce_expiry_review_case_expires_after_the_pullback_wait`; `test_ce_expiry_case_expires_after_the_pullback_wait` (Lab) |
+-| Accepted delayed trigger (no code change): with `max_wait_trig = 0` the first post-pullback candle may not cross, and a later wick cross still triggers | 24 (CE; the PE mirror is case 25) | `Nifty3PConfig.max_wait_trig = 0`; `ce_in_trig_window` / `pe_in_trig_window` in `simulate_patterns`; a case-numbered comment only | `test_ce_trigger_edge_case_late_cross_triggers_with_unlimited_wait`; `test_edge_ce_trigger_late_case_triggers_on_the_next_cross` (Lab) |
++| Accepted delayed trigger (no code change): with `max_wait_trig = 0` the first post-pullback candle may not cross, and a later wick cross still triggers | 24 (CE) and 25 (PE mirror) | `Nifty3PConfig.max_wait_trig = 0`; `ce_in_trig_window` / `pe_in_trig_window` in `simulate_patterns`; a case-numbered comment only | `test_ce_trigger_edge_case_late_cross_triggers_with_unlimited_wait`, `test_pe_trigger_edge_case_late_cross_triggers_with_unlimited_wait`; `test_edge_ce_trigger_late_case_triggers_on_the_next_cross`, `test_edge_pe_trigger_late_case_triggers_on_the_next_cross` (Lab) |
+ | Pre-arm invalidation buffer 5 → 50 points (`pre_arm_inval_buf`); a close exactly 50 past the level keeps the setup valid | 9 (CE reviewed; PE mirrored) | `Nifty3PConfig.pre_arm_inval_buf`; CE/PE state-1 invalidation branches in `simulate_patterns`; Lab anchors and settings | `test_ce_invalidated_review_case_keeps_the_setup_valid_at_fifty_points`, `test_breakout_invalidation`; `test_ce_invalidated_case_keeps_the_setup_valid_at_fifty_points` (Lab) |
+ | Wick above the pullback high triggers with **no +1 buffer** (already in effect from cases 15/16; case 10 confirmed it and the starter fixture was restored to the reviewed one) | 10 (CE reviewed; PE mirror already covered by case 16) | `Nifty3PConfig.trig_buf = 0.0`; `wick_break = bar_high > trigger_level` in the CE trigger block; Lab starter case #10 bars/expectation | `test_ce_exact_buffer_review_case_triggers_above_the_pullback_high`; `test_ce_exact_buffer_case_triggers_above_the_pullback_high` (Lab) |
+ | Active session extended to 09:20–15:15 IST (`trade_session` 0920-1500 → 0920-1515); a 15:05 trigger fires, 15:15 stays outside | 11 (CE reviewed; PE mirrors the same window) | `Nifty3PConfig.trade_session`; trigger `session_ok` gate in `simulate_patterns`; Lab starter case #11 expectation | `test_ce_outside_session_review_case_triggers_inside_the_extended_window`; `test_ce_outside_session_case_triggers_inside_the_extended_window` (Lab) |
+@@ -139,6 +141,7 @@
+   - `test_retest_setting_no_longer_gates_ce_or_pe_arming` — case 6 boundary, CE/PE mirrors.
+   - `test_ce_pullback_retest_edge_case_arms_on_an_exact_level_touch` — case 23 (CE): an exact-touch pullback arms even with legacy retest settings.
+   - `test_ce_trigger_edge_case_late_cross_triggers_with_unlimited_wait` — case 24 (CE): a later cross still triggers with `max_wait_trig = 0`.
++  - `test_pe_trigger_edge_case_late_cross_triggers_with_unlimited_wait` — case 25 (PE): a later cross still triggers with `max_wait_trig = 0`.
+   - `test_ce_rearm_review_case_trails_trigger_to_the_lower_high` — case 7 (CE), accepted re-arm.
+   - `test_ce_expiry_review_case_expires_after_the_pullback_wait` — case 8 (CE), accepted expiry.
+   - `test_ce_invalidated_review_case_keeps_the_setup_valid_at_fifty_points` — case 9 (CE), new pre-arm buffer; `test_breakout_invalidation` — pre-arm invalidation still fires beyond 50.
+@@ -162,6 +165,7 @@
+   - `test_ce_retest_case_arms_a_shallow_pullback_without_a_retest` — case 6 timeline and legacy settings.
+   - `test_edge_ce_retest_touch_case_arms_on_an_exact_level_touch` — case 23 timeline: exact-touch pullback arms, legacy retest settings inert.
+   - `test_edge_ce_trigger_late_case_triggers_on_the_next_cross` — case 24 timeline: delayed cross triggers at 09:35 with `max_wait_trig = 0`.
++  - `test_edge_pe_trigger_late_case_triggers_on_the_next_cross` — case 25 timeline: delayed PE cross triggers at 09:35 with `max_wait_trig = 0`.
+   - `test_saving_case_preserves_hidden_legacy_settings_without_a_revision_bump` — case 6 repair: a save that omits the hidden legacy settings must keep revision 1 and its review/baseline pair.
+   - `test_ce_rearm_case_trails_the_trigger_line_to_the_lower_high` — case 7 timeline and accepted re-arm.
+   - `test_ce_expiry_case_expires_after_the_pullback_wait` — case 8 timeline and accepted expiry.
+
+diff --git a/docs/PHASE2_LAB_EDGE_CASES.md b/docs/PHASE2_LAB_EDGE_CASES.md
+--- a/docs/PHASE2_LAB_EDGE_CASES.md
++++ b/docs/PHASE2_LAB_EDGE_CASES.md
+@@ -17,7 +17,7 @@
+ | 18, 21 | Wick crosses the breakout level, but the candle closes back on the original side. Zero breakout buffer. | No breakout |
+ | 19, 22 | Directional close equals the breakout level itself (the default breakout buffer is now zero). | No breakout; the close must be strictly beyond the level |
+ | 23 | Reviewed CE pullback whose wick touches the level exactly. | Pullback arms; a tight retest is not required under cases 6/23 |
+-| 24, 25 | CE/PE trigger crosses the pullback high/low on the **second** candle after the pullback. | Call triggers at 09:35 with `max_wait_trig = 0` (case #24 reviewed) |
++| 24, 25 | CE/PE trigger crosses the pullback high/low on the **second** candle after the pullback. | Call triggers at 09:35 with `max_wait_trig = 0` (cases #24/#25 reviewed) |
+ | 26 | PE trigger wick only equals the pullback low. | No trigger; strict crossing is required |
+ 
+ The Lab evaluates completed 5-minute OHLC candles. A high or low shows that a
+
+diff --git a/static/phase2_lab.js b/static/phase2_lab.js
+--- a/static/phase2_lab.js
++++ b/static/phase2_lab.js
+@@ -190,8 +190,8 @@
+         assumption = `A tight ${side} pullback retest is not required (Phase 2 Lab cases #6 and #23). This exact-touch pullback arms, and the retest settings are retained only for older saved cases.`;
+         challenge = 'This case was already reviewed. Case #6 covers the broader shallow-pullback rule; case #23 confirms an exact level touch still arms.';
+       } else if (title.includes('one candle late')) {
+-        assumption = `The current ${side} setup can remain armed after the first post-pullback candle. With max_wait_trig = 0, a later wick cross can still trigger until another rule ends the setup (Phase 2 Lab case #24 accepted the delayed CE trigger).`;
+-        challenge = 'Case #24 confirmed a later cross still counts when max_wait_trig = 0; the PE mirror is case #25.';
++        assumption = `The current ${side} setup can remain armed after the first post-pullback candle. With max_wait_trig = 0, a later wick cross can still trigger until another rule ends the setup (Phase 2 Lab cases #24 and #25 accepted the delayed CE/PE trigger).`;
++        challenge = 'Cases #24/#25 confirmed a later cross still counts when max_wait_trig = 0 (CE and its PE mirror).';
+       } else if (title.includes('trigger wick equals')) {
+         assumption = 'The current PE trigger uses a strict low-below-pullback-low check. A wick that only touches the pullback low leaves the setup armed.';
+         challenge = 'Does an exact touch count as your PE entry, or must price move below the pullback low?';

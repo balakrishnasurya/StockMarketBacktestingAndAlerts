@@ -43,7 +43,6 @@ def sched_env(monkeypatch, tmp_path, isolated_state):
         "load_settings",
         lambda: {
             "nifty_telegram_enabled": True,
-            "nifty_notify_basis": "intrabar",
             "nifty_notify_interval_minutes": 1,
         },
     )
@@ -60,7 +59,6 @@ def sched_env(monkeypatch, tmp_path, isolated_state):
         "load_settings",
         lambda: {
             "nifty_telegram_enabled": True,
-            "nifty_notify_basis": "intrabar",
             "nifty_notify_interval_minutes": 1,
         },
     )
@@ -86,7 +84,6 @@ def test_window_closed_skips(sched_env, monkeypatch):
         "load_settings",
         lambda: {
             "nifty_telegram_enabled": True,
-            "nifty_notify_basis": "intrabar",
             "nifty_notify_interval_minutes": 1,
             "nifty_notify_window_start": "09:20",
             "nifty_notify_window_end": "10:00",
@@ -104,7 +101,6 @@ def test_paused_skips(sched_env, monkeypatch):
         "load_settings",
         lambda: {
             "nifty_telegram_enabled": True,
-            "nifty_notify_basis": "intrabar",
             "nifty_notify_interval_minutes": 1,
             "nifty_notify_paused_until": "2026-11-29T11:00:00+05:30",
         },
@@ -121,7 +117,6 @@ def test_disabled_skips(sched_env, monkeypatch):
         "load_settings",
         lambda: {
             "nifty_telegram_enabled": False,
-            "nifty_notify_basis": "intrabar",
             "nifty_notify_interval_minutes": 1,
         },
     )

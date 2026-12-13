@@ -309,13 +309,28 @@ def _empty_phase2() -> dict:
     }
 
 
+def _position_plan(side: str, entry: Any, config: Nifty3PConfig | None) -> dict | None:
+    """Index-price plan at this ARM; no option premium or simulated fill."""
+    price = _finite(entry)
+    risk = _finite(getattr(config, "stop_pts", None))
+    rr = _finite(getattr(config, "rr_target", None))
+    if price is None or price <= 0 or risk is None or risk <= 0 or rr is None or rr <= 0:
+        return None
+    direction = 1 if side == CE else -1
+    return {
+        "entry": _round(price),
+        "stop": _round(price - direction * risk),
+        "target": _round(price + direction * risk * rr),
+        "basis": "nifty_index",
+    }
+
+
 def build_setup_traces(
     events: Sequence[dict],
     bars: pd.DataFrame | None,
     ladder: Ladder | None,
     *,
     session_date: Any,
-    trigger_basis: str,
     gate_rows: Sequence[OIRow] | None = None,
     gate_cfg: Nifty3PConfig | None = None,
     gate_map: dict[int, Any] | None = None,
@@ -323,7 +338,7 @@ def build_setup_traces(
     trades: Sequence[Trade] | None = None,
     start_local: int = 0,
     latest_local: int | None = None,
-    trig_buf: float = 1.0,
+    trig_buf: float = 0.0,
     max_traces: int = MAX_TRACES_PER_SESSION,
     variant: str = "auto",
 ) -> dict:
@@ -426,7 +441,6 @@ def build_setup_traces(
             "phase2": _empty_phase2(),
             "phase3": _not_reached_gate(threshold),
             "paper": None,
-            "trigger_basis": str(trigger_basis),
         }
         setup["phase2"]["breakout"] = {
             "time": breakout_time,
@@ -500,9 +514,15 @@ def build_setup_traces(
             # step with the armed node instead of freezing the first pullback,
             # otherwise the trace reports a trigger the engine never used.
             phase2["trigger_level"] = _round(trigger_level)
+            phase2["armed"]["position_plan"] = _position_plan(side, trigger_level, gate_cfg)
+            setup["position_plan"] = phase2["armed"]["position_plan"]
+            # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — the
+            # armed preview reads the strike nearest the Phase-2 entry
+            # (25,864.55 -> 25,850), not the broken level's strike
+            # (25,776.10 -> 25,800).
             armed_gate = _live_gate_snapshot(
                 side,
-                setup["phase1"].get("level"),
+                trigger_level if trigger_level is not None else setup["phase1"].get("level"),
                 gate_rows,
                 gate_cfg,
                 observed_at=datetime.now(IST).strftime("%H:%M"),
@@ -548,6 +568,11 @@ def build_setup_traces(
                 "text": text,
                 "bar": index,
                 "epoch": _bar_epoch(bars, index),
+                **({
+                    "pullback": phase2["armed"].get("pullback"),
+                    "trigger_level": phase2["armed"].get("trigger_level"),
+                    "position_plan": phase2["armed"].get("position_plan"),
+                } if kind == "armed" else {}),
             }
         )
 
@@ -575,6 +600,14 @@ def build_setup_traces(
                         break
 
         if trigger is not None:
+            if signal is not None:
+                trigger["stop"] = _round(signal.stop)
+                trigger["target"] = _round(signal.target)
+            else:
+                trigger_plan = _position_plan(side, trigger.get("entry"), gate_cfg)
+                if trigger_plan is not None:
+                    trigger["stop"] = trigger_plan["stop"]
+                    trigger["target"] = trigger_plan["target"]
             gate_result = None
             gate_source = "none"
             observed_at = ""
@@ -586,13 +619,18 @@ def build_setup_traces(
                 gate_source = "replay"
                 observed_at = str(trigger.get("time") or "")
             elif gate_rows is not None:
-                level = _finite(phase1.get("level"))
-                if level is None and signal is not None:
-                    level = _finite(signal.level)
-                if level is not None and gate_cfg is not None:
+                # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested —
+                # the 13:00 IST entry gate reads the strike nearest the
+                # Phase-2 entry (25,864.55 -> 25,850), not the broken level's
+                # strike (25,776.10 -> 25,800). An unknown entry stays unknown
+                # instead of falling back to the level.
+                entry_price = _finite((trigger or {}).get("entry"))
+                if entry_price is None and signal is not None:
+                    entry_price = _finite(signal.entry)
+                if entry_price is not None and gate_cfg is not None:
                     try:
                         gate_result = evaluate_oi_gate(
-                            side, level, gate_cfg, list(gate_rows)
+                            side, entry_price, gate_cfg, list(gate_rows)
                         )
                     except Exception:  # noqa: BLE001
                         gate_result = None
@@ -637,12 +675,43 @@ def build_setup_traces(
                     "state": state,
                     "bars_held": int(trade.bars_held),
                     "gate_applied": False,
+                    "entry_bar": int(trade.entry_idx) - int(start_local),
+                    "entry_epoch": _bar_epoch(bars, int(trade.entry_idx) - int(start_local)),
+                    "entry_time": trade.entry_time.strftime("%H:%M"),
+                    "exit_bar": int(trade.exit_idx) - int(start_local),
+                    "exit_epoch": _bar_epoch(bars, int(trade.exit_idx) - int(start_local)),
+                    "exit_time": trade.exit_time.strftime("%H:%M"),
                 }
         else:
             setup["phase3"] = _not_reached_gate(threshold)
             setup["result"] = _result_for(
                 setup["phase3"], str(phase2.get("outcome") or "pending")
             )
+            # A pending ARMED setup keeps a *current* gate reading separate from
+            # the frozen breakout/armed snapshots: the OI gate can still turn
+            # from BLOCK to PASS while the setup waits, and the option plan is
+            # built from that live observation, not from the frozen history.
+            if (
+                str(phase2.get("outcome") or "pending") == "pending"
+                and phase2.get("armed") is not None
+                and gate_rows is not None
+                and gate_cfg is not None
+            ):
+                armed_trigger = _finite(phase2.get("trigger_level"))
+                if armed_trigger is not None:
+                    current = _live_gate_snapshot(
+                        side,
+                        armed_trigger,
+                        gate_rows,
+                        gate_cfg,
+                        observed_at=datetime.now(IST).strftime("%H:%M"),
+                    )
+                    if current is not None:
+                        current["trigger"] = _round(armed_trigger)
+                        current["setup_id"] = str(setup.get("id") or "")
+                        current["side"] = side
+                        current["observed_bar"] = int(latest_index)
+                        setup["phase3_current"] = current
 
         setup["result_label"] = RESULT_LABELS.get(
             setup["result"], setup["result"]
@@ -682,7 +751,6 @@ def build_setup_traces(
     payload = {
         "date": date_key,
         "session_date": date_key,
-        "trigger_basis": str(trigger_basis),
         "variant": variant_key,
         "generated_at": iso(datetime.now(IST)),
         "counts": trace_counts(setup_items),
@@ -694,8 +762,6 @@ def build_setup_traces(
 def empty_trace_payload(
     *,
     session_date: Any = None,
-    trigger_basis: str = "close",
-    basis_label: str = "",
     oi_threshold: float | None = None,
     variant: str = "auto",
 ) -> dict:
@@ -703,8 +769,6 @@ def empty_trace_payload(
     return {
         "date": date_key or None,
         "session_date": date_key or None,
-        "trigger_basis": str(trigger_basis),
-        "basis_label": str(basis_label),
         "oi_threshold": (
             round(float(oi_threshold), 2)
             if _finite(oi_threshold) is not None
@@ -845,6 +909,19 @@ def _freeze_optional_gate(trace: dict, previous: dict, key: str) -> None:
         trace[key] = previous_gate
 
 
+def _keep_first_option_plan(trace: dict, previous: dict, key: str) -> None:
+    """Keep the first observed plan as history, independent of delivery.
+
+    The current ARMED draft (``option_plan_armed_current``) is deliberately not
+    copied from the previous trace. The notifier uses that refreshed draft and
+    saves the actual sent plan in its successful armed-PASS marker. TRIGGER
+    plans keep their existing event-history semantics.
+    """
+    kept = previous.get(key)
+    if isinstance(kept, dict) and kept:
+        trace[key] = kept
+
+
 def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") -> dict:
     """Merge freshly built traces with the session store.
 
@@ -855,10 +932,9 @@ def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") ->
     overwrite each other.
     """
     date_key = str(payload.get("date") or "")
-    basis = str(payload.get("trigger_basis") or "")
     variant_key = str(variant or payload.get("variant") or "auto").strip().lower() or "auto"
     threshold = _finite(payload.get("oi_threshold"))
-    if not date_key or not basis:
+    if not date_key:
         return payload
 
     with _TRACE_LOCK:
@@ -875,24 +951,32 @@ def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") ->
             day = {}
             sessions[date_key] = day
         slot_key = (
-            f"{basis}|th={threshold:g}|lv={variant_key}"
+            f"th={threshold:g}|lv={variant_key}"
             if threshold is not None
-            else f"{basis}|lv={variant_key}"
+            else f"lv={variant_key}"
         )
         slot = day.get(slot_key)
         if variant_key == "auto" and not isinstance(slot, dict):
-            # Adopt a pre-variant auto slot (state written by an older build)
-            # so today's frozen live-OI snapshots survive the upgrade.
-            legacy_key = (
-                f"{basis}|th={threshold:g}"
-                if threshold is not None
-                else basis
-            )
-            legacy = day.get(legacy_key)
-            if isinstance(legacy, dict):
-                slot = legacy
-                day.pop(legacy_key, None)
-                day[slot_key] = slot
+            # Adopt an older auto slot (written before the fill-basis setting
+            # was removed) so today's frozen live-OI snapshots survive the
+            # upgrade. Prefer a matching threshold, then any variant slot.
+            legacy_candidates = []
+            for legacy_basis in ("intrabar", "close"):
+                if threshold is not None:
+                    legacy_candidates.append(
+                        f"{legacy_basis}|th={threshold:g}|lv={variant_key}"
+                    )
+                legacy_candidates.append(f"{legacy_basis}|lv={variant_key}")
+                if threshold is not None:
+                    legacy_candidates.append(f"{legacy_basis}|th={threshold:g}")
+                legacy_candidates.append(legacy_basis)
+            for legacy_key in legacy_candidates:
+                legacy = day.get(legacy_key)
+                if isinstance(legacy, dict):
+                    slot = legacy
+                    day.pop(legacy_key, None)
+                    day[slot_key] = slot
+                    break
         if not isinstance(slot, dict):
             slot = {"traces": []}
             day[slot_key] = slot
@@ -942,6 +1026,8 @@ def merge_live_traces(payload: dict, *, persist: bool, variant: str = "auto") ->
                     trace["gate_locked"] = True
                 _freeze_optional_gate(trace, previous, "phase3_breakout")
                 _freeze_optional_gate(trace, previous, "phase3_armed")
+                _keep_first_option_plan(trace, previous, "option_plan_armed")
+                _keep_first_option_plan(trace, previous, "option_plan_trigger")
             merged.append(trace)
         for previous in stored:
             if str(previous.get("id")) not in current_ids:

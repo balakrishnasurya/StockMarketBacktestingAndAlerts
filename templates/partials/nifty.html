@@ -52,14 +52,7 @@
         <span class="telegram-strip-title"><i class="fa-brands fa-telegram"></i> Telegram alerts</span>
         <label class="control-toggle">
           <input type="checkbox" id="niftyTelegram" {{ 'checked' if settings.nifty_telegram_enabled }}>
-          <span>CE/PE triggers</span>
-        </label>
-        <label class="control-toggle telegram-field">
-          <span>Basis</span>
-          <select class="input select compact-select" id="niftyNotifyBasis" aria-label="Notification trigger basis">
-            <option value="intrabar" {{ 'selected' if settings.nifty_notify_basis == 'intrabar' }}>Intrabar</option>
-            <option value="close" {{ 'selected' if settings.nifty_notify_basis == 'close' }}>Bar close</option>
-          </select>
+          <span>CE/PE triggers + OI PASS tickets</span>
         </label>
         <label class="control-toggle telegram-field">
           <span>Check every</span>
@@ -166,6 +159,7 @@
           </div>
         </div>
 
+        <div class="trace-chart-review" id="traceChartReview" hidden></div>
         <div class="chart-viewport-box nifty-chart-box">
           <div class="chart-hud">
             <span>O: <b id="hudO">—</b></span>
@@ -260,12 +254,6 @@
       <div class="desk-card phase-card phase-card-tracks">
         <div class="phase-card-head">
           <span><i class="phase-dot violet"></i> 02 Pattern Trigger</span>
-          <div class="phase-card-head-right">
-            <select class="input select compact-select phase-trigger-select" id="phase2Trigger" aria-label="Trigger basis" title="Intrabar fires when the wick breaks the pullback level. Bar close waits for the 5-minute candle to close beyond it.">
-              <option value="intrabar" selected>Intrabar</option>
-              <option value="close">Bar close</option>
-            </select>
-          </div>
         </div>
         <div class="phase-bodies">
           <div class="phase-body track-panel" data-track-panel="auto">
@@ -461,37 +449,101 @@
       </div>
     </div>
 
-    <!-- 7 · SETUP TRACE LOG -->
-    <div class="desk-card setup-trace-card">
-      <div class="phase-card-head setup-trace-head">
-        <div>
+    <!-- 7 · SETUP TRACE LOG (v2 compact table) -->
+    <div class="desk-card setup-trace-card stl-card" id="setupTraceCard">
+      <div class="stl-head">
+        <div class="stl-head-main">
           <div class="nifty-title-row">
             <h2>Setup Trace Log</h2>
-            <span class="soft-pill" id="traceBasisChip">—</span>
+            <span class="soft-pill violet" id="traceBasisChip">—</span>
           </div>
-          <p class="nifty-card-sub">One row per setup: Phase 1 level → Phase 2 trigger → Phase 3 gate → paper outcome. Session order; persisted for end-of-day review. <span class="trace-footnote">View zooms the live chart to the setup and draws its phase levels, trigger markers and gate strike. Late snapshot = Phase 3 first captured after the trigger; live OI is not historical.</span></p>
+          <p class="nifty-card-sub stl-sub">View zooms the live chart to the setup · Click a row to inspect its phase trace and paper outcome.</p>
         </div>
-        <div class="setup-trace-actions">
-          <span class="soft-pill" id="traceSummary">—</span>
+        <div class="stl-head-focus">
           <span class="soft-pill violet trace-focus-chip" id="traceFocusChip" hidden>—</span>
           <button type="button" class="btn btn-sm" id="traceClearBtn" hidden><i class="fa-solid fa-xmark"></i> Clear view</button>
-          <select class="input select compact-select" id="traceTrackFilter" aria-label="Trace track filter">
-            <option value="all">All tracks</option>
-            <option value="auto">Auto</option>
-            <option value="curated">Curated</option>
-          </select>
-          <select class="input select compact-select" id="traceFilter" aria-label="Trace filter">
-            <option value="all">All results</option>
-            <option value="pass">Passed</option>
-            <option value="block">Blocked</option>
-            <option value="not_triggered">Not triggered</option>
-            <option value="pending">Pending</option>
-          </select>
-          <button type="button" class="btn btn-sm" id="traceCsvBtn"><i class="fa-solid fa-download"></i> CSV</button>
         </div>
       </div>
-      <div class="setup-trace-list" id="setupTraceList">
-        <div class="event-empty">No setups traced yet for this session.</div>
+
+      <!-- Clickable KPI filter pills -->
+      <div class="stl-kpis" id="traceKpis" role="group" aria-label="Setup status filters">
+        <span class="stl-kpis-placeholder">Loading setup traces…</span>
+      </div>
+
+      <!-- Compact toolbar -->
+      <div class="stl-toolbar">
+        <div class="stl-toolbar-left">
+          <label class="stl-switch" title="Hide expired and invalidated setups">
+            <input type="checkbox" id="traceHideNoTrade" />
+            <span class="stl-switch-track" aria-hidden="true"></span>
+            <span class="stl-switch-label">Hide no-trade</span>
+          </label>
+          <select id="traceTrackFilter" class="input select compact-select stl-select" aria-label="Filter setups by track">
+            <option value="all">All tracks</option>
+          </select>
+          <select id="traceSideFilter" class="input select compact-select stl-select" aria-label="Filter setups by side">
+            <option value="both">Both sides</option>
+            <option value="long">LONG / CE</option>
+            <option value="short">SHORT / PE</option>
+          </select>
+          <div class="stl-search">
+            <i class="fa-solid fa-magnifying-glass stl-search-icon" aria-hidden="true"></i>
+            <input id="traceSearchInput" type="search" class="stl-search-input" placeholder="Search #, level, reason…" aria-label="Search setup traces" autocomplete="off" />
+          </div>
+        </div>
+        <div class="stl-toolbar-right">
+          <button type="button" class="btn btn-sm" id="traceExpandAll" title="Expand or collapse every visible setup trace">
+            <i class="fa-solid fa-up-right-and-down-left-from-center" aria-hidden="true"></i>
+            <span id="traceExpandAllLabel">Expand all</span>
+          </button>
+          <button type="button" class="btn btn-sm" id="traceCsvBtn" title="Export the visible setup traces as CSV">
+            <i class="fa-solid fa-download" aria-hidden="true"></i> Export CSV
+          </button>
+        </div>
+      </div>
+
+      <div class="stl-table-wrap">
+        <table class="stl-table">
+          <thead>
+            <tr>
+              <th data-sort="setup" scope="col" aria-sort="none" tabindex="0" title="Sort by setup">Setup <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th data-sort="time" scope="col" aria-sort="none" tabindex="0" title="Sort by time">Time (IST) <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th scope="col">Side</th>
+              <th data-sort="level" scope="col" aria-sort="none" tabindex="0" title="Sort by key level">Key Level <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th scope="col">Trade Levels</th>
+              <th scope="col">Pipeline</th>
+              <th data-sort="rr" scope="col" class="is-right" aria-sort="none" tabindex="0" title="Sort by R:R">R:R <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th data-sort="outcome" scope="col" aria-sort="none" tabindex="0" title="Sort by outcome">Outcome / P&amp;L <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th scope="col" class="is-right">Chart</th>
+            </tr>
+          </thead>
+          <tbody id="setupTraceBody">
+            <tr><td colspan="9" class="stl-empty">Waiting for the desk feed…</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="stl-footer">
+        <span id="traceFooterCount" class="stl-footer-count">Showing 0 of 0 setups</span>
+        <span class="stl-footer-hints">
+          <span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
+          <span><kbd>Enter</kbd> expand</span>
+          <span><kbd>Esc</kbd> collapse</span>
+        </span>
+      </div>
+      <p class="stl-note">NIFTY index points · The OI-gate verdict and the paper outcome are separate; paper results may be Phase-2-only (no gate applied).</p>
+    </div>
+
+    <!-- Chart-synced confirmation toast: fixed to the viewport so it stays
+         visible after View scrolls the chart card into view. -->
+    <div id="traceToast" class="stl-toast" role="status" aria-live="polite">
+      <div class="stl-toast-card">
+        <div class="stl-toast-head">
+          <span class="stl-toast-dot" aria-hidden="true"></span>
+          <span id="traceToastTitle" class="stl-toast-title">Chart Synced</span>
+          <span id="traceToastSide" class="stl-toast-side"></span>
+        </div>
+        <div id="traceToastCoords" class="stl-toast-coords"></div>
       </div>
     </div>
 
@@ -504,7 +556,7 @@
             <span class="soft-pill violet">Synthetic OI Simulator</span>
             <span class="soft-pill" id="replayLevelCount">0 Levels Active</span>
           </div>
-          <p class="nifty-card-sub">The live desk, replayed candle by candle: Phase-1 Auto / Curated levels, the Phase-2 trigger basis, the Phase-3 OI gate and the paper account all re-run over a historical session. <span class="trace-footnote">Replay OI is a deterministic synthetic ladder, never the live snapshot.</span></p>
+          <p class="nifty-card-sub">The live desk, replayed candle by candle: Phase-1 Auto / Curated levels, the Phase-2 state machine, the Phase-3 OI gate and the paper account all re-run over a historical session. <span class="trace-footnote">Replay OI is a deterministic synthetic ladder, never the live snapshot.</span></p>
         </div>
         <div class="replay-actions">
           <select class="input select compact-select" id="replayScenarioSelect" aria-label="Replay session date">
@@ -556,6 +608,7 @@
             <button type="button" class="tool-btn neg" id="replayDrawClear"><i class="fa-solid fa-trash-can"></i> Clear</button>
           </div>
 
+          <div class="trace-chart-review" id="replayTraceChartReview" hidden></div>
           <div class="chart-viewport-box replay-viewport">
             <div class="chart-hud replay-hud">
               <span class="violet">REPLAY</span>
@@ -688,13 +741,6 @@
         <div class="desk-card phase-card phase-card-tracks">
           <div class="phase-card-head">
             <span><i class="phase-dot violet"></i> 02 Pattern Trigger</span>
-            <div class="phase-card-head-right">
-              <select class="input select compact-select phase-trigger-select" id="replayPhase2Trigger" aria-label="Replay trigger basis" title="Intrabar fires when the wick breaks the pullback level. Bar close waits for the 5-minute candle to close beyond it.">
-                <option value="close" selected>Bar close</option>
-                <option value="intrabar">Intrabar</option>
-              </select>
-              <span class="soft-pill" id="replayPhase2Basis">Bar close</span>
-            </div>
           </div>
           <div class="phase-bodies replay-phase-bodies">
             <div class="phase-body track-panel" data-replay-track-panel="auto">
@@ -899,7 +945,7 @@
               <h2>Replay Setup Trace Log</h2>
               <span class="soft-pill" id="replayTraceSummary">—</span>
             </div>
-            <p class="nifty-card-sub">Every setup in this replay session, rebuilt from the Phase-1 level, Phase-2 lifecycle and Phase-3 gate. <span class="trace-footnote">View jumps the replay to the setup's completion bar and highlights the Phase-1 level, pullback trigger and gate strike on the chart.</span></p>
+            <p class="nifty-card-sub">View jumps the replay to the setup's entry or latest known event and draws Entry, SL and TP. Trade levels and Phase 1 → 2 → 3 cards stay visible; future outcomes stay hidden.</p>
           </div>
           <div class="setup-trace-actions">
             <span class="soft-pill violet trace-focus-chip" id="replayTraceFocusChip" hidden>—</span>
@@ -916,12 +962,19 @@
               <option value="not_triggered">Not triggered</option>
               <option value="pending">Pending</option>
             </select>
+            <select class="input select compact-select" id="replayTraceDirectionFilter" aria-label="Replay trace direction">
+              <option value="all">Both sides</option><option value="CE">Long / CE</option><option value="PE">Short / PE</option>
+            </select>
+            <select class="input select compact-select" id="replayTraceStateFilter" aria-label="Replay trace trade state">
+              <option value="all">All trade states</option><option value="open">Open</option><option value="closed">Completed</option><option value="armed">Armed</option><option value="watching">Watching</option><option value="triggered">Triggered, no fill</option><option value="not_triggered">Not triggered</option>
+            </select>
             <button type="button" class="btn btn-sm" id="replayTraceCsvBtn"><i class="fa-solid fa-download"></i> CSV</button>
           </div>
         </div>
         <div class="setup-trace-list replay-trace-list" id="replayTraceList">
           <div class="event-empty">Load a replay session to see its setups.</div>
         </div>
+        <p class="trace-log-note">NIFTY index points · Synthetic replay OI · CSV contains only the trace state available at the current replay candle.</p>
       </div>
     </div>
 

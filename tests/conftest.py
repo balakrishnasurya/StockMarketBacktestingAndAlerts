@@ -42,6 +42,10 @@ def isolated_state(tmp_path, monkeypatch):
     monkeypatch.setattr(nifty_levels, "LEVELS_STORE_FILE", tmp_path / "nifty_levels.json")
     monkeypatch.setattr(nifty_notifier, "STATE_FILE", tmp_path / "nifty_telegram_state.json")
     monkeypatch.setattr(telegram, "LOG_FILE", tmp_path / "telegram_log.json")
+    from services import phase2_lab, phase3_lab
+
+    monkeypatch.setattr(phase2_lab, "STORE_FILE", tmp_path / "phase2_lab.json")
+    monkeypatch.setattr(phase3_lab, "STORE_FILE", tmp_path / "phase3_lab.json")
     return paths
 
 

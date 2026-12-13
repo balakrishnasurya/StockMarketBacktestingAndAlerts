@@ -1,0 +1,235 @@
+--- a/nifty_three_phase.py
+
++++ b/nifty_three_phase.py
+
+@@ -245,27 +245,29 @@
+
+     # ── Phase 2 ──────────────────────────────────────────────────────────
+     enable_ce: bool = True
+     enable_pe: bool = True
+     trade_session: str = "0920-1500"
+-    entry_timing: str = "Bar close"  # fill/alert timing; a wick break triggers in both modes
+     brk_buf: float = 3.0
+     max_break_dist: float = 80.0
+     min_break_body: float = 0.0
+     pb_tol: float = 40.0  # max pullback reclaim beyond the level (wick and close)
+     require_retest: bool = False
+     retest_dist: float = 15.0
+-    trig_buf: float = 1.0
++    trig_buf: float = 0.0  # Lab cases 15/16: trigger is the pullback high/low itself
+     require_green_trig: bool = True
+     require_red_trig: bool = True
+     max_wait_pb: int = 6
+     max_wait_trig: int = 0  # 0 = unlimited attempts until triggered/invalidated/EOD
+     inval_buf: float = 5.0
++    # Fixed risk plan (Lab cases 15/16, reviewed 2026-12-09): enter at the
++    # crossing price, stop 30 points against the entry, target 1.5R (45 points).
++    stop_pts: float = 30.0
++    rr_target: float = 1.5
+     # Bars a *level* must wait after its own confirmed trigger before it can
+     # start a new setup. The cooldown is per level, not per side: a breakdown
+     # of one level never suppresses a setup on a different level. A trigger
+     # rejected by the Phase-3 OI gate or by ``min_risk_pts`` arms nothing.
+     cooldown_bars: int = 5
+-    rr_target: float = 1.5
+     min_risk_pts: float = 5.0
+ 
+     # ── Phase 3 ──────────────────────────────────────────────────────────
+     oi_mode: str = OI_MODE_OFF
+@@ -1130,9 +1132,8 @@
+
+     target: float
+     risk: float
+     breakout_idx: int
+     pullback_idx: int
+-    entry_timing: str
+     oi: OIResult | None = None
+     variant: str = "auto"
+ 
+     def to_dict(self) -> dict:
+@@ -1146,9 +1147,8 @@
+
+             "target": round(self.target, 2),
+             "risk": round(self.risk, 2),
+             "breakout_idx": self.breakout_idx,
+             "pullback_idx": self.pullback_idx,
+-            "entry_timing": self.entry_timing,
+             "oi": self.oi.to_dict() if self.oi else None,
+             "variant": self.variant,
+         }
+ 
+@@ -1377,16 +1377,15 @@
+
+             int(cfg.max_wait_trig) <= 0
+             or (i - ce_pb_bar) <= int(cfg.max_wait_trig)
+         )
+         if ce_state == 2 and i > ce_pb_bar and ce_in_trig_window:
+-            intrabar = str(cfg.entry_timing).lower().startswith("intrabar")
+             trigger_level = ce_pb_high + float(cfg.trig_buf)
+             wick_break = bar_high > trigger_level
+-            # Case ce_wick (reviewed 2026-12-06): a candle close is not required
+-            # to confirm the trigger. A wick through the armed candle's high is
+-            # a valid trigger by itself; Bar close only books the entry later.
++            # Lab cases 3 (ce_wick) and 15 (fill rule, reviewed 2026-12-09): the
++            # wick at the pullback high is the trigger, entry is the crossing
++            # price, and the plan uses the fixed stop/target from cfg.stop_pts.
+             trig = wick_break
+-            entry = trigger_level if intrabar else bar_close
++            entry = trigger_level
+             if cfg.require_green_trig:
+                 trig = trig and bar_close > bar_open
+             if not trig and wick_break and session_ok and cfg.enable_ce:
+                 # The wick is a valid trigger now, so only the optional
+@@ -1402,10 +1401,10 @@
+
+                     "reason": reason,
+                 }
+                 ce_wick_event = ce_event
+             if trig and session_ok and cfg.enable_ce:
+-                stop = ce_pb_low - float(cfg.inval_buf)
+-                risk = entry - stop
++                risk = float(cfg.stop_pts)
++                stop = entry - risk
+                 if risk >= float(cfg.min_risk_pts):
+                     oi = evaluate_oi_gate(CE, ce_level, cfg, oi_rows)
+                     if oi.passed:
+                         signals.append(
+@@ -1419,9 +1418,8 @@
+
+                                 target=float(entry + float(cfg.rr_target) * risk),
+                                 risk=float(risk),
+                                 breakout_idx=ce_brk_bar,
+                                 pullback_idx=ce_pb_bar,
+-                                entry_timing=str(cfg.entry_timing),
+                                 oi=oi if cfg.oi_mode != OI_MODE_OFF else None,
+                                 variant=variant,
+                             )
+                         )
+@@ -1461,16 +1459,15 @@
+
+             int(cfg.max_wait_trig) <= 0
+             or (i - pe_pb_bar) <= int(cfg.max_wait_trig)
+         )
+         if pe_state == 2 and i > pe_pb_bar and pe_in_trig_window:
+-            intrabar = str(cfg.entry_timing).lower().startswith("intrabar")
+             trigger_level = pe_pb_low - float(cfg.trig_buf)
+             wick_break = bar_low < trigger_level
+-            # Case pe_wick (CE/PE mirror of ce_wick): a wick through the armed
+-            # candle's low is a valid trigger by itself; no confirming close is
+-            # required, and Bar close only books the entry later.
++            # Lab cases 4 (pe_wick) and 16 (fill-rule mirror, reviewed 2026-12-09):
++            # the wick at the pullback low is the trigger, entry is the crossing
++            # price, and the plan uses the fixed stop/target from cfg.stop_pts.
+             trig = wick_break
+-            entry = trigger_level if intrabar else bar_close
++            entry = trigger_level
+             if cfg.require_red_trig:
+                 trig = trig and bar_close < bar_open
+             if not trig and wick_break and session_ok and cfg.enable_pe:
+                 # The wick is a valid trigger now, so only the optional
+@@ -1486,10 +1483,10 @@
+
+                     "reason": reason,
+                 }
+                 pe_wick_event = pe_event
+             if trig and session_ok and cfg.enable_pe:
+-                stop = pe_pb_high + float(cfg.inval_buf)
+-                risk = stop - entry
++                risk = float(cfg.stop_pts)
++                stop = entry + risk
+                 if risk >= float(cfg.min_risk_pts):
+                     oi = evaluate_oi_gate(PE, pe_level, cfg, oi_rows)
+                     if oi.passed:
+                         signals.append(
+@@ -1503,9 +1500,8 @@
+
+                                 target=float(entry - float(cfg.rr_target) * risk),
+                                 risk=float(risk),
+                                 breakout_idx=pe_brk_bar,
+                                 pullback_idx=pe_pb_bar,
+-                                entry_timing=str(cfg.entry_timing),
+                                 oi=oi if cfg.oi_mode != OI_MODE_OFF else None,
+                                 variant=variant,
+                             )
+                         )
+--- a/services/nifty_notifier.py
+
++++ b/services/nifty_notifier.py
+
+@@ -8,9 +8,9 @@
+
+ De-duplication is persisted per session in ``state/nifty_telegram_state.json``.
+ The session state also records ``last_check`` on every completed check (quiet
+ ones included), so the desk status and the external ``python -m
+ services.scheduler --once`` interval guard see the real check time.
+-The notification switch and basis live in ``state/settings.json``; the bot
++The notification switch lives in ``state/settings.json``; the bot
+ token and chat id live only in ``.env`` (see :mod:`services.telegram`).
+ 
+ The scheduler calls :func:`check`; tests can inject a live-desk payload and a
+ fake send function, so no network or Upstox access is needed.
+@@ -72,12 +72,8 @@
+
+         number = float(value)
+     except (TypeError, ValueError):
+         return None
+     return number if math.isfinite(number) else None
+-
+-
+-def _normalise_basis(value) -> str:
+-    return "close" if str(value or "").strip().lower() == "close" else "intrabar"
+ 
+ 
+ # ── Intrabar preview helpers ─────────────────────────────────────────────
+ 
+@@ -848,9 +844,8 @@
+
+     return {
+         "configured": telegram.telegram_status().get("configured", False),
+         "enabled": bool(settings.get("nifty_telegram_enabled")),
+         "interval_minutes": int(settings.get("nifty_notify_interval_minutes") or 1),
+-        "basis": _normalise_basis(settings.get("nifty_notify_basis")),
+         "tracks": list(settings.get("nifty_level_tracks") or ["auto"]),
+         "sides": list(_selected_sides(settings)),
+         "gate_outcomes": list(_selected_gates(settings)),
+         "duplicate_mode": str(
+@@ -1807,15 +1802,13 @@
+
+     Never raises; returns a small JSON-safe summary.
+     """
+     now = now or ist_now()
+     settings = load_settings()
+-    basis = _normalise_basis(settings.get("nifty_notify_basis"))
+     live_enabled = bool(settings.get("nifty_notify_live_enabled", True))
+-    use_live_preview = bool(live_enabled and basis == "intrabar")
++    use_live_preview = live_enabled
+     result = {
+         "ok": True,
+         "checked_at": iso(now),
+-        "basis": basis,
+         "live_preview": use_live_preview,
+         "dry_run": bool(dry_run),
+         "triggers": 0,
+         "sent": 0,
+@@ -1864,9 +1857,8 @@
+
+                 from services import nifty_desk
+ 
+                 payload = nifty_desk.live_payload(
+                     force=bool(force),
+-                    trigger_basis=basis,
+                     tracks=tracks,
+                     preview=use_live_preview,
+                 )
+             except Exception as exc:  # noqa: BLE001 - desk must never crash the caller
+@@ -2146,9 +2138,8 @@
+
+         return {
+             "configured": False,
+             "enabled": False,
+             "interval_minutes": 1,
+-            "basis": "intrabar",
+             "tracks": ["auto"],
+             "sides": ["ce", "pe"],
+             "gate_outcomes": ["pass", "block", "unknown"],
+             "duplicate_mode": "prefer_curated",

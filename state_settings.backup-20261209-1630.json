@@ -1,0 +1,30 @@
+{
+  "nifty_level_tracks": [
+    "curated"
+  ],
+  "nifty_telegram_enabled": true,
+  "nifty_notify_interval_minutes": 1,
+  "nifty_notify_basis": "intrabar",
+  "nifty_notify_sides": [
+    "ce",
+    "pe"
+  ],
+  "nifty_notify_gate_outcomes": [
+    "pass",
+    "block",
+    "unknown"
+  ],
+  "nifty_notify_duplicate_mode": "prefer_curated",
+  "nifty_notify_window_start": "09:20",
+  "nifty_notify_window_end": "15:05",
+  "nifty_notify_max_per_day": 0,
+  "nifty_notify_cooldown_minutes": 0,
+  "nifty_notify_style": "c1",
+  "nifty_notify_include_footer": false,
+  "nifty_notify_early_enabled": true,
+  "nifty_notify_live_enabled": true,
+  "nifty_notify_reclaim_enabled": true,
+  "nifty_lab_armed_test_enabled": true,
+  "nifty_lab_trigger_test_enabled": true,
+  "nifty_notify_paused_until": null
+}

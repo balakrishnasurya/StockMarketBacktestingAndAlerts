@@ -1,0 +1,162 @@
+diff --git a/nifty_three_phase.py b/nifty_three_phase.py
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -1227,6 +1227,8 @@
+             and close > level + float(cfg.brk_buf)
+             and (close - level) <= float(cfg.max_break_dist)
+         ):
++            # Phase 2 Lab case #12 (ce_two_levels): when one candle closes beyond
++            # several eligible levels, the highest (latest) one owns the setup.
+             if best is None or level > best:
+                 best = float(level)
+     return best
+
+diff --git a/tests/test_nifty_three_phase.py b/tests/test_nifty_three_phase.py
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -38,7 +38,8 @@
+ # accepted the existing pullback-wait expiry; case 9 (ce_invalidated) set the
+ # pre-arm invalidation buffer to 50 points; case 10 (ce_exact_buffer) confirmed
+ # the wick above the pullback high triggers with no +1 buffer; case 11
+-# (ce_outside_session) extended the active session to 09:20–15:15 IST.
++# (ce_outside_session) extended the active session to 09:20–15:15 IST; case 12
++# (ce_two_levels) accepted the highest crossed CE level.
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────────────────
+@@ -1014,6 +1015,38 @@
+     assert event is not None and event["kind"] == "breakout"
+     assert math.isclose(event["level"], 110.0), "the cooling 100 level must be skipped"
+     print("✅ test_multi_level_candle_skips_the_cooling_extreme PASSED")
++
++
++def test_ce_two_levels_review_case_selects_the_highest_level():
++    """Lab case #12 (ce_two_levels): accepted behavior — the highest level wins.
++
++    The reviewer confirmed the current rule: when one candle closes beyond
++    several eligible levels, the latest (highest) level owns the CE setup.
++    """
++    rows = [
++        (99.0, 100.0, 98.0, 99.5),
++        (99.5, 110.0, 99.0, 109.0),    # 09:20 closes beyond both 100 and 105
++        (109.0, 109.5, 104.0, 105.0),  # 09:25 red pullback on the 105 setup
++        (105.0, 111.6, 104.5, 111.5),  # 09:30 trigger through the pullback high
++    ]
++    pattern = n3.simulate_patterns(
++        make_candles(rows),
++        base_config(),
++        track_states=True,
++        ladder_overrides={date(2026, 11, 16): make_ladder([100.0, 105.0], close=99.5)},
++    )
++    assert pattern.states[1].ce_event["kind"] == "breakout"
++    assert pattern.states[1].ce_level == 105.0   # highest crossed eligible level
++    assert [event["kind"] for event in pattern.states[2].ce_events] == ["armed"]
++    assert math.isclose(pattern.states[2].ce_pb_high, 109.5)
++    assert pattern.states[3].ce_signal is True
++
++    signals = pattern.signals
++    assert [(signal.side, signal.signal_idx, signal.level) for signal in signals] == [(n3.CE, 3, 105.0)]
++    assert math.isclose(signals[0].entry, 109.5)
++    assert math.isclose(signals[0].stop, 79.5)
++    assert math.isclose(signals[0].target, 154.5)
++    print("✅ test_ce_two_levels_review_case_selects_the_highest_level PASSED")
+ 
+ 
+ def test_oi_blocked_trigger_arms_no_cooldown():
+@@ -1601,6 +1634,7 @@
+         test_per_level_cooldown_keeps_a_second_level_alive,
+         test_same_level_cooldown_suppresses_then_releases,
+         test_multi_level_candle_skips_the_cooling_extreme,
++        test_ce_two_levels_review_case_selects_the_highest_level,
+         test_oi_blocked_trigger_arms_no_cooldown,
+         test_min_risk_rejection_arms_no_cooldown,
+         test_cooldown_resets_on_a_new_session,
+
+diff --git a/tests/test_phase2_lab.py b/tests/test_phase2_lab.py
+--- a/tests/test_phase2_lab.py
++++ b/tests/test_phase2_lab.py
+@@ -16,7 +16,8 @@
+ # (ce_expiry) were accepted as correct; case 9 (ce_invalidated) raised the
+ # pre-arm invalidation buffer to 50 points; case 10 (ce_exact_buffer) confirmed
+ # the wick above the pullback high triggers with no +1 buffer; case 11
+-# (ce_outside_session) extended the active session to 09:20–15:15 IST.
++# (ce_outside_session) extended the active session to 09:20–15:15 IST; case 12
++# (ce_two_levels) accepted the highest crossed CE level.
+ 
+ 
+ @pytest.fixture
+@@ -263,6 +264,28 @@
+         ("trigger", "entry", "2026-11-16 15:05"),
+         ("session", "window", "2026-11-16 15:05"),
+         ("trigger", "session", "2026-11-16 15:05"),
++    ]
++
++
++def test_ce_two_levels_case_selects_the_highest_level(lab_store):
++    """Case 12 (ce_two_levels) rev 1: accepted highest-level selection."""
++    run = lab.run_case("ce_two_levels")["run"]
++    assert run["case_revision"] == 1
++    assert run["case_snapshot"]["settings"] == {}
++    assert run["case_snapshot"]["levels"] == [100.0, 105.0]
++    assert [(step["bar"]["time"][-5:], [event["kind"] for event in step["events"]["ce"]], step["state"]["ce_level"]) for step in run["steps"]] == [
++        ("09:15", [], None),
++        ("09:20", ["breakout"], 105.0),
++        ("09:25", ["armed"], 105.0),
++        ("09:30", ["trigger"], None),
++    ]
++    assert [(signal["side"], signal["time"], signal["level"], signal["entry"], signal["stop"], signal["target"]) for signal in run["signals"]] == [
++        ("CE", "09:30", 105.0, 109.5, 79.5, 154.5),
++    ]
++    assert run["suggestion_matches"] is True
++    assert [(check["rule"], check["key"], check["candle_time"]) for check in run["code_checks"]] == [
++        ("breakout", "cross", "2026-11-16 09:20"),
++        ("multi_level", "select", "2026-11-16 09:20"),
+     ]
+ 
+ 
+
+diff --git a/docs/LAB_CASE_TRACEABILITY.md b/docs/LAB_CASE_TRACEABILITY.md
+--- a/docs/LAB_CASE_TRACEABILITY.md
++++ b/docs/LAB_CASE_TRACEABILITY.md
+@@ -16,6 +16,7 @@
+ | **9** | `ce_invalidated` | 1 | CE: failed breakout | `change_requested`, 2026-12-08, review `fa070bcb4a91421f` | `5f91760e4d1c4d5d` (invalidated at 09:25; No call) | `6e5975fa67784c82` (no invalidation at exactly −50; No call) — compared with the baseline |
+ | **10** | `ce_exact_buffer` | 1 | CE: break above the pullback high | `change_requested`, 2026-12-08, review `75ea468d228f467d` | `cfa0a69c4c22454f` (No call) | `9ce25080138548c2` (CE trigger at 09:30) — compared with the baseline |
+ | **11** | `ce_outside_session` | 1 | CE: late-session trigger | `change_requested`, 2026-12-08, review `bce69f4cee214315` | `e272106e146948a1` (No call) | — (rerun pending) |
++| **12** | `ce_two_levels` | 1 | CE: two crossed levels | `correct`, 2026-12-08, review `108c463b820c4543` | `4988d83e8d9a4cc3` (CE trigger at 09:30) | — (rerun pending) |
+ | **15** | `6b828d493ecb` | 2 | Decision B · CE wick, trigger-level fill | `change_requested`, 2026-12-09, review `162849192d554c02` | `ee5a4e6b5bec43db` (entry 105.0, structural stop) | `fc7e4c17a6e54170` (entry 104.0, stop 74.0, target 149.0) |
+ | **16** | `b4ac290657d9` | 2 | Decision B · PE wick, trigger-level fill | `change_requested`, 2026-12-09, review `a03deda7f1c54019` | `5647082d2a764288` (entry 95.2, structural stop) | `57405995734c4d23` (entry 96.2, stop 126.2, target 51.2) |
+ 
+@@ -43,6 +44,9 @@
+ - Case 11 asked to extend the active session to 09:20–15:15 IST so a 15:05
+   trigger still produces the call (a 15:15 trigger remains outside; PE mirrors
+   the same window).
++- Case 12 accepted the existing multi-level selection: when one candle closes
++  beyond several eligible levels, the highest (latest) CE level owns the setup
++  (no code change; comment and regression test only).
+ - Cases 15/16 asked to enter at the crossing price with no trigger buffer, a
+   fixed 30-point stop and a fixed 45-point target; that decision also removed
+   the Intrabar / Bar close choice globally.
+@@ -60,6 +64,7 @@
+ | Pre-arm invalidation buffer 5 → 50 points (`pre_arm_inval_buf`); a close exactly 50 past the level keeps the setup valid | 9 (CE reviewed; PE mirrored) | `Nifty3PConfig.pre_arm_inval_buf`; CE/PE state-1 invalidation branches in `simulate_patterns`; Lab anchors and settings | `test_ce_invalidated_review_case_keeps_the_setup_valid_at_fifty_points`, `test_breakout_invalidation`; `test_ce_invalidated_case_keeps_the_setup_valid_at_fifty_points` (Lab) |
+ | Wick above the pullback high triggers with **no +1 buffer** (already in effect from cases 15/16; case 10 confirmed it and the starter fixture was restored to the reviewed one) | 10 (CE reviewed; PE mirror already covered by case 16) | `Nifty3PConfig.trig_buf = 0.0`; `wick_break = bar_high > trigger_level` in the CE trigger block; Lab starter case #10 bars/expectation | `test_ce_exact_buffer_review_case_triggers_above_the_pullback_high`; `test_ce_exact_buffer_case_triggers_above_the_pullback_high` (Lab) |
+ | Active session extended to 09:20–15:15 IST (`trade_session` 0920-1500 → 0920-1515); a 15:05 trigger fires, 15:15 stays outside | 11 (CE reviewed; PE mirrors the same window) | `Nifty3PConfig.trade_session`; trigger `session_ok` gate in `simulate_patterns`; Lab starter case #11 expectation | `test_ce_outside_session_review_case_triggers_inside_the_extended_window`; `test_ce_outside_session_case_triggers_inside_the_extended_window` (Lab) |
++| Accepted CE multi-level selection (no code change): one candle closing beyond several eligible levels arms the highest level | 12 (CE only; the PE mirror selects the lowest level and was not reviewed) | `_find_break_up` selection in `simulate_patterns`; a case-numbered comment only | `test_ce_two_levels_review_case_selects_the_highest_level`; `test_ce_two_levels_case_selects_the_highest_level` (Lab) |
+ | Stale Lab tab cannot overwrite a changed starter case and hide its verdict | case 9 repair; applies to all cases | `_case_content_hash` and save check in `services/phase2_lab.py`; save-route base-hash requirement in `app.py`; `base_hash` round-trip in `static/phase2_lab.js` | `test_save_case_rejects_a_stale_page_hash`, `test_save_route_requires_the_current_page_hash_for_an_existing_case` |
+ | Entry = crossing price; close-fill deleted | 15, 16 | `entry = trigger_level`; `Signal.entry_timing` removed | `test_wick_break_triggers_at_crossing_price`, both reviewed-case tests, `test_wick_cases_trigger_at_the_crossing_price` |
+ | Fixed 30-point stop / 45-point target (1.5R) | 15, 16 | `Nifty3PConfig.stop_pts`, `rr_target`; stop/target in both trigger blocks | `test_ce_pattern_signal_and_target`, `test_pe_pattern_signal_and_target`, both reviewed-case tests |
+@@ -84,6 +89,7 @@
+   - `test_ce_invalidated_review_case_keeps_the_setup_valid_at_fifty_points` — case 9 (CE), new pre-arm buffer; `test_breakout_invalidation` — pre-arm invalidation still fires beyond 50.
+   - `test_ce_exact_buffer_review_case_triggers_above_the_pullback_high` — case 10 (CE): no +1 buffer, strict break above the pullback high.
+   - `test_ce_outside_session_review_case_triggers_inside_the_extended_window` — case 11 (CE): session ends 15:15, 15:15 boundary excluded.
++  - `test_ce_two_levels_review_case_selects_the_highest_level` — case 12 (CE): highest crossed level wins.
+ - `tests/test_phase2_lab.py`
+   - `test_wick_cases_trigger_at_the_crossing_price` — cases 3, 4, 15, 16.
+   - `test_review_log_maps_case_candles_to_source_lines` — cases 3/4 source checks.
+@@ -95,6 +101,7 @@
+   - `test_ce_invalidated_case_keeps_the_setup_valid_at_fifty_points` — case 9 timeline, 50-point default and before_arm source check.
+   - `test_ce_exact_buffer_case_triggers_above_the_pullback_high` — case 10 timeline, trigger signal and source checks.
+   - `test_ce_outside_session_case_triggers_inside_the_extended_window` — case 11 timeline, 15:05 call and session source checks.
++  - `test_ce_two_levels_case_selects_the_highest_level` — case 12 timeline, level-105 setup and multi-level source checks.
+ - `tests/test_nifty_desk.py`
+   - `test_live_payload_has_no_fill_basis_selector`, `test_replay_honours_the_oi_threshold`, preview tests — cases 15/16 decision.
+ - `tests/test_nifty_notifier.py`, `tests/test_nifty_routes.py`, `tests/test_nifty_ui.py`, `tests/test_nifty_trace.py`, `tests/test_telegram_api.py`, `tests/test_scheduler.py` — global selector/settings removal from cases 15/16.

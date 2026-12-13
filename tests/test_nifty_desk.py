@@ -23,6 +23,9 @@ import pandas as pd
 import pytest
 
 import services.nifty_desk as desk
+
+# Lab-case traceability (see docs/LAB_CASE_TRACEABILITY.md): cases 15/16
+# removed the Intrabar / Bar close choice; tests below cover the single path.
 import services.nifty_levels as levels_mod
 import services.nifty_trace as trace_mod
 from config import IST
@@ -229,7 +232,6 @@ def test_live_payload_with_candles_and_chain(monkeypatch):
     assert phases["phase1"]["build_ms"] >= 0.0
     assert set(phases["phase2"]) == {"ce", "pe", "active_sides"}
     assert isinstance(phases["phase2"]["active_sides"], list)
-    assert payload["trigger"]["basis"] == "close"
     assert payload["oi_gate"]["threshold"] == 12.0
     assert payload["oi_gate"]["options"] == [12.0, 15.0]
     for side in ("ce", "pe"):
@@ -274,7 +276,7 @@ def test_live_payload_with_candles_and_chain(monkeypatch):
         assert isinstance(event["status"], str) and event["status"]
 
     traces = payload["traces"]
-    assert set(traces) >= {"date", "trigger_basis", "counts", "items"}
+    assert set(traces) >= {"date", "counts", "items"}
     assert traces["oi_threshold"] == 12.0
     assert traces["counts"]["total"] == len(traces["items"])
     for trace in traces["items"]:
@@ -495,30 +497,25 @@ def test_replay_options_lists_choices(monkeypatch):
     assert all(item["label"] for item in options["scenarios"])
 
 
-def test_replay_honours_the_trigger_basis_and_oi_threshold(monkeypatch):
-    """The replay desk exposes the same Phase-2 basis and Phase-3 gate knobs."""
+def test_replay_honours_the_oi_threshold(monkeypatch):
+    """Lab cases 15/16 decision: no fill-basis switch; the OI knob still works."""
     frame = _synthetic_days(days=6, seed=151)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
 
-    close_payload = desk.replay_payload(session_date=None, trigger_basis="close")
+    close_payload = desk.replay_payload(session_date=None)
     assert close_payload["ok"] is True, close_payload.get("error")
-    assert close_payload["trigger"]["basis"] == "close"
     assert close_payload["oi_gate"]["threshold"] == 12.0
-    assert close_payload["traces"]["trigger_basis"] == "close"
     assert close_payload["steps"][0]["phases"]["phase3"]["ce"]["threshold"] == 12.0
+    assert "trigger" not in close_payload
 
     intrabar = desk.replay_payload(
         session_date=close_payload["session"],
-        trigger_basis="intrabar",
         oi_threshold=15,
     )
     assert intrabar["ok"] is True, intrabar.get("error")
-    assert intrabar["trigger"]["basis"] == "intrabar"
     assert intrabar["oi_gate"]["threshold"] == 15.0
-    assert intrabar["traces"]["trigger_basis"] == "intrabar"
     assert intrabar["traces"]["oi_threshold"] == 15.0
     assert intrabar["steps"][0]["phases"]["phase3"]["ce"]["threshold"] == 15.0
-    # The basis is part of the trace identity, not just a display label.
     assert intrabar["steps"][0]["phases"]["phase2"]["ce"]["state"] in {
         "idle",
         "breakout",
@@ -752,7 +749,6 @@ def test_levels_context_replay_anchors_the_band_to_that_session(monkeypatch):
 
     traces = payload["traces"]
     assert traces["data_source"] == "replay"
-    assert traces["trigger_basis"] == "close"
     assert traces["counts"]["total"] == len(traces["items"])
     for trace in traces["items"]:
         assert trace["side"] in {"CE", "PE"}
@@ -871,23 +867,13 @@ def test_synthetic_oi_is_scenario_directional():
     assert put_frame["call_oi_change"].equals(put_frame["call_tick"])
 
 
-def test_normalise_trigger_basis():
-    assert (
-        desk._normalise_trigger_basis("Intrabar")
-        == desk.TRIGGER_BASIS_INTRABAR
-    )
-    assert desk._normalise_trigger_basis("wick") == desk.TRIGGER_BASIS_INTRABAR
-    assert desk._normalise_trigger_basis("Bar close") == desk.TRIGGER_BASIS_CLOSE
-    assert desk._normalise_trigger_basis(None) == desk.TRIGGER_BASIS_CLOSE
-
-
-def test_live_payload_intrabar_basis(monkeypatch):
+def test_live_payload_has_no_fill_basis_selector(monkeypatch):
+    """Lab cases 15/16 decision: the live payload no longer exposes a basis."""
     frame = _synthetic_days(days=3, seed=19)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
-    payload = desk.live_payload(trigger_basis="intrabar")
+    payload = desk.live_payload()
     assert payload["ok"] is True
-    assert payload["trigger"]["basis"] == "intrabar"
-    assert payload["trigger"]["label"]
+    assert "trigger" not in payload
     _assert_json_safe(payload)
 
 
@@ -1464,7 +1450,6 @@ def test_end_of_data_trade_is_reported_as_open(monkeypatch):
         risk=20.0,
         breakout_idx=len(frame) - 2,
         pullback_idx=len(frame) - 2,
-        entry_timing="Bar close",
     )
     pattern = PatternResult(
         signals=[signal],
@@ -1511,7 +1496,6 @@ def test_pattern_cache_key_includes_the_curated_ladder_rows():
     first, _ = desk._pattern_for(
         frame,
         "live",
-        "close",
         variant="curated",
         revision=5,
         ladder_overrides={day: _override(26_000.0)},
@@ -1519,7 +1503,6 @@ def test_pattern_cache_key_includes_the_curated_ladder_rows():
     second, _ = desk._pattern_for(
         frame,
         "live",
-        "close",
         variant="curated",
         revision=5,
         ladder_overrides={day: _override(24_000.0)},
@@ -1652,7 +1635,6 @@ def test_intrabar_wick_breach_reaches_the_payload(monkeypatch):
         risk=20.0,
         breakout_idx=len(frame) - 2,
         pullback_idx=len(frame) - 2,
-        entry_timing="Bar close",
     )
 
     def _payload(with_events: bool) -> dict:
@@ -1722,7 +1704,6 @@ def _replay_signal(idx: int, stamp: pd.Timestamp, entry: float = 25_000.0) -> Si
         risk=30.0,
         breakout_idx=idx - 1,
         pullback_idx=idx - 1,
-        entry_timing="Bar close",
     )
 
 
@@ -2055,9 +2036,7 @@ def _preview_payload(monkeypatch, *, armed: bool, preview: bool = True) -> dict:
     monkeypatch.setattr(levels_mod, "curated_ladder", lambda session, auto: ladder)
     monkeypatch.setattr(levels_mod, "current_revision", lambda: 1)
     monkeypatch.setattr(levels_mod, "levels_state", lambda *a, **k: {})
-    return desk.live_payload(
-        trigger_basis="intrabar", preview=preview, tracks=["curated"]
-    )
+    return desk.live_payload(preview=preview, tracks=["curated"])
 
 
 def test_live_payload_preview_is_off_by_default(monkeypatch):
@@ -2073,7 +2052,7 @@ def test_live_payload_preview_exposes_forming_breakout(monkeypatch):
     assert preview["ok"] is True
     assert preview["forming"]["time"] == "10:00"
     assert preview["forming"]["open"] == pytest.approx(24_985.0)
-    assert preview["engine"]["brk_buf"] == pytest.approx(3.0)
+    assert preview["engine"]["brk_buf"] == pytest.approx(0.0)
     assert preview["forming"]["progress"] == pytest.approx(0.24, abs=0.01)
     assert len(preview["items"]) == 1
     item = preview["items"][0]
@@ -2101,7 +2080,7 @@ def test_live_payload_preview_exposes_forming_armed(monkeypatch):
     armed = item["phase2"]["armed"]
     assert armed["time"] == "10:00"
     assert armed["pullback"] == pytest.approx(25_021.0)
-    assert armed["trigger_level"] == pytest.approx(25_022.0)
+    assert armed["trigger_level"] == pytest.approx(25_021.0)
     raw = preview["tracks"]["curated"]["phase2_raw"]["ce"]
     assert raw["state"] == 2
     assert raw["pb_high"] == pytest.approx(25_021.0)

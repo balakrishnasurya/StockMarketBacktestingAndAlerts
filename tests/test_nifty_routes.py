@@ -46,7 +46,7 @@ def fake_nifty(monkeypatch):
     monkeypatch.setattr(
         nifty_desk,
         "live_payload",
-        lambda force=False, trigger_basis="close", oi_threshold=12.0, tracks=None: dict(live),
+        lambda force=False, oi_threshold=12.0, tracks=None: dict(live),
     )
     monkeypatch.setattr(nifty_desk, "replay_payload", lambda **kwargs: dict(replay))
     monkeypatch.setattr(nifty_desk, "replay_options", lambda: dict(options))
@@ -87,35 +87,32 @@ def test_nifty_replay_route_forwards_the_desk_knobs(client, monkeypatch):
     monkeypatch.setattr(nifty_desk, "replay_payload", fake_replay)
     response = client.get(
         "/api/nifty/replay?session=2026-11-20&character=trend_up"
-        "&scenario=shock&trigger=intrabar&oi_threshold=15&tracks=auto,curated"
+        "&scenario=shock&oi_threshold=15&tracks=auto,curated"
     )
     assert response.status_code == 200
     assert captured == {
         "session_date": "2026-11-20",
         "character": "trend_up",
         "scenario": "shock",
-        "trigger_basis": "intrabar",
         "oi_threshold": "15",
         "tracks": "auto,curated",
     }
 
 
-def test_nifty_live_route_passes_trigger_basis(client, fake_nifty, monkeypatch):
+def test_nifty_live_route_forwards_knobs(client, fake_nifty, monkeypatch):
     captured = {}
 
-    def fake_live(force=False, trigger_basis="close", oi_threshold=12.0, tracks=None):
+    def fake_live(force=False, oi_threshold=12.0, tracks=None):
         captured["force"] = force
-        captured["trigger_basis"] = trigger_basis
         captured["oi_threshold"] = oi_threshold
         captured["tracks"] = tracks
         return dict(fake_nifty["live"])
 
     monkeypatch.setattr(nifty_desk, "live_payload", fake_live)
     response = client.get(
-        "/api/nifty/live?trigger=intrabar&oi_threshold=15&tracks=auto,curated"
+        "/api/nifty/live?oi_threshold=15&tracks=auto,curated"
     )
     assert response.status_code == 200
-    assert captured["trigger_basis"] == "intrabar"
     assert captured["oi_threshold"] == "15"
     assert captured["tracks"] == "auto,curated"
 

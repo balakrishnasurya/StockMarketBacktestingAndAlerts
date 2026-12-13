@@ -1,4 +1,4 @@
-"""Guards that keep the active project scoped to NIFTY, Phase 2 Lab, and Telegram.
+"""Guards that keep the active project scoped to NIFTY and its three labs/desks.
 
 If one of these fails, either a deactivated feature leaked back into the active
 tree or the restore procedure in ``inactive/RESTORE.md`` was applied only
@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INACTIVE = ROOT / "inactive"
 
-ACTIVE_PAGES = ["nifty", "phase2_lab", "telegram"]
+ACTIVE_PAGES = ["nifty", "phase2_lab", "phase3_lab", "telegram"]
 INACTIVE_PAGES = [
     "command-center",
     "pnl",

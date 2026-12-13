@@ -9,7 +9,7 @@ De-duplication is persisted per session in ``state/nifty_telegram_state.json``.
 The session state also records ``last_check`` on every completed check (quiet
 ones included), so the desk status and the external ``python -m
 services.scheduler --once`` interval guard see the real check time.
-The notification switch and basis live in ``state/settings.json``; the bot
+The notification switch lives in ``state/settings.json``; the bot
 token and chat id live only in ``.env`` (see :mod:`services.telegram`).
 
 The scheduler calls :func:`check`; tests can inject a live-desk payload and a
@@ -21,9 +21,12 @@ import html
 import logging
 import math
 import threading
+from copy import deepcopy
 from datetime import date, datetime, time as dtime, timedelta
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 
 from config import IST, STATE_DIR
+from nifty_three_phase import OptionSelectionConfig
 from services import telegram
 from services.common import StateReadError, iso, ist_now, read_json, write_json
 from services.store import load_settings
@@ -41,6 +44,21 @@ STALE_TRIGGER_MINUTES = 15
 # Armed-setup alerts are only useful while the trigger is still in front of us.
 EARLY_STALE_MINUTES = 15
 EARLY_KEY_PREFIX = "early|"
+# A pending ARMED setup can turn from OI BLOCK to OI PASS while it still waits
+# for its trigger. That update is a distinct, once-per-setup message: the old
+# improvement-based early key must not hide it, and a later BLOCK/restart must
+# not repeat it. The stable setup id survives forming→confirmed transitions.
+ARMED_PASS_KEY_PREFIX = "armed_pass|"
+ARMED_PASS_DEFERRED_KEY_PREFIX = "armed_pass_deferred|"
+ARMED_PASS_RETRYABLE_REASONS = {
+    "far_from_trigger",
+    "stale_option_plan",
+    "unknown_option_plan_age",
+    "option_plan_trigger_changed",
+}
+ARMED_PASS_STALE_MINUTES = EARLY_STALE_MINUTES
+ARMED_PASS_OI_TICK_FALLBACK = 0.05
+ARMED_PASS_ENTRY_BUFFER = 3.0
 # Intrabar preview alerts (still-forming 5-minute bar). A live reclaim alert is
 # only useful while that bar is young; an armed alert is suppressed when price
 # has already drifted too far from the trigger to be actionable.
@@ -73,10 +91,6 @@ def _finite(value) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
-
-
-def _normalise_basis(value) -> str:
-    return "close" if str(value or "").strip().lower() == "close" else "intrabar"
 
 
 # ── Intrabar preview helpers ─────────────────────────────────────────────
@@ -232,6 +246,11 @@ def extract_triggers(payload: dict, now: datetime | None = None) -> list[dict]:
         price = _finite(event.get("price"))
         level = _finite(event.get("level"))
         trace = _match_trace(trace_items, side, stamp, price, variant)
+        plan = (
+            trace.get("option_plan_trigger")
+            if isinstance(trace, dict)
+            else None
+        )
         triggers.append(
             {
                 "side": side,
@@ -243,6 +262,7 @@ def extract_triggers(payload: dict, now: datetime | None = None) -> list[dict]:
                 "gate": _gate_outcome(trace),
                 "event_at": _event_datetime(session, stamp, now).isoformat(),
                 "trace": trace,
+                "option_plan": plan if isinstance(plan, dict) else None,
                 "forming": False,
             }
         )
@@ -275,6 +295,11 @@ def extract_triggers(payload: dict, now: datetime | None = None) -> list[dict]:
                 "gate": _gate_outcome(item),
                 "event_at": _event_datetime(session, stamp, now).isoformat(),
                 "trace": item,
+                "option_plan": (
+                    item.get("option_plan_trigger")
+                    if isinstance(item.get("option_plan_trigger"), dict)
+                    else None
+                ),
                 "forming": True,
                 "observed_at": str(item.get("observed_at") or ""),
             }
@@ -376,6 +401,181 @@ def _ticket_block(block: list[str]) -> str:
     if str(TICKET_BLOCK_MODE).strip().lower() == "pre":
         return "<pre>" + "\n".join(rows) + "</pre>"
     return "\n".join(f"<code>{row}</code>" for row in rows)
+
+
+# ── Shared option-plan formatter ─────────────────────────────────────────
+#
+# One renderer serves the ARMED ticket and every trigger style. It never picks
+# a strike, fetches a quote or recomputes SL/TP: the plan is already frozen by
+# the desk/trace layer. These helpers only lay its numbers out.
+
+
+def _contract_heading(plan: dict) -> str | None:
+    """``NIFTY 15 DEC 25600 CALL`` from the plan's expiry/strike/option type."""
+    expiry = str(plan.get("expiry") or "").strip()
+    strike = _finite(plan.get("strike"))
+    option_type = str(
+        plan.get("option_type") or plan.get("side") or ""
+    ).strip().upper()
+    if not expiry or strike is None or option_type not in SIDES:
+        return None
+    try:
+        expiry_text = datetime.strptime(expiry[:10], "%Y-%m-%d").strftime(
+            "%d %b"
+        ).upper()
+    except ValueError:
+        expiry_text = expiry[:10].upper()
+    kind = "CALL" if option_type == CE else "PUT"
+    return f"NIFTY {expiry_text} {strike:.0f} {kind}"
+
+
+def _option_entry_range(entry, tick_size) -> tuple[Decimal, Decimal]:
+    """``(entry, floor((entry+3)/tick)*tick)`` — the +3 buffer is added once.
+
+    Decimal arithmetic is deliberate: the upper bound must never exceed
+    ``entry + 3`` even for an awkward tick (e.g. entry 100.02, tick 0.05).
+    """
+    entry_value = Decimal(str(entry))
+    try:
+        tick = (
+            Decimal(str(tick_size))
+            if tick_size is not None
+            else Decimal(str(ARMED_PASS_OI_TICK_FALLBACK))
+        )
+    except (InvalidOperation, ValueError):
+        tick = Decimal(str(ARMED_PASS_OI_TICK_FALLBACK))
+    if not tick.is_finite() or tick <= 0:
+        tick = Decimal(str(ARMED_PASS_OI_TICK_FALLBACK))
+    try:
+        steps = (
+            (entry_value + Decimal(str(ARMED_PASS_ENTRY_BUFFER))) / tick
+        ).to_integral_value(rounding=ROUND_FLOOR)
+        upper = steps * tick
+    except (InvalidOperation, ValueError):
+        upper = entry_value + Decimal(str(ARMED_PASS_ENTRY_BUFFER))
+    return entry_value, upper
+
+
+def _plan_rr_text(ratio) -> str | None:
+    """``1:1.5`` from the plan's baseline R:R, trailing zeros dropped.
+
+    The plan carries a rounded ratio (e.g. 1.49) as well; this helper keeps up
+    to two decimals of the requested baseline instead of truncating 1.25.
+    """
+    number = _finite(ratio)
+    if number is None or number <= 0:
+        return None
+    text = f"{number:.2f}".rstrip("0").rstrip(".")
+    return f"1:{text}"
+
+
+def format_option_plan(plan: dict, *, heading_note: str = "") -> list[str]:
+    """Render one desk option plan as plain ticket rows.
+
+    The returned rows are ready for :func:`_ticket_block`; callers own the
+    surrounding :data:`TICKET_SEPARATOR` rows. This function only renders what
+    the plan already says — no selection, quoting or delta arithmetic — and a
+    non-selected plan produces exactly one honest ``unavailable`` line.
+    """
+    plan = plan if isinstance(plan, dict) else {}
+    reason = str(plan.get("reason") or plan.get("reason_code") or "").strip()
+    status = str(plan.get("status") or "").strip().lower()
+    if status != "selected":
+        return [f"Option plan unavailable: {reason or 'not available'}"]
+
+    heading = _contract_heading(plan)
+    entry = _finite(plan.get("entry"))
+    sl = _finite(plan.get("sl"))
+    tp = _finite(plan.get("tp"))
+    if heading is None or entry is None or sl is None or tp is None:
+        return [
+            f"Option plan unavailable: {reason or 'incomplete option plan'}"
+        ]
+
+    entry_value, upper_value = _option_entry_range(entry, plan.get("tick_size"))
+    stage = str(plan.get("stage") or "armed").strip().lower()
+    rows: list[str] = []
+    note = str(heading_note or "").strip()
+    if note:
+        rows.append(note)
+    rows.append(heading)
+    rows.append("")
+    # Floor the displayed values too: formatting must never round the upper
+    # bound past the guaranteed ``entry + 3`` ceiling.
+    lower_value = entry_value.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+    upper_value = upper_value.quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+    lower_text = f"{lower_value:.2f}"
+    upper_text = f"{upper_value:.2f}"
+    if stage == "trigger":
+        rows.append(f"Entry: {lower_text}-{upper_text}")
+        rows.append(f"TP (est.): {tp:,.2f}")
+        rows.append(f"SL (est.): {sl:,.2f}")
+    else:
+        rows.append(f"Estimated entry: {lower_text}-{upper_text}")
+        rows.append(f"Estimated TP: {tp:,.2f}")
+        rows.append(f"Estimated SL: {sl:,.2f}")
+    rr = _plan_rr_text(plan.get("baseline_rr"))
+    if rr:
+        rows.append(f"R:R {rr} at reference entry")
+    return rows
+
+
+def _armed_option_plan(item: dict) -> dict | None:
+    # A current unavailable result must also win over an older selected plan.
+    # Never inherit this draft from stored history when the desk did not build it.
+    if isinstance(item, dict) and "option_plan_armed_current" in item:
+        current = item.get("option_plan_armed_current")
+        return current if isinstance(current, dict) else None
+    plan = item.get("option_plan_armed") if isinstance(item, dict) else None
+    return plan if isinstance(plan, dict) else None
+
+
+def _armed_plan_delivery_reason(setup: dict, now: datetime) -> str | None:
+    """Revalidate selected ARMED prices at delivery, including failed-send retries."""
+    plan = setup.get("option_plan")
+    if not isinstance(plan, dict) or plan.get("status") != "selected":
+        return None
+    fetched = _parse_stamp(plan.get("quote_fetched_at"))
+    if fetched is None or fetched.tzinfo is None:
+        return "unknown_option_plan_age"
+    max_age = OptionSelectionConfig().max_snapshot_age_s
+    if max_age is not None and (now - fetched).total_seconds() > max_age:
+        return "stale_option_plan"
+    plan_trigger = _finite(plan.get("underlying_trigger"))
+    trigger = _finite(setup.get("trigger_level"))
+    if plan_trigger is None or trigger is None or abs(plan_trigger - trigger) > 0.005:
+        return "option_plan_trigger_changed"
+    return None
+
+
+def _trigger_option_plan(trigger: dict) -> dict | None:
+    """The event-specific TRIGGER plan, never the pending ARMED plan."""
+    plan = trigger.get("option_plan") if isinstance(trigger, dict) else None
+    if isinstance(plan, dict) and plan:
+        return plan
+    trace = trigger.get("trace") if isinstance(trigger, dict) else None
+    plan = trace.get("option_plan_trigger") if isinstance(trace, dict) else None
+    return plan if isinstance(plan, dict) and plan else None
+
+
+def _trigger_gate_name(trigger: dict) -> str:
+    name = str(trigger.get("gate") or "").strip().upper()
+    if name in {"PASS", "BLOCK"}:
+        return name
+    return str(_gate_outcome(trigger.get("trace")) or "").upper()
+
+
+def _option_plan_section(block: list[str], plan: dict | None) -> None:
+    """Append the shared option block to one ticket row list."""
+    if not isinstance(plan, dict) or not plan:
+        return
+    rows = format_option_plan(plan)
+    if not rows:
+        return
+    if block and block[-1] != TICKET_SEPARATOR:
+        block.append(TICKET_SEPARATOR)
+    block.extend(rows)
+    block.append(TICKET_SEPARATOR)
 
 
 def _plan_rows(trigger: dict, payload: dict) -> list[tuple[str, str]]:
@@ -551,6 +751,19 @@ def format_trigger(
         if gate_rows:
             block.extend(_ticket_line(label, value) for label, value in gate_rows)
             block.append(TICKET_SEPARATOR)
+
+    # The event-specific option plan is rendered through the same shared
+    # formatter as the ARMED ticket. When the gate passed but the trace has no
+    # trigger plan, say so plainly; never reuse the pending ARMED plan and
+    # never put an index price into an option row.
+    option_plan = _trigger_option_plan(trigger)
+    if option_plan is None and _trigger_gate_name(trigger) == "PASS":
+        option_plan = {
+            "status": "unavailable",
+            "reason_code": "trigger_plan_missing",
+            "reason": "trigger option plan not captured",
+        }
+    _option_plan_section(block, option_plan)
 
     lines = [f"{emoji} <b>NIFTY {html.escape(side)} · TRIGGER</b>"]
     if block:
@@ -741,6 +954,12 @@ def _entry_for_seen(key: str, value) -> dict:
         side = parts[3] if len(parts) >= 4 else ""
         stamp = parts[4] if len(parts) >= 5 else ""
         default_kind = "reclaim"
+    elif parts and parts[0] in {"armed_pass", "armed_pass_deferred"}:
+        session = parts[1] if len(parts) >= 2 else ""
+        variant = parts[2] if len(parts) >= 3 else ""
+        side = parts[3] if len(parts) >= 4 else ""
+        stamp = "|".join(parts[4:]) if len(parts) >= 5 else ""
+        default_kind = "armed_pass"
     else:
         session = parts[0] if len(parts) >= 1 else ""
         variant = parts[1] if len(parts) >= 2 else ""
@@ -779,6 +998,9 @@ def _session_activity(session_state: dict | None) -> dict:
         "reclaim_total": 0,
         "reclaim_sent": 0,
         "reclaim_suppressed": {},
+        "armed_pass_total": 0,
+        "armed_pass_sent": 0,
+        "armed_pass_suppressed": {},
     }
     for key, value in seen.items():
         event = _entry_for_seen(key, value)
@@ -786,6 +1008,7 @@ def _session_activity(session_state: dict | None) -> dict:
         status = event["status"]
         is_early = event.get("kind") == "early"
         is_reclaim = event.get("kind") == "reclaim"
+        is_armed_pass = event.get("kind") == "armed_pass"
         if is_early:
             counts["early_total"] += 1
             if status == "sent":
@@ -794,6 +1017,10 @@ def _session_activity(session_state: dict | None) -> dict:
             counts["reclaim_total"] += 1
             if status == "sent":
                 counts["reclaim_sent"] += 1
+        elif is_armed_pass:
+            counts["armed_pass_total"] += 1
+            if status == "sent":
+                counts["armed_pass_sent"] += 1
         elif status == "sent":
             counts["trigger_sent"] += 1
         if status in {"sent", "seeded", "stale"}:
@@ -811,6 +1038,10 @@ def _session_activity(session_state: dict | None) -> dict:
                 counts["reclaim_suppressed"][reason] = (
                     counts["reclaim_suppressed"].get(reason, 0) + 1
                 )
+            elif is_armed_pass:
+                counts["armed_pass_suppressed"][reason] = (
+                    counts["armed_pass_suppressed"].get(reason, 0) + 1
+                )
         events.append(event)
     events.sort(key=lambda item: item.get("at") or "")
     counts["suppressed_total"] = sum(counts["suppressed"].values())
@@ -818,12 +1049,16 @@ def _session_activity(session_state: dict | None) -> dict:
     counts["reclaim_suppressed_total"] = sum(
         counts["reclaim_suppressed"].values()
     )
+    counts["armed_pass_suppressed_total"] = sum(
+        counts["armed_pass_suppressed"].values()
+    )
     sent_stamps = [
         stamp
         for stamp in (
             _parse_stamp(session_state.get("last_sent")),
             _parse_stamp(session_state.get("last_early_sent")),
             _parse_stamp(session_state.get("last_reclaim_sent")),
+            _parse_stamp(session_state.get("last_armed_pass_sent")),
         )
         if stamp is not None
     ]
@@ -849,7 +1084,6 @@ def _status_value(settings: dict, activity: dict) -> dict:
         "configured": telegram.telegram_status().get("configured", False),
         "enabled": bool(settings.get("nifty_telegram_enabled")),
         "interval_minutes": int(settings.get("nifty_notify_interval_minutes") or 1),
-        "basis": _normalise_basis(settings.get("nifty_notify_basis")),
         "tracks": list(settings.get("nifty_level_tracks") or ["auto"]),
         "sides": list(_selected_sides(settings)),
         "gate_outcomes": list(_selected_gates(settings)),
@@ -859,6 +1093,9 @@ def _status_value(settings: dict, activity: dict) -> dict:
         "style": _notify_style(settings),
         "include_footer": _includes_footer(settings),
         "early_enabled": bool(settings.get("nifty_notify_early_enabled", True)),
+        "armed_pass_enabled": bool(
+            settings.get("nifty_notify_early_enabled", True)
+        ),
         "live_enabled": bool(settings.get("nifty_notify_live_enabled", True)),
         "reclaim_enabled": bool(
             settings.get("nifty_notify_reclaim_enabled", True)
@@ -944,20 +1181,149 @@ def _gate_fallback(payload: dict, setup: dict) -> dict | None:
     return gate if isinstance(gate, dict) else None
 
 
+def _setup_signature(item: dict) -> tuple | None:
+    """Stable lifecycle identity: track, side, breakout bar, armed bar.
+
+    This survives forming→confirmed rebuilds even when a preview trace carries
+    a different local id: the two lifecycle candles do not change.
+    """
+    if not isinstance(item, dict):
+        return None
+    side = str(item.get("side") or "").strip().upper()
+    if side not in SIDES:
+        return None
+    phase2 = item.get("phase2") or {}
+    breakout = phase2.get("breakout") if isinstance(phase2, dict) else None
+    armed = phase2.get("armed") if isinstance(phase2, dict) else None
+    breakout_time = str((breakout or {}).get("time") or "").strip()
+    armed_time = str((armed or {}).get("time") or "").strip()
+    if not breakout_time and not armed_time:
+        return None
+    variant = str(item.get("variant") or "auto").strip().lower() or "auto"
+    return (variant, side, breakout_time, armed_time)
+
+
+def _confirmed_trace_index(items: list[dict]) -> dict[tuple, str]:
+    """Map a setup signature to its confirmed (closed-bar) trace id."""
+    index: dict[tuple, str] = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("forming"):
+            continue
+        signature = _setup_signature(item)
+        trace_id = str(item.get("id") or "")
+        if signature is not None and trace_id:
+            index[signature] = trace_id
+    return index
+
+
+def _stable_setup_id(
+    item: dict, confirmed: dict[tuple, str] | None = None
+) -> str:
+    """The identity used by the once-per-setup ARMED-PASS marker.
+
+    Confirmed traces already carry a stable id. A preview trace is normalised
+    to the confirmed trace id for the same lifecycle signature when that trace
+    exists in this payload; otherwise its own id is the best stable fallback.
+    """
+    trace_id = str(item.get("id") or "")
+    if not item.get("forming"):
+        return trace_id or _fallback_setup_id(item)
+    signature = _setup_signature(item)
+    if signature is not None:
+        mapped = (confirmed or {}).get(signature)
+        if mapped:
+            return mapped
+    return trace_id or _fallback_setup_id(item)
+
+
+def _fallback_setup_id(item: dict) -> str:
+    phase2 = item.get("phase2") or {}
+    armed = phase2.get("armed") if isinstance(phase2, dict) else None
+    armed_time = str((armed or {}).get("time") or "")
+    signature = _setup_signature(item)
+    if signature is not None:
+        return "-".join(part for part in signature if part)
+    return armed_time or "unknown"
+
+
+def armed_pass_key(setup: dict) -> str:
+    """``armed_pass|session|variant|side|stable_setup_id``."""
+    return (
+        f"{ARMED_PASS_KEY_PREFIX}{setup.get('session')}|"
+        f"{setup.get('variant')}|{setup.get('side')}|"
+        f"{setup.get('stable_setup_id') or setup.get('trace_id') or ''}"
+    )
+
+
+def _current_live_pass(gate: dict | None) -> bool:
+    """True only for a real, available, live PASS current gate."""
+    if not isinstance(gate, dict):
+        return False
+    if str(gate.get("gate") or "").strip().upper() != "PASS":
+        return False
+    if gate.get("passed") is False:
+        return False
+    source = str(gate.get("source") or "").strip().lower()
+    # ``phase3_current`` is written with source "live" (or "none" when the
+    # ladder was unusable). Never let replay/late/synthetic reads create the
+    # new once-per-setup PASS alert.
+    return source in {"", "live"}
+
+
+def _pass_observation(setup: dict, now: datetime) -> datetime | None:
+    """When the current PASS gate was observed (HH:MM first, ISO fallback)."""
+    current = setup.get("gate_current") or {}
+    stamp = str(current.get("observed_at") or "").strip()
+    if stamp:
+        return _event_datetime(str(setup.get("session") or ""), stamp, now)
+    parsed = _parse_stamp(setup.get("observed_at"))
+    return parsed
+
+
+def _pass_is_from_this_poll(
+    setup: dict, observed: datetime | None, now: datetime
+) -> bool:
+    """Whether the PASS reading belongs to the current desk build."""
+    if setup.get("forming"):
+        return True
+    current = setup.get("gate_current") or {}
+    stamp = str(current.get("observed_at") or "").strip()
+    try:
+        current_stamp = now.astimezone(IST).strftime("%H:%M") if now.tzinfo else now.strftime("%H:%M")
+    except Exception:  # noqa: BLE001 - a weird clock must not crash a tick
+        current_stamp = ""
+    if stamp and current_stamp and stamp == current_stamp:
+        return True
+    if observed is not None:
+        try:
+            return abs((now - observed).total_seconds()) <= 120.0
+        except TypeError:
+            return False
+    return False
+
+
+
 def extract_early_setups(
     payload: dict, now: datetime | None = None
 ) -> list[dict]:
-    """Pending armed setups whose OI gate has improved in the trade direction.
+    """Pending armed setups worth an early ARMED notification.
 
-    Improvement means both the breakout snapshot and the armed/current snapshot
-    have a numeric OI diff, the armed diff is larger than the breakout diff, and
-    the armed diff is positive for that side. A gate may still be BLOCK — this
-    is deliberately an early warning, not a pass filter.
+    Two paths are returned:
+
+    * **OI PASS** — the trace's ``phase3_current`` is a live, available PASS.
+      These are the new once-per-setup ARMED tickets. They do **not** require
+      the old improvement rule and do not require frozen
+      ``phase3_breakout``/``phase3_armed`` snapshots, because the current gate
+      is the authoritative live read.
+    * **improving OI** — the legacy early warning. Both frozen snapshots must
+      exist, the armed/current diff must be larger than the breakout diff, and
+      the armed diff must be positive. A gate may still be BLOCK; this is a
+      warning, not a pass filter.
 
     Armed setups that only exist on the still-forming 5-minute bar (intrabar
-    preview) are returned with ``forming=True``; they are explicitly
-    unconfirmed and tolerate a small OI give-back instead of demanding strict
-    improvement, because both snapshots then come from consecutive live polls.
+    preview) are returned with ``forming=True``; the legacy path tolerates a
+    small OI give-back instead of demanding strict improvement. The ARMED-PASS
+    path uses the fresh current observation, not the age of the armed candle.
     """
     if not isinstance(payload, dict) or not payload.get("ok"):
         return []
@@ -967,6 +1333,9 @@ def extract_early_setups(
     items = traces.get("items") if isinstance(traces, dict) else []
     if not isinstance(items, list):
         items = []
+    confirmed = _confirmed_trace_index(
+        [item for item in items if isinstance(item, dict)]
+    )
     spot = _finite((payload.get("ticker") or {}).get("spot"))
     engine = _preview_engine(payload)
     inval_buf = _finite(engine.get("inval_buf"))
@@ -994,7 +1363,7 @@ def extract_early_setups(
             continue
         armed = phase2.get("armed")
         breakout = phase2.get("breakout")
-        if not isinstance(armed, dict) or not isinstance(breakout, dict):
+        if not isinstance(armed, dict):
             continue
         if phase2.get("trigger") is not None or phase2.get("end") is not None:
             continue
@@ -1006,23 +1375,34 @@ def extract_early_setups(
         if not armed_time:
             continue
         variant = str(item.get("variant") or "auto").strip().lower() or "auto"
-        trace_id = str(item.get("id") or "")
-        dedupe = (variant, side, trace_id or armed_time)
+        stable_id = _stable_setup_id(item, confirmed)
+        dedupe = (variant, side, stable_id or armed_time)
         if dedupe in seen_setups:
             continue
+
+        current_gate = item.get("phase3_current")
+        current_gate = current_gate if isinstance(current_gate, dict) else None
+        pass_path = _current_live_pass(current_gate)
+        # The legacy warning needs both frozen snapshots; the PASS path only
+        # needs the armed lifecycle node and its live current gate.
+        if not pass_path and not isinstance(breakout, dict):
+            continue
+
         seen_setups.add(dedupe)
         trigger_level = _finite(armed.get("trigger_level")) or _finite(
             phase2.get("trigger_level")
         )
         setup = {
             "kind": "early",
-            "trace_id": trace_id,
+            "trace_id": stable_id,
+            "stable_setup_id": stable_id,
+            "raw_trace_id": str(item.get("id") or ""),
             "session": session,
             "variant": variant,
             "side": side,
-            "breakout_time": str(breakout.get("time") or ""),
+            "breakout_time": str((breakout or {}).get("time") or ""),
             "armed_time": armed_time,
-            "breakout_level": _finite(breakout.get("level")),
+            "breakout_level": _finite((breakout or {}).get("level")),
             "pullback": _finite(armed.get("pullback")),
             "trigger_level": trigger_level,
             "gate_breakout": item.get("phase3_breakout")
@@ -1031,6 +1411,9 @@ def extract_early_setups(
             "gate_armed": item.get("phase3_armed")
             if isinstance(item.get("phase3_armed"), dict)
             else None,
+            "gate_current": current_gate,
+            "oi_pass": bool(pass_path),
+            "option_plan": _armed_option_plan(item) if pass_path else None,
             "forming": bool(forming),
             "forming_of": str(item.get("forming_of") or ""),
             "observed_at": str(item.get("observed_at") or ""),
@@ -1054,12 +1437,42 @@ def extract_early_setups(
             setup["event_at"] = _event_datetime(session, armed_time, now).isoformat()
         if setup["gate_armed"] is None:
             setup["gate_armed"] = _gate_fallback(payload, setup)
+
         breakout_gate = setup["gate_breakout"]
         armed_gate = setup["gate_armed"]
+        breakout_diff = (
+            _finite(breakout_gate.get("diff"))
+            if isinstance(breakout_gate, dict)
+            else None
+        )
+        armed_diff = (
+            _finite(armed_gate.get("diff"))
+            if isinstance(armed_gate, dict)
+            else None
+        )
+        current_diff = (
+            _finite(current_gate.get("diff"))
+            if isinstance(current_gate, dict)
+            else None
+        )
+
+        if pass_path:
+            setup["gate"] = "PASS"
+            setup["diff_breakout"] = breakout_diff
+            setup["diff_armed"] = (
+                armed_diff if armed_diff is not None else current_diff
+            )
+            setup["diff_current"] = current_diff
+            setup["diff_delta"] = (
+                None
+                if breakout_diff is None or current_diff is None
+                else current_diff - breakout_diff
+            )
+            setups.append(setup)
+            continue
+
         if not isinstance(breakout_gate, dict) or not isinstance(armed_gate, dict):
             continue
-        breakout_diff = _finite(breakout_gate.get("diff"))
-        armed_diff = _finite(armed_gate.get("diff"))
         if forming:
             if armed_diff is None or armed_diff <= 0:
                 continue
@@ -1076,6 +1489,7 @@ def extract_early_setups(
 
         setup["diff_breakout"] = breakout_diff
         setup["diff_armed"] = armed_diff
+        setup["diff_current"] = None
         setup["diff_delta"] = (
             None if breakout_diff is None else armed_diff - breakout_diff
         )
@@ -1084,16 +1498,44 @@ def extract_early_setups(
     return setups
 
 
+
 def format_early_setup(
     setup: dict,
     payload: dict | None = None,
     *,
     footer: bool = False,
+    option_plan: dict | None = None,
+    oi_pass: bool | None = None,
+    pass_update: bool | None = None,
 ) -> str:
-    """Extended armed-setup ticket: candle-timed levels, OI with strike, spot."""
+    """Extended armed-setup ticket: candle-timed levels, OI with strike, spot.
+
+    When the pending setup's current OI gate passes, the same ticket carries
+    the option plan through :func:`format_option_plan`. ``oi_pass`` /
+    ``pass_update`` are explicit overrides for previews; normally they come
+    from the extracted setup (``oi_pass``) and the send-time dedupe decision
+    (``pass_update``).
+    """
     payload = payload or {}
     side = str(setup.get("side") or "").upper()
-    emoji = "🟡"
+    is_pass = bool(setup.get("oi_pass")) if oi_pass is None else bool(oi_pass)
+    is_update = (
+        bool(setup.get("pass_update"))
+        if pass_update is None
+        else bool(pass_update)
+    )
+    plan = option_plan if isinstance(option_plan, dict) else setup.get("option_plan")
+    plan = plan if isinstance(plan, dict) else None
+    if is_pass and plan is None:
+        # A live PASS without any attached plan is still an underlying alert;
+        # say the option plan is unavailable instead of silently dropping the
+        # block or, worse, inventing option numbers.
+        plan = {
+            "status": "unavailable",
+            "reason_code": "plan_missing",
+            "reason": "option plan unavailable",
+        }
+    emoji = "🟢" if is_pass else "🟡"
     variant = str(setup.get("variant") or "auto").strip().lower() or "auto"
     breakout_level = _finite(setup.get("breakout_level"))
     pullback = _finite(setup.get("pullback"))
@@ -1107,10 +1549,26 @@ def format_early_setup(
     trigger_time = _bar_close_label(armed_time)
 
     breakout_gate = setup.get("gate_breakout") or {}
+    breakout_gate = breakout_gate if isinstance(breakout_gate, dict) else {}
     armed_gate = setup.get("gate_armed") or {}
-    breakout_diff = _finite(setup.get("diff_breakout"))
-    armed_diff = _finite(setup.get("diff_armed"))
-    delta = _finite(setup.get("diff_delta"))
+    armed_gate = armed_gate if isinstance(armed_gate, dict) else {}
+    current_gate = setup.get("gate_current") or {}
+    current_gate = current_gate if isinstance(current_gate, dict) else {}
+    if is_pass and str(current_gate.get("gate") or "").upper() == "PASS":
+        # Show the live current read as "OI now"; the frozen armed snapshot is
+        # historical context and must not hide the PASS that triggered this.
+        armed_gate = current_gate
+        breakout_diff = _finite(setup.get("diff_breakout"))
+        armed_diff = _finite(setup.get("diff_current"))
+        delta = (
+            None
+            if breakout_diff is None or armed_diff is None
+            else armed_diff - breakout_diff
+        )
+    else:
+        breakout_diff = _finite(setup.get("diff_breakout"))
+        armed_diff = _finite(setup.get("diff_armed"))
+        delta = _finite(setup.get("diff_delta"))
     threshold = _finite(
         breakout_gate.get("threshold") or armed_gate.get("threshold")
     )
@@ -1118,7 +1576,7 @@ def format_early_setup(
     armed_name = str(armed_gate.get("gate") or "").upper()
 
     def oi_depth(gate: dict) -> str | None:
-        """Put/Call OI in lakhs, plus the strike both legs were read at."""
+        """Put/Call OI in lakhs, plus the OI reference strike both legs used."""
         put_text = _oi_lakh(gate.get("put_oi"))
         call_text = _oi_lakh(gate.get("call_oi"))
         if not (put_text or call_text):
@@ -1126,7 +1584,7 @@ def format_early_setup(
         line = "  Put " + (put_text or "—") + " · Call " + (call_text or "—")
         strike = _finite(gate.get("strike"))
         if strike is not None:
-            line += f" · Strike {strike:,.0f}"
+            line += f" · OI strike {strike:,.0f}"
         return line
 
     def level_row(stamp: str, level: float, suffix: str = "") -> str:
@@ -1191,7 +1649,33 @@ def format_early_setup(
         block.extend(oi_rows)
         block.append(TICKET_SEPARATOR)
 
-    lines = [f"{emoji} <b>NIFTY {html.escape(side)} · ARMED</b>"]
+    if plan is not None:
+        # The ARMED plan is the frozen decision for this setup; never rebuild
+        # or replace its numbers here.
+        rows = format_option_plan(plan)
+        if rows:
+            plan_trigger = _finite(plan.get("underlying_trigger"))
+            if (
+                is_pass
+                and plan_trigger is not None
+                and trigger is not None
+                and abs(plan_trigger - trigger) > 0.005
+            ):
+                # A trailing pullback re-armed the setup after this estimate was
+                # frozen. Keep the numbers (they were the announced plan) but say
+                # which trigger they price: otherwise the ticket would read as a
+                # projection to the current trigger.
+                rows.append(
+                    f"Estimate for NIFTY {plan_trigger:,.2f} "
+                    f"· trigger now {trigger:,.2f}"
+                )
+            block.extend(rows)
+            block.append(TICKET_SEPARATOR)
+
+    heading = f"NIFTY {html.escape(side)} · ARMED"
+    if is_pass:
+        heading += " · OI PASS UPDATE" if is_update else " · OI PASS"
+    lines = [f"{emoji} <b>{heading}</b>"]
     if block:
         lines.append(_ticket_block(block))
 
@@ -1201,6 +1685,11 @@ def format_early_setup(
         distance = abs(trigger - spot)
         lines.append(
             f"Spot {spot:,.2f} · {distance:,.1f} pts from trigger"
+        )
+    if is_pass and trigger is not None:
+        side_word = "above" if side == CE else "below"
+        lines.append(
+            f"Ready {side_word} NIFTY {trigger:,.0f} — waiting for trigger"
         )
     meta = []
     if setup.get("forming"):
@@ -1225,7 +1714,8 @@ def format_early_setup(
         elif armed_time:
             meta.append(f"{armed_time} IST")
     meta.append(_track_name(variant))
-    meta.append("waiting for trigger")
+    if not (is_pass and trigger is not None):
+        meta.append("waiting for trigger")
     lines.append(" · ".join(meta))
     if footer:
         lines.append("<i>Alert only — no auto-order.</i>")
@@ -1292,7 +1782,7 @@ def extract_reclaim_setups(
     engine = _preview_engine(payload)
     brk_buf = _finite(engine.get("brk_buf"))
     if brk_buf is None:
-        brk_buf = 3.0
+        brk_buf = 0.0
     max_break_dist = _finite(engine.get("max_break_dist"))
     if max_break_dist is None:
         max_break_dist = 80.0
@@ -1643,6 +2133,68 @@ def _suppress_early(
         )
 
 
+def _early_signature(setup: dict) -> tuple:
+    return (
+        str(setup.get("variant") or "auto").strip().lower() or "auto",
+        str(setup.get("side") or "").strip().upper(),
+        str(setup.get("breakout_time") or "").strip(),
+        str(setup.get("armed_time") or "").strip(),
+    )
+
+
+def _suppress_armed_pass(
+    seen: dict,
+    result: dict,
+    setup: dict,
+    now: datetime,
+    reason: str,
+    *,
+    persist: bool = True,
+    records: list | None = None,
+) -> None:
+    """Audit a filtered PASS, without consuming its marker for temporary reasons."""
+    counters = result.setdefault("armed_pass_suppressed", {})
+    counters[reason] = counters.get(reason, 0) + 1
+    early = result.setdefault("early_suppressed", {})
+    early[reason] = early.get(reason, 0) + 1
+    marker = armed_pass_key(setup)
+    if reason in ARMED_PASS_RETRYABLE_REASONS:
+        marker = marker.replace(ARMED_PASS_KEY_PREFIX, ARMED_PASS_DEFERRED_KEY_PREFIX, 1)
+    if records is not None:
+        records.append(
+            {
+                "kind": "armed_pass",
+                "side": setup.get("side"),
+                "variant": setup.get("variant"),
+                "time": setup.get("armed_time"),
+                "gate": setup.get("gate"),
+                "price": setup.get("trigger_level"),
+                "reason": reason,
+                "marker": marker,
+            }
+        )
+    if persist:
+        seen[marker] = _seen_entry(
+            setup,
+            now,
+            "suppressed",
+            reason,
+            kind="armed_pass",
+        )
+
+
+def _trigger_took_setup(
+    setup: dict,
+    triggered_ids: set[str],
+    triggered_signatures: set[tuple],
+) -> bool:
+    """True when this poll already discovered the setup's TRIGGER event."""
+    stable_id = str(setup.get("stable_setup_id") or setup.get("trace_id") or "")
+    if stable_id and stable_id in triggered_ids:
+        return True
+    return _early_signature(setup) in triggered_signatures
+
+
 def _process_early_setups(
     *,
     payload: dict,
@@ -1655,37 +2207,165 @@ def _process_early_setups(
     transport,
     dry_run: bool,
     result: dict,
+    triggered_ids: set[str] | None = None,
+    triggered_signatures: set[tuple] | None = None,
+    delivery_clock=None,
 ) -> bool:
-    """Send/filter armed-setup alerts. Returns True when state changed."""
+    """Send/filter armed-setup and ARMED-PASS alerts.
+
+    Legacy improvement alerts keep their exact old rules and key. The new
+    ``armed_pass|...`` marker is a separate once-per-setup lifecycle marker,
+    independent of the old early key, the frozen gates, the improvement rule
+    and the age of the original armed candle.
+    """
     if not settings.get("nifty_notify_early_enabled", True):
         return False
     setups = extract_early_setups(payload, now=now)
-    result["early_candidates"] = len(setups)
+    pass_setups = [setup for setup in setups if setup.get("oi_pass")]
+    result["early_candidates"] = len(setups) - len(pass_setups)
+    result["armed_pass_candidates"] = len(pass_setups)
     if not setups:
         return False
 
+    triggered_ids = set(triggered_ids or ())
+    triggered_signatures = set(triggered_signatures or ())
     records = result["suppressed_events"]
     changed = False
+    delivery_clock = delivery_clock or (lambda: now)
     eligible: list[dict] = []
     for setup in setups:
-        key = _early_key(setup)
-        if key in seen:
+        is_pass = bool(setup.get("oi_pass"))
+        early_key = _early_key(setup)
+        pass_key = armed_pass_key(setup) if is_pass else None
+        early_entry = seen.get(early_key)
+        early_entry = early_entry if isinstance(early_entry, dict) else None
+        if is_pass:
+            if pass_key in seen:
+                previous = seen[pass_key]
+                if not (
+                    isinstance(previous, dict)
+                    and previous.get("status") == "suppressed"
+                    and previous.get("reason") in ARMED_PASS_RETRYABLE_REASONS
+                ):
+                    continue
+                # Adopt temporary suppressions written by the previous version.
+                # Existing sent/terminal markers keep their dedupe behavior.
+                if not dry_run:
+                    audit_key = pass_key.replace(
+                        ARMED_PASS_KEY_PREFIX, ARMED_PASS_DEFERRED_KEY_PREFIX, 1
+                    )
+                    seen[audit_key] = seen.pop(pass_key)
+                    changed = True
+        elif early_key in seen:
             continue
+
+        if _trigger_took_setup(setup, triggered_ids, triggered_signatures):
+            # The TRIGGER owns this lifecycle now; an ARMED message would be
+            # obsolete in the same tick. Only the PASS marker is audited here
+            # (no sticky row: if the trigger send fails, its own retry owns it).
+            if is_pass:
+                result["armed_pass_suppressed"]["trigger_priority"] = (
+                    result["armed_pass_suppressed"].get("trigger_priority", 0) + 1
+                )
+                records.append(
+                    {
+                        "kind": "armed_pass",
+                        "side": setup.get("side"),
+                        "variant": setup.get("variant"),
+                        "time": setup.get("armed_time"),
+                        "gate": setup.get("gate"),
+                        "price": setup.get("trigger_level"),
+                        "reason": "trigger_priority",
+                        "status": "suppressed",
+                    }
+                )
+            continue
+
         reason = _early_filter_reason(setup, settings)
         if reason is None:
             reason = _early_geometry_reason(setup)
         if reason:
-            _suppress_early(
-                seen,
-                result,
-                setup,
-                now,
-                reason,
-                persist=not dry_run,
-                records=records if dry_run else None,
-            )
+            if is_pass:
+                _suppress_armed_pass(
+                    seen,
+                    result,
+                    setup,
+                    now,
+                    reason,
+                    persist=not dry_run,
+                    records=records if dry_run else None,
+                )
+            else:
+                _suppress_early(
+                    seen,
+                    result,
+                    setup,
+                    now,
+                    reason,
+                    persist=not dry_run,
+                    records=records if dry_run else None,
+                )
             changed = True
             continue
+
+        if is_pass:
+            # A legacy early ticket whose frozen armed gate was already PASS
+            # announced this pass. §8: do not send a second ARMED message just
+            # because an option plan appears later; TRIGGER will re-select.
+            if (
+                early_entry
+                and str(early_entry.get("status") or "") == "sent"
+                and str(early_entry.get("gate") or "").strip().upper() == "PASS"
+            ):
+                _suppress_armed_pass(
+                    seen,
+                    result,
+                    setup,
+                    now,
+                    "already_announced",
+                    persist=not dry_run,
+                    records=records if dry_run else None,
+                )
+                changed = True
+                continue
+            observed = _pass_observation(setup, now)
+            age_minutes: float | None = None
+            if observed is not None:
+                try:
+                    age_minutes = (now - observed).total_seconds() / 60.0
+                except TypeError:
+                    age_minutes = None
+            if (
+                age_minutes is not None
+                and age_minutes > ARMED_PASS_STALE_MINUTES
+                and not _pass_is_from_this_poll(setup, observed, now)
+            ):
+                # The new PASS observation itself is old (and not this poll):
+                # do not alert. Do not consume the marker either — a later
+                # genuinely fresh PASS observation may still announce it.
+                result["armed_pass_stale"] += 1
+                records.append(
+                    {
+                        "kind": "armed_pass",
+                        "side": setup.get("side"),
+                        "variant": setup.get("variant"),
+                        "time": setup.get("armed_time"),
+                        "gate": setup.get("gate"),
+                        "price": setup.get("trigger_level"),
+                        "reason": "stale",
+                        "status": "stale",
+                    }
+                )
+                continue
+            # A previously SENT legacy early ticket means this PASS is one
+            # extra update, not a repeat of that BLOCK ticket.
+            setup["pass_update"] = bool(
+                early_entry
+                and str(early_entry.get("status") or "") == "sent"
+            )
+            eligible.append(setup)
+            continue
+
         if setup.get("forming"):
             # The forming bar is still open: the setup is seconds old, never
             # stale, and the alert is explicitly labelled as live.
@@ -1711,7 +2391,7 @@ def _process_early_setups(
                     }
                 )
             else:
-                seen[key] = _seen_entry(setup, now, "stale", kind="early")
+                seen[early_key] = _seen_entry(setup, now, "stale", kind="early")
             changed = True
             continue
         eligible.append(setup)
@@ -1732,15 +2412,26 @@ def _process_early_setups(
             group_key = (setup.get("side"), setup.get("breakout_time"))
             group = groups.get(group_key, set())
             if setup.get("variant") != preferred and preferred in group:
-                _suppress_early(
-                    seen,
-                    result,
-                    setup,
-                    now,
-                    reason,
-                    persist=not dry_run,
-                    records=records if dry_run else None,
-                )
+                if setup.get("oi_pass"):
+                    _suppress_armed_pass(
+                        seen,
+                        result,
+                        setup,
+                        now,
+                        reason,
+                        persist=not dry_run,
+                        records=records if dry_run else None,
+                    )
+                else:
+                    _suppress_early(
+                        seen,
+                        result,
+                        setup,
+                        now,
+                        reason,
+                        persist=not dry_run,
+                        records=records if dry_run else None,
+                    )
                 changed = True
                 continue
             kept.append(setup)
@@ -1748,22 +2439,40 @@ def _process_early_setups(
 
     include_footer = _includes_footer(settings)
     for setup in eligible:
-        key = _early_key(setup)
+        is_pass = bool(setup.get("oi_pass"))
+        delivery_at = delivery_clock()
+        reason = _armed_plan_delivery_reason(setup, delivery_at) if is_pass else None
+        if reason:
+            _suppress_armed_pass(
+                seen,
+                result,
+                setup,
+                delivery_at,
+                reason,
+                persist=not dry_run,
+                records=records if dry_run else None,
+            )
+            changed = True
+            continue
         text = format_early_setup(setup, payload, footer=include_footer)
         if dry_run:
             result["would_send"].append(
                 {
-                    "kind": "early",
+                    "kind": "armed_pass" if is_pass else "early",
                     "side": setup.get("side"),
                     "variant": setup.get("variant"),
                     "time": setup.get("armed_time"),
                     "gate": setup.get("gate"),
                     "price": setup.get("trigger_level"),
                     "status": "would_send",
+                    "update": bool(setup.get("pass_update")) if is_pass else None,
                     "text": text,
                 }
             )
-            result["early_would_send"] += 1
+            if is_pass:
+                result["armed_pass_would_send"] += 1
+            else:
+                result["early_would_send"] += 1
             continue
         try:
             if transport is not None and send is None:
@@ -1775,16 +2484,59 @@ def _process_early_setups(
         if not isinstance(outcome, dict):
             outcome = {"ok": False, "error": "Unexpected send result."}
         if outcome.get("ok"):
-            seen[key] = _seen_entry(setup, now, "sent", kind="early")
-            session_state["last_early_sent"] = iso(now)
-            result["early_sent"] += 1
+            if is_pass:
+                pass_key = armed_pass_key(setup)
+                seen[pass_key] = _seen_entry(
+                    setup, delivery_at, "sent", kind="armed_pass"
+                )
+                # Freeze the actual delivered plan, not an earlier desk draft.
+                seen[pass_key]["option_plan"] = deepcopy(setup.get("option_plan"))
+                if not setup.get("pass_update"):
+                    # First ARMED message was already at PASS: it satisfies
+                    # both the legacy early marker and the new PASS marker.
+                    seen[_early_key(setup)] = _seen_entry(
+                        setup, now, "sent", kind="early"
+                    )
+                session_state["last_armed_pass_sent"] = iso(now)
+                session_state["last_early_sent"] = iso(now)
+                result["armed_pass_sent"] += 1
+            else:
+                seen[_early_key(setup)] = _seen_entry(
+                    setup, now, "sent", kind="early"
+                )
+                session_state["last_early_sent"] = iso(now)
+                result["early_sent"] += 1
             changed = True
         else:
-            result["ok"] = False
-            result["error"] = str(
+            error = str(
                 outcome.get("error") or "Telegram early-alert send failed"
             )
+            result["ok"] = False
+            result["error"] = error
+            if is_pass:
+                # A failed send must never consume the once-per-setup marker;
+                # the next tick re-extracts the still-pending setup and retries.
+                result["armed_pass_failed"] += 1
+                _LOG.warning(
+                    "ARMED PASS send failed for %s: %s",
+                    armed_pass_key(setup),
+                    error,
+                )
+                result.setdefault("failed_events", []).append(
+                    {
+                        "kind": "armed_pass",
+                        "side": setup.get("side"),
+                        "variant": setup.get("variant"),
+                        "time": setup.get("armed_time"),
+                        "gate": setup.get("gate"),
+                        "price": setup.get("trigger_level"),
+                        "status": "failed",
+                        "reason": "send_failed",
+                        "error": error,
+                    }
+                )
     return changed
+
 
 
 # ── Check / notify ────────────────────────────────────────────────────────
@@ -1806,15 +2558,14 @@ def check(
 
     Never raises; returns a small JSON-safe summary.
     """
+    clock = (lambda: now) if now is not None else ist_now
     now = now or ist_now()
     settings = load_settings()
-    basis = _normalise_basis(settings.get("nifty_notify_basis"))
     live_enabled = bool(settings.get("nifty_notify_live_enabled", True))
-    use_live_preview = bool(live_enabled and basis == "intrabar")
+    use_live_preview = live_enabled
     result = {
         "ok": True,
         "checked_at": iso(now),
-        "basis": basis,
         "live_preview": use_live_preview,
         "dry_run": bool(dry_run),
         "triggers": 0,
@@ -1827,6 +2578,13 @@ def check(
         "early_stale": 0,
         "early_would_send": 0,
         "early_suppressed": {},
+        "armed_pass_candidates": 0,
+        "armed_pass_sent": 0,
+        "armed_pass_stale": 0,
+        "armed_pass_would_send": 0,
+        "armed_pass_failed": 0,
+        "armed_pass_suppressed": {},
+        "failed_events": [],
         "reclaim_candidates": 0,
         "reclaim_sent": 0,
         "reclaim_stale": 0,
@@ -1865,7 +2623,6 @@ def check(
 
                 payload = nifty_desk.live_payload(
                     force=bool(force),
-                    trigger_basis=basis,
                     tracks=tracks,
                     preview=use_live_preview,
                 )
@@ -1883,6 +2640,27 @@ def check(
 
         triggers = extract_triggers(payload, now=now)
         result["triggers"] = len(triggers)
+        # A TRIGGER discovered in this same poll owns its lifecycle: suppress
+        # the ARMED message for that setup (incl. a first-observed OI PASS).
+        traces = payload.get("traces") or {}
+        trace_items = traces.get("items") if isinstance(traces, dict) else []
+        if not isinstance(trace_items, list):
+            trace_items = []
+        confirmed = _confirmed_trace_index(
+            [item for item in trace_items if isinstance(item, dict)]
+        )
+        triggered_ids: set[str] = set()
+        triggered_signatures: set[tuple] = set()
+        for trigger in triggers:
+            trace = trigger.get("trace")
+            if not isinstance(trace, dict):
+                continue
+            stable_id = _stable_setup_id(trace, confirmed)
+            if stable_id:
+                triggered_ids.add(stable_id)
+            signature = _setup_signature(trace)
+            if signature is not None:
+                triggered_signatures.add(signature)
 
         session = _session_date(payload, now)
         try:
@@ -2078,6 +2856,9 @@ def check(
             transport=transport,
             dry_run=dry_run,
             result=result,
+            triggered_ids=triggered_ids,
+            triggered_signatures=triggered_signatures,
+            delivery_clock=clock,
         )
 
         if dry_run:
@@ -2147,7 +2928,6 @@ def status() -> dict:
             "configured": False,
             "enabled": False,
             "interval_minutes": 1,
-            "basis": "intrabar",
             "tracks": ["auto"],
             "sides": ["ce", "pe"],
             "gate_outcomes": ["pass", "block", "unknown"],
@@ -2155,6 +2935,7 @@ def status() -> dict:
             "style": "c1",
             "include_footer": False,
             "early_enabled": True,
+            "armed_pass_enabled": True,
             "live_enabled": True,
             "reclaim_enabled": True,
             "window": {"start": "09:20", "end": "15:05"},
@@ -2179,6 +2960,10 @@ def status() -> dict:
                 "early_sent": 0,
                 "early_suppressed": {},
                 "early_suppressed_total": 0,
+                "armed_pass_total": 0,
+                "armed_pass_sent": 0,
+                "armed_pass_suppressed": {},
+                "armed_pass_suppressed_total": 0,
                 "reclaim_total": 0,
                 "reclaim_sent": 0,
                 "reclaim_suppressed": {},
@@ -2189,6 +2974,7 @@ def status() -> dict:
 
 
 __all__ = [
+    "ARMED_PASS_KEY_PREFIX",
     "EARLY_KEY_PREFIX",
     "EARLY_MAX_TRIGGER_DISTANCE",
     "EARLY_STALE_MINUTES",
@@ -2198,11 +2984,13 @@ __all__ = [
     "STALE_TRIGGER_MINUTES",
     "STATE_FILE",
     "TRACK_LABELS",
+    "armed_pass_key",
     "check",
     "extract_early_setups",
     "extract_reclaim_setups",
     "extract_triggers",
     "format_early_setup",
+    "format_option_plan",
     "format_reclaim",
     "format_trigger",
     "is_paused",

@@ -1,0 +1,938 @@
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -25,10 +25,11 @@
+ Phase 3 — option-chain OI gate
+     Manual ladder (``strike:putOI:callOI`` in lakh contracts) or two live OI
+     values. CE needs ``PutOI - CallOI >= threshold``; PE needs the reverse.
+-    The broken level is resolved to its nearest strike using
++    The Phase-2 entry price is resolved to its nearest strike using
+     ``oi_strike_step`` (plus ``oi_strike_offset``); the gate compares OI at
+-    that exact strike. The gate can also be switched off for pattern-only
+-    testing.
++    that exact strike, i.e. the contract the trade actually takes. The broken
++    level stays on the signal for stop/context only. The gate can also be
++    switched off for pattern-only testing.
+ 
+ Important differences from Pine (documented so tests stay honest):
+   * Only **closed candles** are replayed. The Pine "Intrabar" mode is not
+@@ -1455,17 +1456,22 @@
+                 risk = float(cfg.stop_pts)
+                 stop = entry - risk
+                 if risk >= float(cfg.min_risk_pts):
+-                                        # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2:
++                    # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested —
++                    # the 13:00 IST entry gate reads the strike nearest the
++                    # Phase-2 entry (25,864.55 -> 25,850), not the broken
++                    # level's strike (25,776.10 -> 25,800); 25,850 had no
++                    # captured OI row, so that run blocks on the missing row.
++                    # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2 · review verdict: change_requested —
+                     # the same 13:00 IST entry anchor passes on the practice
+                     # ladder — 25,850 shows +16.00L >= 12.00L — while the
+                     # captured broken-level strike 25,800 (+11.00L < 12.00L)
+                     # stays historical evidence only.
+-                    # Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db) · #P3TestCase3:
++                    # Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db) · #P3TestCase3 · review verdict: correct —
+                     # Phase 3 is only evaluated after the Phase-2 trigger above;
+                     # the 12:25 breakout above 25,776.10 never produced a
+                     # qualifying pullback and trigger, so this gate is never
+                     # reached and the Lab records NOT_REACHED with no gate OI.
+-                    oi = evaluate_oi_gate(CE, ce_level, cfg, oi_rows)
++                    oi = evaluate_oi_gate(CE, entry, cfg, oi_rows)
+                     if oi.passed:
+                         signals.append(
+                             Signal(
+@@ -1550,11 +1556,16 @@
+                 risk = float(cfg.stop_pts)
+                 stop = entry + risk
+                 if risk >= float(cfg.min_risk_pts):
+-                                        # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2:
++                    # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested —
++                    # PE mirror of the reviewed CE rule: the entry gate reads
++                    # the strike nearest the Phase-2 entry, not the broken
++                    # level's strike (reviewed CE strike was 25,850 vs 25,800
++                    # at 13:00 IST).
++                    # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2 · review verdict: change_requested —
+                     # PE mirror of the confirmed entry anchor: 25,850 passes at
+                     # +16.00L >= 12.00L, not the captured broken level's 25,800
+                     # (+11.00L < 12.00L) at the 13:00 IST decision.
+-                    oi = evaluate_oi_gate(PE, pe_level, cfg, oi_rows)
++                    oi = evaluate_oi_gate(PE, entry, cfg, oi_rows)
+                     if oi.passed:
+                         signals.append(
+                             Signal(
+--- a/services/nifty_trace.py
++++ b/services/nifty_trace.py
+@@ -498,9 +498,13 @@
+             # step with the armed node instead of freezing the first pullback,
+             # otherwise the trace reports a trigger the engine never used.
+             phase2["trigger_level"] = _round(trigger_level)
++            # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — the
++            # armed preview reads the strike nearest the Phase-2 entry
++            # (25,864.55 -> 25,850), not the broken level's strike
++            # (25,776.10 -> 25,800).
+             armed_gate = _live_gate_snapshot(
+                 side,
+-                setup["phase1"].get("level"),
++                trigger_level if trigger_level is not None else setup["phase1"].get("level"),
+                 gate_rows,
+                 gate_cfg,
+                 observed_at=datetime.now(IST).strftime("%H:%M"),
+@@ -584,13 +588,18 @@
+                 gate_source = "replay"
+                 observed_at = str(trigger.get("time") or "")
+             elif gate_rows is not None:
+-                level = _finite(phase1.get("level"))
+-                if level is None and signal is not None:
+-                    level = _finite(signal.level)
+-                if level is not None and gate_cfg is not None:
++                # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested —
++                # the 13:00 IST entry gate reads the strike nearest the
++                # Phase-2 entry (25,864.55 -> 25,850), not the broken level's
++                # strike (25,776.10 -> 25,800). An unknown entry stays unknown
++                # instead of falling back to the level.
++                entry_price = _finite((trigger or {}).get("entry"))
++                if entry_price is None and signal is not None:
++                    entry_price = _finite(signal.entry)
++                if entry_price is not None and gate_cfg is not None:
+                     try:
+                         gate_result = evaluate_oi_gate(
+-                            side, level, gate_cfg, list(gate_rows)
++                            side, entry_price, gate_cfg, list(gate_rows)
+                         )
+                     except Exception:  # noqa: BLE001
+                         gate_result = None
+--- a/services/nifty_desk.py
++++ b/services/nifty_desk.py
+@@ -1470,11 +1470,49 @@
+     pe_gate = None
+     ce_level = _finite(getattr(state, "ce_level", None))
+     pe_level = _finite(getattr(state, "pe_level", None))
+-    if int(getattr(state, "ce_state", 0) or 0) in (1, 2) and ce_level is not None:
+-        ce_gate = evaluate_oi_gate(CE, ce_level, config, rows)
+-    if int(getattr(state, "pe_state", 0) or 0) in (1, 2) and pe_level is not None:
+-        pe_gate = evaluate_oi_gate(PE, pe_level, config, rows)
++    # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — once a side is
++    # armed the gate reading resolves the strike from the Phase-2 entry price
++    # (pullback extreme plus the trigger buffer), not from the broken level
++    # (reviewed CE strike was 25,850 vs 25,800 at 13:00 IST). A breakout that
++    # has no entry yet stays on the broken level as pre-entry context.
++    trig_buf = float(getattr(config, "trig_buf", 0.0) or 0.0)
++    ce_entry = ce_level
++    if int(getattr(state, "ce_state", 0) or 0) == 2:
++        ce_pb_high = _finite(getattr(state, "ce_pb_high", None))
++        if ce_pb_high is not None:
++            ce_entry = ce_pb_high + trig_buf
++    pe_entry = pe_level
++    if int(getattr(state, "pe_state", 0) or 0) == 2:
++        pe_pb_low = _finite(getattr(state, "pe_pb_low", None))
++        if pe_pb_low is not None:
++            pe_entry = pe_pb_low - trig_buf
++    if int(getattr(state, "ce_state", 0) or 0) in (1, 2) and ce_entry is not None:
++        ce_gate = evaluate_oi_gate(CE, ce_entry, config, rows)
++    if int(getattr(state, "pe_state", 0) or 0) in (1, 2) and pe_entry is not None:
++        pe_gate = evaluate_oi_gate(PE, pe_entry, config, rows)
+     return ce_gate, pe_gate
++
++
++def _last_setup_gate_anchor(
++    side: str, event: dict | None, config: Nifty3PConfig
++) -> float | None:
++    """Strike anchor for a finished setup's last Phase-3 reading.
++
++    Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — once the setup
++    reached an entry (trigger/blocked event) the reading uses that entry price,
++    matching the reviewed rule's Phase-2 entry anchor; expired or invalidated
++    setups never had an entry, so the broken level is the only context left.
++    """
++    if not isinstance(event, dict):
++        return None
++    kind = str(event.get("kind") or "").lower()
++    price = _finite(event.get("price"))
++    if kind in {"trigger", "blocked"}:
++        return price
++    if kind == "armed" and price is not None:
++        trig_buf = float(getattr(config, "trig_buf", 0.0) or 0.0)
++        return price + trig_buf if str(side).upper() == CE else price - trig_buf
++    return _finite(event.get("level"))
+ 
+ 
+ def _nearest_levels(
+@@ -2084,7 +2122,10 @@
+                 step=local,
+             )
+         )
+-        gate = evaluate_oi_gate(signal.side, signal.level, gate_cfg, rows)
++        # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — the replay
++        # gate resolves the strike from the signal's Phase-2 entry, not the
++        # broken level (reviewed CE strike was 25,850 vs 25,800 at 13:00 IST).
++        gate = evaluate_oi_gate(signal.side, signal.entry, gate_cfg, rows)
+         gate_map[signal.signal_idx] = gate
+         gate_passed[signal.signal_idx] = bool(gate.passed)
+     events = _events_for_states(
+@@ -2994,13 +3035,13 @@
+         # last level. Evaluate the same live ladder against it and mark the
+         # payload as a "last setup" reading.
+         if ce_gate is None:
+-            ce_level = _finite(last_phase2_events.get(CE, {}).get("level"))
+-            if ce_level is not None and gate_rows:
+-                ce_gate = evaluate_oi_gate(CE, ce_level, gate_cfg, gate_rows)
++            ce_anchor = _last_setup_gate_anchor(CE, last_phase2_events.get(CE), gate_cfg)
++            if ce_anchor is not None and gate_rows:
++                ce_gate = evaluate_oi_gate(CE, ce_anchor, gate_cfg, gate_rows)
+         if pe_gate is None:
+-            pe_level = _finite(last_phase2_events.get(PE, {}).get("level"))
+-            if pe_level is not None and gate_rows:
+-                pe_gate = evaluate_oi_gate(PE, pe_level, gate_cfg, gate_rows)
++            pe_anchor = _last_setup_gate_anchor(PE, last_phase2_events.get(PE), gate_cfg)
++            if pe_anchor is not None and gate_rows:
++                pe_gate = evaluate_oi_gate(PE, pe_anchor, gate_cfg, gate_rows)
+ 
+         # ``build_ms`` is reported per session so the figure does not grow with
+         # the length of the local cache.
+@@ -3952,15 +3993,16 @@
+             ce_gate, pe_gate = _gate_for_state(state, rows, gate_cfg, price)
+             # The state machine resets after a trigger/expiry. Mirror the live
+             # desk: keep the last setup visible in Phase 2 and evaluate the OI
+-            # gate against its level with the OI ladder of this replay bar.
++            # gate against its Phase-2 entry (or its broken level when the setup
++            # never reached an entry) with the OI ladder of this replay bar.
+             if ce_gate is None and rows:
+-                ce_level = _finite(last_events.get(CE, {}).get("level"))
+-                if ce_level is not None:
+-                    ce_gate = evaluate_oi_gate(CE, ce_level, gate_cfg, rows)
++                ce_anchor = _last_setup_gate_anchor(CE, last_events.get(CE), gate_cfg)
++                if ce_anchor is not None:
++                    ce_gate = evaluate_oi_gate(CE, ce_anchor, gate_cfg, rows)
+             if pe_gate is None and rows:
+-                pe_level = _finite(last_events.get(PE, {}).get("level"))
+-                if pe_level is not None:
+-                    pe_gate = evaluate_oi_gate(PE, pe_level, gate_cfg, rows)
++                pe_anchor = _last_setup_gate_anchor(PE, last_events.get(PE), gate_cfg)
++                if pe_anchor is not None:
++                    pe_gate = evaluate_oi_gate(PE, pe_anchor, gate_cfg, rows)
+             phases = _phases_payload(
+                 ladder,
+                 state,
+--- a/nifty_scenarios.py
++++ b/nifty_scenarios.py
+@@ -730,18 +730,22 @@
+         passed_count = 0
+         ce_pass = pe_pass = 0
+         for signal, trade in zip(signals, trades):
+-            level = round(float(signal.level), 2)
+-            cache_key = (scenario, level)
++            # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — the
++            # gate resolves the scenario ladder around the Phase-2 entry price,
++            # matching the reviewed rule (not the broken level's strike; the
++            # reviewed CE strike was 25,850 vs 25,800 at 13:00 IST).
++            anchor = round(float(signal.entry), 2)
++            cache_key = (scenario, anchor)
+             if cache_key not in ladder_cache:
+                 ladder_cache[cache_key] = scenario_oi_ladder(
+-                    float(signal.level),
++                    float(anchor),
+                     scenario,
+                     base_oi=base_oi,
+                     step=gate_step,
+                 )
+             result = evaluate_oi_gate(
+                 signal.side,
+-                float(signal.level),
++                float(anchor),
+                 config,
+                 ladder_cache[cache_key],
+             )
+--- a/app.py
++++ b/app.py
+@@ -635,7 +635,7 @@
+     return _phase3_view(
+         lambda: phase3_lab.run_case(
+             str(body.get("case_id") or ""),
+-            str(body.get("anchor") or "broken_level"),
++            str(body.get("anchor") or phase3_lab.DEFAULT_ANCHOR),
+             str(body.get("view") or "bar_close"),
+         )
+     )
+--- a/services/phase3_lab.py
++++ b/services/phase3_lab.py
+@@ -27,11 +27,12 @@
+ * a frozen captured case from 2026-12-11 (``CUR-2026-12-11-CE-1230-06-25776``)
+   plus a no-trigger case from the same session,
+ * a synthetic CE case whose 25,800 / 25,850 rows make the production gate
+-  BLOCK at the broken level and PASS at the index entry,
++  BLOCK at the captured broken-level anchor and PASS under the current rule
++  at the entry-price strike,
+ * the NIFTY 5-minute session bars behind each case,
+-* a runner around the production gate for the recorded rule (anchor = broken
+-  Phase-1 level) and the "use entry price" comparison (anchor = Phase-2 index
+-  entry),
++* a runner around the production gate for the current rule (anchor = Phase-2
++  entry price, resolved to the nearest strike) and a captured-evidence replay
++  (anchor = broken Phase-1 level),
+ * frozen runs, reviewer expectations, run reviews and a run comparison,
+ * atomic persistence in ``state/phase3_lab.json`` under its own namespace.
+ 
+@@ -82,13 +83,18 @@
+ 
+ # ── Frozen case identity ─────────────────────────────────────────────────
+ 
++# Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — the reviewed
++# rule resolves the reference strike from the Phase-2 entry price
++# (25,864.55 -> 25,850), not from the broken Phase-1 level (25,776.10 ->
++# 25,800). The captured gate at 13:00 IST used the broken-level strike, so it
++# stays as historical evidence; the current-rule run is the one under review.
+ CASE_REAL_ID = "real-2026-12-11-ce-25776"
+-# Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2: on the same
++# Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2 · review verdict: change_requested — on the same
+ # practice ladder the current rule resolves the 13:00 IST Phase-2 entry
+ # 25,864.55 to the 25,850 strike (+16.00L >= 12.00L -> PASS); the captured
+ # broken-level strike 25,800 (+11.00L < 12.00L -> BLOCK) is kept as evidence.
+ CASE_SYNTH_ID = "synthetic-ce-25800-vs-25850"
+-# Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db) · #P3TestCase3:
++# Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db) · #P3TestCase3 · review verdict: correct —
+ # the 12:25 breakout above 25,776.10 never produced a Phase-2 trigger, so Phase 3
+ # was never reached; the outcome run is recorded as NOT_REACHED and no OI gate is
+ # evaluated for this case.
+@@ -97,14 +103,41 @@
+ REAL_SETUP_ID = "CUR-2026-12-11-CE-1230-06-25776"
+ NOT_REACHED_SETUP_ID = "CUR-2026-12-11-CE-1225-06-25776"
+ 
++# Stable short names for the coding-agent comment convention.  The reviewer
++# asked every reviewed Phase 3 condition to carry the full tag, the short name,
++# the saved verdict and the reason so a later search finds the whole story.
++P3_TEST_CASE_NAMES = {
++    CASE_REAL_ID: "#P3TestCase1",
++    CASE_SYNTH_ID: "#P3TestCase2",
++    CASE_NOT_REACHED_ID: "#P3TestCase3",
++}
++
++
++def p3_test_case_name(case_id: str, data: dict | None = None) -> str:
++    """Return the ``#P3TestCase<number>`` comment name for a Lab case.
++
++    Seeded cases use the fixed mapping above.  A future case appended to the
++    Lab state is numbered by its catalog position (1-based) so prompts keep the
++    same convention without a code change.
++    """
++    key = str(case_id or "")
++    if key in P3_TEST_CASE_NAMES:
++        return P3_TEST_CASE_NAMES[key]
++    ordered = [str(item) for item in ((data or {}).get("cases") or {})]
++    if key in ordered:
++        return f"#P3TestCase{ordered.index(key) + 1}"
++    return "#P3TestCase<unknown>"
+ 
+ ANCHOR_BROKEN = "broken_level"
+ ANCHOR_ENTRY = "entry_price"
+ ANCHOR_LABELS = {
+-    ANCHOR_BROKEN: "Recorded rule · broken Phase 1 level",
+-    ANCHOR_ENTRY: "Use entry price · Phase 2 index entry",
++    ANCHOR_BROKEN: "Captured evidence · broken Phase 1 level",
++    ANCHOR_ENTRY: "Current rule · strike nearest the Phase-2 entry",
+ }
+-ANCHOR_SHORT = {ANCHOR_BROKEN: "Broken level", ANCHOR_ENTRY: "Entry price"}
++ANCHOR_SHORT = {ANCHOR_BROKEN: "captured level", ANCHOR_ENTRY: "current rule"}
++# The run under review uses the current production rule. The broken-level
++# anchor remains available for replaying what the live capture actually did.
++DEFAULT_ANCHOR = ANCHOR_ENTRY
+ 
+ VIEW_BAR_CLOSE = "bar_close"
+ VIEW_INTRABAR = "intrabar"
+@@ -1962,9 +1995,9 @@
+             "short": ANCHOR_SHORT.get(anchor_key, anchor_key),
+             "level": anchor_level,
+             "role": (
+-                "recorded rule"
+-                if anchor_key == ANCHOR_BROKEN
+-                else "named comparison (only the anchor changes)"
++                "current rule"
++                if anchor_key == ANCHOR_ENTRY
++                else "captured evidence (historical replay)"
+             ),
+         },
+         "view": {
+@@ -2034,8 +2067,15 @@
+         )
+     if anchor_key == ANCHOR_ENTRY:
+         notes.append(
+-            "This comparison changes only the anchor — same setup, settings and "
+-            "input ladder — and reruns the production gate."
++            "Current Phase-3 rule: the reference strike is resolved from the "
++            "Phase-2 entry price. The captured gate was evaluated at the "
++            "broken level's strike and is kept as historical evidence."
++        )
++    else:
++        notes.append(
++            "Historical capture replay: this reruns the broken-level anchor "
++            "exactly as the recorded gate did. The current rule anchors the "
++            "strike on the Phase-2 entry price instead."
+         )
+     if str(view) == VIEW_INTRABAR:
+         notes.append(VIEW_NOTES[VIEW_INTRABAR])
+@@ -2326,8 +2366,8 @@
+ # ── Runs ───────────────────────────────────────────────────────────────
+ 
+ 
+-def run_case(case_id: str, anchor: str = ANCHOR_BROKEN, view: str = VIEW_BAR_CLOSE) -> dict:
+-    anchor = str(anchor or ANCHOR_BROKEN)
++def run_case(case_id: str, anchor: str = DEFAULT_ANCHOR, view: str = VIEW_BAR_CLOSE) -> dict:
++    anchor = str(anchor or DEFAULT_ANCHOR)
+     view = str(view or VIEW_BAR_CLOSE)
+     if anchor not in ANCHOR_LABELS:
+         raise LabError("Unknown strike anchor.")
+@@ -2592,17 +2632,29 @@
+ def _baseline_gate_for(
+     data: dict, case: dict, view: str, *, revision: int | None = None
+ ) -> tuple[dict | None, dict | None]:
++    """Current-rule gate a saved expectation is checked against.
++
++    The current rule anchors the strike on the Phase-2 entry price, so the
++    latest ``entry_price`` run for the revision is the baseline. When no such
++    run exists yet, evaluate the entry anchor directly; only a case without an
++    entry price falls back to the captured gate summary.
++    """
+     target_revision = int(case.get("revision") or 1) if revision is None else int(revision)
+     candidates = [
+         run
+         for run in _runs_for_case(data, case.get("id"))
+         if int(run.get("case_revision") or 0) == target_revision
+-        and str((run.get("anchor") or {}).get("key")) == ANCHOR_BROKEN
++        and str((run.get("anchor") or {}).get("key")) == DEFAULT_ANCHOR
+         and str((run.get("view") or {}).get("key")) == view
+         and isinstance(run.get("gate"), dict)
+     ]
+     if candidates:
+         return candidates[-1], candidates[-1]["gate"]
++    if _optional_finite((case.get("anchors") or {}).get("entry")) is not None:
++        evaluation = _evaluate_anchor(case, ANCHOR_ENTRY, view)
++        gate = evaluation.get("gate")
++        if isinstance(gate, dict):
++            return None, dict(gate, source="current_rule")
+     if view == VIEW_BAR_CLOSE:
+         recorded = case.get("recorded") or {}
+         if recorded.get("gate") and recorded.get("gate") != "NOT_REACHED":
+@@ -2674,24 +2726,26 @@
+         if preferred is None
+         else bool(actual_reference is not None and abs(preferred - actual_reference) < 1e-6)
+     )
+-    entry_evaluation = None
+-    if _optional_finite((case.get("anchors") or {}).get("entry")) is not None:
+-        entry_evaluation = _evaluate_anchor(case, ANCHOR_ENTRY, view)
+-    entry_gate = _gate_outcome(entry_evaluation.get("gate") if entry_evaluation else None, reached=reached)
+-    entry_reference = _optional_finite(
+-        ((entry_evaluation or {}).get("gate") or {}).get("ref_strike")
++    captured_evaluation = None
++    if _optional_finite((case.get("anchors") or {}).get("level")) is not None:
++        captured_evaluation = _evaluate_anchor(case, ANCHOR_BROKEN, view)
++    captured_gate = _gate_outcome(
++        captured_evaluation.get("gate") if captured_evaluation else None, reached=reached
+     )
+-    changed_anchor = {
+-        "anchor": ANCHOR_ENTRY,
+-        "label": ANCHOR_LABELS[ANCHOR_ENTRY],
+-        "target_strike": (entry_evaluation or {}).get("target_strike"),
+-        "gate": entry_gate,
+-        "reference_strike": entry_reference,
++    captured_reference = _optional_finite(
++        ((captured_evaluation or {}).get("gate") or {}).get("ref_strike")
++    )
++    captured_comparison = {
++        "anchor": ANCHOR_BROKEN,
++        "label": ANCHOR_LABELS[ANCHOR_BROKEN],
++        "target_strike": (captured_evaluation or {}).get("target_strike"),
++        "gate": captured_gate,
++        "reference_strike": captured_reference,
+         "diff": _optional_finite(
+-            ((entry_evaluation or {}).get("gate") or {}).get("diff")
++            ((captured_evaluation or {}).get("gate") or {}).get("diff")
+         ),
+-        "reason": (entry_evaluation or {}).get("reason"),
+-        "decision_changed": entry_gate != actual_gate,
++        "reason": (captured_evaluation or {}).get("reason"),
++        "decision_changed": captured_gate != actual_gate,
+     }
+     notes: list[str] = []
+     if missing:
+@@ -2712,6 +2766,9 @@
+         notes.append(
+             f"Expected reference {preferred:g} is not the actual reference "
+             f"{actual_reference:g}."
++            if actual_reference is not None
++            else f"Expected reference {preferred:g} but the run used no row "
++            "(the target strike is not in the captured ladder)."
+         )
+     if not gate_matches:
+         notes.append(
+@@ -2723,10 +2780,10 @@
+             + ", ".join(f"{item['strike']:.0f}" for item in gaps)
+             + "."
+         )
+-    if changed_anchor["decision_changed"]:
++    if captured_comparison["decision_changed"]:
+         notes.append(
+-            "Changing only the anchor to the entry price would change the gate "
+-            f"result from {actual_gate} to {entry_gate}."
++            "Replaying the captured broken-level anchor would change the gate "
++            f"result from {actual_gate} to {captured_gate}."
+         )
+     return {
+         "case_id": case.get("id"),
+@@ -2756,7 +2813,7 @@
+         "reference_matches": reference_matches,
+         "gate_matches": bool(gate_matches),
+         "evidence_gaps": gaps,
+-        "entry_price_comparison": changed_anchor,
++        "captured_anchor_comparison": captured_comparison,
+         "notes": notes,
+     }
+ 
+@@ -3037,9 +3094,10 @@
+ 
+ Review verdict: {{REVIEW_VERDICT}}                 # correct | change_requested
+ Case title: {{CASE_TITLE}}
++Case comment name: {{P3_TEST_CASE_NAME}}
+ Question being tested: {{CASE_QUESTION}}
+ Setup: {{SIDE}} {{TRACK}} · session {{SESSION}} · expiry {{EXPIRY}} · recorded setup {{SETUP_ID}}
+-Phase-1 broken level: {{LEVEL}} · Phase-2 index entry: {{ENTRY}} · trigger candle: {{TRIGGER}}
++Captured broken level (historical anchor): {{LEVEL}} · Phase-2 entry (current rule anchor): {{ENTRY}} · trigger candle: {{TRIGGER}}
+ Phase-3 settings: {{CASE_SETTINGS_JSON}}
+ Run under review: {{RUN_SUMMARY}}
+ Baseline strategy fingerprint (nifty_three_phase.py): {{BASELINE_STRATEGY_SHA}}
+@@ -3054,25 +3112,27 @@
+ Candidate strikes and the evidence available at this decision:
+ {{CANDIDATE_ROWS}}
+ 
+-Entry-price anchor comparison (same case, settings and ladder; only the anchor changes):
++Captured-anchor comparison (same case, settings and ladder; the recorded gate
++anchored the strike on the broken level, the current rule anchors it on the
++Phase-2 entry):
+ {{ENTRY_PRICE_COMPARISON}}
+ {{EXPECTATION_SECTION}}
+ My review and reasoning:
+ {{REVIEW_TEXT}}
+ 
+ Where to look (current source; line numbers are navigation hints only):
+-- {{STRATEGY_FILE}}:{{GATE_LINE}} `evaluate_oi_gate` — nearest-strike target, exact-match/fallback branch, directional difference (CE put−call / PE call−put) and threshold comparison.
++- {{STRATEGY_FILE}}:{{GATE_LINE}} `evaluate_oi_gate` — nearest-strike target, exact-match/fallback branch, directional difference (CE put−call / PE call−put) and threshold comparison. The call sites resolve the target from the Phase-2 entry price.
+ - {{STRATEGY_FILE}}:{{NEAREST_LINE}} `_nearest_strike` — half-up rounding plus the configured strike offset.
+ - {{STRATEGY_FILE}}:{{CONVENTION_LINE}} — existing reviewed-case comment convention at the top of the module.
+ Find the condition by function name and quoted source text, not by line number alone.
+ 
+ In-code comment to add beside the changed or confirmed condition (keep the exact spelling so I can search for it):
+-# Phase 3 Lab {{CASE_ID}} r{{CASE_REVISION}} ({{RUN_ID}}): <my reason from the review, naming the strike and evidence time when relevant>
+-Never leave the placeholder in code. Repeat the full tag for every reviewed condition; never abbreviate it.
++# Phase 3 Lab {{CASE_ID}} r{{CASE_REVISION}} ({{RUN_ID}}) · {{P3_TEST_CASE_NAME}} · review verdict: {{REVIEW_VERDICT}} — <my reason from the review, naming the strike and evidence time when relevant>
++Every reviewed condition must carry the full tag, the {{P3_TEST_CASE_NAME}} name, the review verdict and the reason. Never leave the placeholder in code; never abbreviate the tag.
+ 
+ Instructions:
+ 1. Inspect the repository and confirm the source hashes above. If they differ from the prompt, identify the changed condition before editing. Treat line numbers as hints; find the condition by function, rule and source text.
+-2. If verdict is change_requested: use my reasoning and the evidence above to make the smallest strategy change for this exact case. The recorded rule used {{LEVEL}} → strike {{RECORDED_REF}}; the entry-price anchor resolves to strike {{ENTRY_ATM}}; the threshold is {{THRESHOLD}}. Keep every other Phase-3 setting, the recorded evidence provenance and unrelated branches unchanged. If my note does not clearly say which strike/anchor should be checked and how, ask before changing code.
++2. If verdict is change_requested: use my reasoning and the evidence above to make the smallest strategy change for this exact case. The captured gate used {{LEVEL}} → strike {{RECORDED_REF}}; the current rule resolves the Phase-2 entry {{ENTRY}} → strike {{ENTRY_ATM}}; the threshold is {{THRESHOLD}}. Keep every other Phase-3 setting, the recorded evidence provenance and unrelated branches unchanged. If my note does not clearly say which strike/anchor should be checked and how, ask before changing code.
+ 3. If verdict is correct: preserve the behaviour. Add the case-tagged comment beside the accepted condition using my stated reason. Do not invent reasoning and do not claim that one case proves all market behaviour. If an existing comment already says it clearly, add the case tag there instead of duplicating it.
+ 4. Keep provenance honest. Recorded OI may be a gate-summary reconstruction; a strike without its own observation stays unknown even when the gate needed it; option premium/OI data must not be fabricated. Never place, modify or cancel an order.
+ 5. Add or update a focused regression test (tests/test_phase3_lab.py for Lab behaviour, tests/test_nifty_three_phase.py for gate arithmetic) covering the reviewed anchor, strike resolution and PASS/BLOCK result, and run the Phase 2 + Phase 3 test suites. Do not change historical case data to make a test pass.
+@@ -3104,7 +3164,9 @@
+ Candidate strikes and the evidence available at this decision:
+ {{CANDIDATE_ROWS}}
+ 
+-Entry-price anchor comparison (same case, settings and ladder; only the anchor changes):
++Captured-anchor comparison (same case, settings and ladder; the recorded gate
++anchored the strike on the broken level, the current rule anchors it on the
++Phase-2 entry):
+ {{ENTRY_PRICE_COMPARISON}}
+ 
+ My review and evidence question:
+@@ -3257,6 +3319,14 @@
+     return "\n".join(lines)
+ 
+ 
++_CANDIDATE_ROLE_LABELS = {
++    "actual_reference": "actual reference",
++    "entry_atm": "current-rule target",
++    "level_target": "captured broken-level target",
++    "nearby": "nearby",
++}
++
++
+ def _prompt_candidate_lines(case: dict, run: dict) -> str:
+     reference = _optional_finite(run.get("reference_strike"))
+     rows = candidate_rows(case, reference)
+@@ -3270,10 +3340,13 @@
+             else "no captured OI row — unknown"
+         )
+         reasons = " ".join(row.get("reasons") or [])
++        roles = ", ".join(
++            _CANDIDATE_ROLE_LABELS.get(role, role) for role in row.get("roles") or []
++        ) or "nearby"
+         lines.append(
+             f"- {_prompt_fmt_strike(row.get('strike'))}: distance to entry "
+             f"{row.get('distance_to_entry') if row.get('distance_to_entry') is not None else '—'} · "
+-            f"{evidence} · roles: {', '.join(row.get('roles') or []) or 'nearby'}"
++            f"{evidence} · roles: {roles}"
+             + (f" · {reasons}" if reasons else "")
+         )
+     return "\n".join(lines)
+@@ -3297,9 +3370,9 @@
+     broken_outcome = _gate_outcome(broken.get("gate"), reached=True)
+     entry_outcome = _gate_outcome(entry.get("gate"), reached=True)
+     lines.append(
+-        f"- Changing only the anchor to the entry price would "
+-        f"{'change' if broken_outcome != entry_outcome else 'not change'} the "
+-        f"decision ({broken_outcome} → {entry_outcome})."
++        f"- The captured gate anchored on the broken level; the current rule "
++        f"anchors on the Phase-2 entry price. Gate: {broken_outcome} (captured "
++        f"replay) vs {entry_outcome} (current rule)."
+     )
+     return "\n".join(lines)
+ 
+@@ -3485,6 +3558,7 @@
+             "RUN_ID": str(run.get("id") or "—"),
+             "REVIEW_VERDICT": verdict or "—",
+             "CASE_TITLE": str(case.get("title") or "—"),
++            "P3_TEST_CASE_NAME": p3_test_case_name(case.get("id"), data),
+             "CASE_QUESTION": str(case.get("question") or "—"),
+             "SIDE": str(case.get("side") or "—"),
+             "TRACK": str(case.get("track") or "—"),
+@@ -3574,6 +3648,7 @@
+     "gate_config",
+     "gate_input_hash",
+     "get_run",
++    "p3_test_case_name",
+     "run_case",
+     "save_case",
+     "save_expectations",
+--- a/tests/test_phase3_lab.py
++++ b/tests/test_phase3_lab.py
+@@ -131,7 +131,7 @@
+     assert observations[-1]["recorded"]["pcr"] == pytest.approx(1.198)
+ 
+ 
+-def test_real_case_entry_price_comparison_reports_missing_25850(store):
++def test_current_rule_reports_missing_25850(store):
+     run = lab.run_case(lab.CASE_REAL_ID, lab.ANCHOR_ENTRY)
+     detail = run["detail"]
+     assert run["run"]["status"] == "BLOCK"
+@@ -169,6 +169,44 @@
+     assert baseline["detail"]["case_hash"] == entry["detail"]["case_hash"]
+     assert baseline["detail"]["gate"]["passed"] is False
+     assert entry["detail"]["gate"]["passed"] is True
++
++
++def test_reviewed_rule_uses_the_entry_nearest_strike(store):
++    """real-2026-12-11-ce-25776 r1 (38dec2698f5045fa).
++
++    The reviewed rule resolves the Phase-3 strike from the Phase-2 entry:
++    25,864.55 -> 25,850. That strike never had a captured OI row, so the
++    current rule blocks, while the captured broken-level replay still passes
++    at 25,800. The synthetic practice ladder flips to PASS at 25,850.
++    """
++    current = lab.run_case(lab.CASE_REAL_ID)  # default anchor = current rule
++    assert current["run"]["anchor"]["key"] == lab.ANCHOR_ENTRY
++    assert current["run"]["anchor"]["role"] == "current rule"
++    assert current["run"]["status"] == "BLOCK"
++    detail = current["detail"]
++    assert detail["target_strike"] == pytest.approx(25850.0)
++    assert detail["reference_strike"] is None
++    assert detail["used_row"] is False
++    assert "25850" in detail["gate"]["reason"]
++    assert "not found in OI ladder" in detail["gate"]["reason"]
++
++    captured = lab.run_case(lab.CASE_REAL_ID, lab.ANCHOR_BROKEN)
++    assert captured["run"]["anchor"]["role"] == "captured evidence (historical replay)"
++    assert captured["run"]["status"] == "PASS"
++    assert captured["detail"]["target_strike"] == pytest.approx(25800.0)
++    assert captured["detail"]["reference_strike"] == pytest.approx(25800.0)
++    assert captured["detail"]["recorded_comparison"]["matches_recorded"] is True
++
++    comparison = lab.compare_runs(captured["run"]["id"], current["run"]["id"])
++    assert comparison["anchor_changed"] is True
++    assert comparison["result"]["changed"] is True
++    assert comparison["result"]["baseline_gate"] == "PASS"
++    assert comparison["result"]["comparison_gate"] == "BLOCK"
++
++    synthetic = lab.run_case(lab.CASE_SYNTH_ID)  # current rule on the practice ladder
++    assert synthetic["run"]["status"] == "PASS"
++    assert synthetic["detail"]["reference_strike"] == pytest.approx(25850.0)
++    assert synthetic["detail"]["gate"]["diff"] == pytest.approx(16.0)
+ 
+ 
+ def test_reviewed_synthetic_25800_vs_25850_uses_the_entry_strike(store):
+@@ -801,7 +839,9 @@
+ 
+ 
+ def test_expectation_round_trip_and_set_comparison(store):
+-    run = lab.run_case(lab.CASE_REAL_ID, lab.ANCHOR_BROKEN)
++    # The current rule anchors on the Phase-2 entry: 25,850 has no captured row.
++    run = lab.run_case(lab.CASE_REAL_ID)
++    assert run["run"]["status"] == "BLOCK"
+     saved = lab.save_expectations(
+         {
+             "case_id": lab.CASE_REAL_ID,
+@@ -818,19 +858,22 @@
+     assert expectation["preferred_reference"] == 25850.0
+     assert expectation["baseline_run_id"] == run["run"]["id"]
+     comparison = saved["comparison"]
+-    assert comparison["sets"]["matched"] == [25800.0]
+-    assert comparison["sets"]["missing"] == [25850.0]
++    assert comparison["actual"]["gate"] == "BLOCK"
++    assert comparison["sets"]["matched"] == []
++    assert comparison["sets"]["missing"] == [25800.0, 25850.0]
+     assert comparison["sets"]["extra"] == []
+     assert comparison["reference_matches"] is False
+     assert comparison["gate_matches"] is True  # insufficient evidence is honest here
+     assert [gap["strike"] for gap in comparison["evidence_gaps"]] == [25850.0]
+-    assert comparison["entry_price_comparison"]["decision_changed"] is True
++    # The captured broken-level anchor would have passed; the current rule blocks.
++    assert comparison["captured_anchor_comparison"]["decision_changed"] is True
++    assert comparison["captured_anchor_comparison"]["gate"] == "PASS"
+     assert any("Insufficient evidence" in note for note in comparison["notes"])
+ 
+     # Reopening the case shows the same saved answer.
+     reopened = lab.case_detail(lab.CASE_REAL_ID)["expectation"]
+     assert reopened["expected_strikes"] == [25800.0, 25850.0]
+-    assert reopened["comparison"]["sets"]["missing"] == [25850.0]
++    assert reopened["comparison"]["sets"]["missing"] == [25800.0, 25850.0]
+ 
+ 
+ def test_expectation_validation(store):
+@@ -874,7 +917,7 @@
+ 
+ def test_review_workflow_simple_and_checked_against_saved_expectation(store):
+     """The expected answer is optional; a plain verdict + reason must save."""
+-    run = lab.run_case(lab.CASE_REAL_ID, lab.ANCHOR_BROKEN)
++    run = lab.run_case(lab.CASE_REAL_ID)  # current rule: entry anchor
+     simple = lab.save_review(
+         {"run_id": run["run"]["id"], "verdict": "correct", "notes": "Looks right."}
+     )
+@@ -886,15 +929,18 @@
+         {
+             "case_id": lab.CASE_REAL_ID,
+             "revision": 1,
+-            "expected_strikes": [25800],
+-            "preferred_reference": 25800,
+-            "expected_gate": "PASS",
+-            "rationale": "The recorded rule checked the reference strike and passed.",
++            "expected_strikes": [25850],
++            "preferred_reference": 25850,
++            "expected_gate": "BLOCK",
++            "rationale": (
++                "The current rule targets the entry strike 25,850, which has no "
++                "captured OI row, so the gate must block."
++            ),
+             "run_id": run["run"]["id"],
+         }
+     )
+     saved = lab.save_review(
+-        {"run_id": run["run"]["id"], "verdict": "correct", "notes": "Matches the capture."}
++        {"run_id": run["run"]["id"], "verdict": "correct", "notes": "Matches the evidence."}
+     )
+     review = saved["review"]
+     assert review["verdict"] == "correct"
+@@ -910,8 +956,8 @@
+         {
+             "case_id": lab.CASE_REAL_ID,
+             "revision": 1,
+-            "expected_strikes": [25800],
+-            "expected_gate": "BLOCK",
++            "expected_strikes": [25850],
++            "expected_gate": "PASS",
+             "rationale": "Deliberately inconsistent expectation for the test.",
+         }
+     )
+@@ -944,14 +990,14 @@
+ 
+ 
+ def test_review_correct_rejects_a_mismatched_gate(store):
+-    run = lab.run_case(lab.CASE_REAL_ID, lab.ANCHOR_BROKEN)
++    run = lab.run_case(lab.CASE_REAL_ID)  # current rule: BLOCK (25,850 not captured)
+     lab.save_expectations(
+         {
+             "case_id": lab.CASE_REAL_ID,
+             "revision": 1,
+-            "expected_strikes": [25800],
+-            "expected_gate": "BLOCK",
+-            "rationale": "Deliberately disagree with the recorded pass for this test.",
++            "expected_strikes": [25850],
++            "expected_gate": "PASS",
++            "rationale": "Deliberately disagree with the current-rule block for this test.",
+         }
+     )
+     with pytest.raises(lab.LabError, match="does not match"):
+@@ -1057,6 +1103,8 @@
+         "evaluate_oi_gate",
+         "_nearest_strike",
+         "# Phase 3 Lab",
++        "Case comment name: #P3TestCase1",
++        "· #P3TestCase1 · review verdict: change_requested —",
+         "nifty_three_phase.py",
+         "tests/test_phase3_lab.py",
+         "smallest strategy change",
+@@ -1100,29 +1148,70 @@
+ 
+ 
+ def test_agent_prompt_for_correct_preserves_behaviour_and_uses_saved_expectation(store):
+-    run = lab.run_case(lab.CASE_REAL_ID, lab.ANCHOR_BROKEN)
++    run = lab.run_case(lab.CASE_REAL_ID)  # current rule: entry anchor -> BLOCK
+     lab.save_expectations(
+         {
+             "case_id": lab.CASE_REAL_ID,
+             "revision": 1,
+-            "expected_strikes": [25800],
+-            "preferred_reference": 25800,
+-            "expected_gate": "PASS",
+-            "rationale": "The recorded rule checked the reference strike and passed.",
++            "expected_strikes": [25850],
++            "preferred_reference": 25850,
++            "expected_gate": "BLOCK",
++            "rationale": (
++                "The current rule checks the 25,850 entry strike and that row was "
++                "never captured, so blocking is correct."
++            ),
+         }
+     )
+     lab.save_review(
+-        {"run_id": run["run"]["id"], "verdict": "correct", "notes": "Matches the capture."}
++        {"run_id": run["run"]["id"], "verdict": "correct", "notes": "Matches the evidence."}
+     )
+     payload = lab.build_prompt(run["run"]["id"])
+     text = payload["prompt"]
+     assert payload["verdict"] == "correct"
+     assert "preserve the behaviour" in text
+     assert "Optional expected answer saved by the reviewer" in text
+-    assert "Expected strikes: 25,800.00" in text
+-    assert "Preferred reference: 25,800.00" in text
+-    assert "Expected gate: PASS" in text
+-    assert "The recorded rule checked the reference strike and passed." in text
++    assert "Expected strikes: 25,850.00" in text
++    assert "Preferred reference: 25,850.00" in text
++    assert "Expected gate: BLOCK" in text
++    assert "The current rule checks the 25,850 entry strike" in text
++    assert "Case comment name: #P3TestCase1" in text
++    assert "· #P3TestCase1 · review verdict: correct —" in text
++
++
++def test_p3_test_case_comment_names_are_stable(store):
++    data = lab._load()
++    assert lab.p3_test_case_name(lab.CASE_REAL_ID, data) == "#P3TestCase1"
++    assert lab.p3_test_case_name(lab.CASE_SYNTH_ID, data) == "#P3TestCase2"
++    assert lab.p3_test_case_name(lab.CASE_NOT_REACHED_ID, data) == "#P3TestCase3"
++    assert lab.p3_test_case_name("future-case", data) == "#P3TestCase<unknown>"
++    data["cases"] = {**data["cases"], "future-case": {}}
++    assert lab.p3_test_case_name("future-case", data) == "#P3TestCase4"
++
++
++def test_agent_prompt_uses_the_short_case_name_and_verdict_convention(store):
++    synth = lab.run_case(lab.CASE_SYNTH_ID, lab.ANCHOR_ENTRY)
++    lab.save_review(
++        {
++            "run_id": synth["run"]["id"],
++            "verdict": "change_requested",
++            "notes": "Check the strike nearest the entry before passing.",
++        }
++    )
++    synth_text = lab.build_prompt(synth["run"]["id"])["prompt"]
++    assert "Case comment name: #P3TestCase2" in synth_text
++    assert "· #P3TestCase2 · review verdict: change_requested —" in synth_text
++
++    not_reached = lab.run_case(lab.CASE_NOT_REACHED_ID)
++    lab.save_review(
++        {
++            "run_id": not_reached["run"]["id"],
++            "verdict": "correct",
++            "notes": "Phase 3 was correctly skipped.",
++        }
++    )
++    not_reached_text = lab.build_prompt(not_reached["run"]["id"])["prompt"]
++    assert "Case comment name: #P3TestCase3" in not_reached_text
++    assert "· #P3TestCase3 · review verdict: correct —" in not_reached_text
+ 
+ 
+ def test_agent_prompt_uses_the_frozen_run_snapshot_after_a_case_edit(store):
+--- a/tests/test_phase3_lab_api.py
++++ b/tests/test_phase3_lab_api.py
+@@ -137,8 +137,9 @@
+ def test_expectation_and_review_endpoints(client, isolated_state):
+     run = client.post(
+         "/api/phase3-lab/runs",
+-        json={"case_id": lab.CASE_REAL_ID, "anchor": "broken_level"},
+-    ).get_json()
++        json={"case_id": lab.CASE_REAL_ID},
++    ).get_json()
++    assert run["run"]["anchor"]["key"] == lab.ANCHOR_ENTRY
+     saved = client.post(
+         "/api/phase3-lab/expectations",
+         json={
+@@ -153,7 +154,8 @@
+     assert saved.status_code == 200
+     body = saved.get_json()
+     assert body["expectation"]["expected_strikes"] == [25800.0, 25850.0]
+-    assert body["comparison"]["sets"]["missing"] == [25850.0]
++    assert body["comparison"]["actual"]["gate"] == "BLOCK"
++    assert body["comparison"]["sets"]["missing"] == [25800.0, 25850.0]
+     _no_nan(body)
+ 
+     review = client.post(
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -1933,6 +1933,61 @@
+     assert result.signals == [], result.signals
+     assert result.blocked_ce == 1 and result.blocked_pe == 0
+     print("✅ test_oi_gate_blocks_signal PASSED")
++
++
++def test_entry_gate_uses_the_entry_nearest_strike():
++    """real-2026-12-11-ce-25776 r1 (38dec2698f5045fa).
++
++    The reviewed rule resolves the Phase-3 strike from the Phase-2 entry
++    (25,864.55 -> 25,850) instead of the broken level (25,776.10 -> 25,800).
++    The first ladder passes at 25,800 (+150L) and fails at 25,850 (-90L), so
++    the old broken-level anchor would book a signal while the reviewed rule
++    blocks; the inverse ladder proves the gate reads the 25,850 row.
++    """
++    rows = [
++        (25720.0, 25740.0, 25700.0, 25730.0),   # 09:15 below the broken level
++        (25730.0, 25800.0, 25725.0, 25790.0),   # 09:20 breakout above 25,776.10
++        (25860.0, 25864.55, 25820.0, 25830.0),  # 09:25 red pullback, high = entry
++        (25850.0, 25900.0, 25840.0, 25890.0),   # 09:30 trigger above 25,864.55
++    ]
++    day = date(2026, 11, 16)
++    ladder = {day: make_ladder([25776.10], close=25730.0)}
++
++    blocks = base_config(
++        oi_mode=n3.OI_MODE_LADDER,
++        oi_ladder="25800:200:50,25850:10:100",
++        oi_threshold=12.0,
++    )
++    pattern = n3.simulate_patterns(
++        make_candles(rows),
++        blocks,
++        track_states=True,
++        ladder_overrides=ladder,
++    )
++    assert pattern.signals == [], pattern.signals
++    blocked = pattern.states[3].ce_event
++    assert blocked is not None and blocked["kind"] == "blocked", blocked
++    assert "-90.00L" in blocked["reason"], blocked["reason"]
++    assert math.isclose(blocked["price"], 25864.55)
++
++    passes = base_config(
++        oi_mode=n3.OI_MODE_LADDER,
++        oi_ladder="25800:10:100,25850:200:50",
++        oi_threshold=12.0,
++    )
++    pattern = n3.simulate_patterns(
++        make_candles(rows),
++        passes,
++        track_states=True,
++        ladder_overrides=ladder,
++    )
++    assert len(pattern.signals) == 1, pattern.signals
++    signal = pattern.signals[0]
++    assert signal.side == n3.CE
++    assert math.isclose(signal.entry, 25864.55)
++    assert signal.oi is not None
++    assert signal.oi.ref_strike == 25850.0
++    assert math.isclose(signal.oi.diff, 150.0)
+ 
+ 
+ def test_synthetic_25800_vs_25850_entry_strike_gate_arithmetic():

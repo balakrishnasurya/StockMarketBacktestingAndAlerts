@@ -25,6 +25,7 @@ import logging
 import math
 import threading
 import time
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Sequence
@@ -38,8 +39,10 @@ from nifty_oi import (
     NIFTY50_INSTRUMENT,
     OptionChain,
     at_money_strike,
+    contract_tick_map,
     fetch_expiries,
     fetch_option_chain,
+    fetch_option_contracts,
     infer_strike_step,
     nearest_expiry,
 )
@@ -54,14 +57,20 @@ from nifty_three_phase import (
     PE,
     OI_MODE_LADDER,
     OI_MODE_OFF,
+    OPTION_STAGE_ARMED,
+    OPTION_STAGE_TRIGGER,
     Ladder,
     LadderBuilder,
     Nifty3PConfig,
     OIRow,
+    OptionSelectionConfig,
+    OptionSetup,
     PhaseState,
     Signal,
     Trade,
+    build_option_trade_plan,
     evaluate_oi_gate,
+    option_snapshot_from_chain,
     prepare_candles,
     simulate_patterns,
     simulate_trade_outcomes,
@@ -103,13 +112,6 @@ DEFAULT_OI_BAND = 100.0
 
 DEFAULT_LIVE_OI_THRESHOLD = 12.0
 LIVE_OI_THRESHOLD_OPTIONS = (12.0, 15.0)
-
-TRIGGER_BASIS_INTRABAR = "intrabar"
-TRIGGER_BASIS_CLOSE = "close"
-TRIGGER_BASIS_LABELS = {
-    TRIGGER_BASIS_INTRABAR: "Intrabar (wick break)",
-    TRIGGER_BASIS_CLOSE: "Bar close",
-}
 
 MAX_EVENTS = 80
 MAX_SESSIONS = 60
@@ -205,6 +207,10 @@ _INTRADAY_STATE: dict[str, Any] = {
 _EXPIRY_CACHE: list[str] = []
 _EXPIRY_ERROR_AT: datetime | None = None
 
+# Contract tick metadata per expiry (premium-price units). Fetched once per
+# process because expiries and tick sizes do not change intraday.
+_CHAIN_TICK_CACHE: dict[str, float | None] = {}
+
 _CHAIN_STATE: dict[str, Any] = {
     "chain": None,
     "prev_oi": {},
@@ -232,14 +238,6 @@ def _finite(value: Any, default: float | None = None) -> float | None:
 def _round_or_none(value: Any, digits: int = 2) -> float | None:
     number = _finite(value)
     return None if number is None else round(number, digits)
-
-
-def _normalise_trigger_basis(value: Any) -> str:
-    """Return ``intrabar`` or ``close`` for a trigger-basis request value."""
-    key = str(value or "").strip().lower()
-    if key.startswith("intra") or key in {"wick", "wick break", "1", "true"}:
-        return TRIGGER_BASIS_INTRABAR
-    return TRIGGER_BASIS_CLOSE
 
 
 def _normalise_live_oi_threshold(value: Any) -> float:
@@ -677,6 +675,43 @@ def _chain_error_at() -> datetime | None:
         return _CHAIN_STATE.get("error_at")
 
 
+def _attach_chain_tick(chain: OptionChain) -> None:
+    """Join the contract endpoint's tick size onto a freshly fetched chain.
+
+    Upstox reports the tick in paise; ``fetch_option_contracts`` normalises it
+    to premium-price units. A metadata failure is non-fatal — the selector then
+    falls back to its documented 0.05 NIFTY default and records that provenance
+    in the plan — but it is fetched only once per expiry per process.
+    """
+    expiry = str(getattr(chain, "expiry", "") or "")
+    if not expiry:
+        return
+    with _CACHE_LOCK:
+        cached = _CHAIN_TICK_CACHE.get(expiry, "miss")
+    if cached == "miss":
+        value: float | None = None
+        try:
+            ticks = [
+                float(tick)
+                for tick in contract_tick_map(
+                    fetch_option_contracts(expiry)
+                ).values()
+                if tick and float(tick) > 0
+            ]
+            if ticks:
+                value = max(set(ticks), key=ticks.count)
+        except Exception:  # noqa: BLE001 - metadata is optional, chains are not
+            _LOG.warning(
+                "Option contract metadata fetch failed (%s)", expiry, exc_info=True
+            )
+            value = None
+        with _CACHE_LOCK:
+            _CHAIN_TICK_CACHE[expiry] = value
+        cached = value
+    if cached:
+        chain.tick_size = float(cached)
+
+
 def _fetch_chain(expiry: str | None = None) -> OptionChain | None:
     """Fetch one expiry's chain and keep tick-to-tick OI deltas.
 
@@ -697,6 +732,7 @@ def _fetch_chain(expiry: str | None = None) -> OptionChain | None:
             _CHAIN_STATE["error"] = str(exc)
             _CHAIN_STATE["error_at"] = datetime.now(IST)
         return None
+    _attach_chain_tick(chain)
 
     with _CACHE_LOCK:
         previous = _CHAIN_STATE.get("prev_oi") or {}
@@ -1485,11 +1521,49 @@ def _gate_for_state(
     pe_gate = None
     ce_level = _finite(getattr(state, "ce_level", None))
     pe_level = _finite(getattr(state, "pe_level", None))
-    if int(getattr(state, "ce_state", 0) or 0) in (1, 2) and ce_level is not None:
-        ce_gate = evaluate_oi_gate(CE, ce_level, config, rows)
-    if int(getattr(state, "pe_state", 0) or 0) in (1, 2) and pe_level is not None:
-        pe_gate = evaluate_oi_gate(PE, pe_level, config, rows)
+    # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — once a side is
+    # armed the gate reading resolves the strike from the Phase-2 entry price
+    # (pullback extreme plus the trigger buffer), not from the broken level
+    # (reviewed CE strike was 25,850 vs 25,800 at 13:00 IST). A breakout that
+    # has no entry yet stays on the broken level as pre-entry context.
+    trig_buf = float(getattr(config, "trig_buf", 0.0) or 0.0)
+    ce_entry = ce_level
+    if int(getattr(state, "ce_state", 0) or 0) == 2:
+        ce_pb_high = _finite(getattr(state, "ce_pb_high", None))
+        if ce_pb_high is not None:
+            ce_entry = ce_pb_high + trig_buf
+    pe_entry = pe_level
+    if int(getattr(state, "pe_state", 0) or 0) == 2:
+        pe_pb_low = _finite(getattr(state, "pe_pb_low", None))
+        if pe_pb_low is not None:
+            pe_entry = pe_pb_low - trig_buf
+    if int(getattr(state, "ce_state", 0) or 0) in (1, 2) and ce_entry is not None:
+        ce_gate = evaluate_oi_gate(CE, ce_entry, config, rows)
+    if int(getattr(state, "pe_state", 0) or 0) in (1, 2) and pe_entry is not None:
+        pe_gate = evaluate_oi_gate(PE, pe_entry, config, rows)
     return ce_gate, pe_gate
+
+
+def _last_setup_gate_anchor(
+    side: str, event: dict | None, config: Nifty3PConfig
+) -> float | None:
+    """Strike anchor for a finished setup's last Phase-3 reading.
+
+    Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — once the setup
+    reached an entry (trigger/blocked event) the reading uses that entry price,
+    matching the reviewed rule's Phase-2 entry anchor; expired or invalidated
+    setups never had an entry, so the broken level is the only context left.
+    """
+    if not isinstance(event, dict):
+        return None
+    kind = str(event.get("kind") or "").lower()
+    price = _finite(event.get("price"))
+    if kind in {"trigger", "blocked"}:
+        return price
+    if kind == "armed" and price is not None:
+        trig_buf = float(getattr(config, "trig_buf", 0.0) or 0.0)
+        return price + trig_buf if str(side).upper() == CE else price - trig_buf
+    return _finite(event.get("level"))
 
 
 def _nearest_levels(
@@ -2099,7 +2173,10 @@ def _build_replay(
                 step=local,
             )
         )
-        gate = evaluate_oi_gate(signal.side, signal.level, gate_cfg, rows)
+        # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — the replay
+        # gate resolves the strike from the signal's Phase-2 entry, not the
+        # broken level (reviewed CE strike was 25,850 vs 25,800 at 13:00 IST).
+        gate = evaluate_oi_gate(signal.side, signal.entry, gate_cfg, rows)
         gate_map[signal.signal_idx] = gate
         gate_passed[signal.signal_idx] = bool(gate.passed)
     events = _events_for_states(
@@ -2190,7 +2267,6 @@ def _ladder_overrides_signature(overrides: Any) -> tuple:
 def _pattern_for(
     frame: pd.DataFrame,
     purpose: str,
-    trigger_basis: str = TRIGGER_BASIS_CLOSE,
     *,
     variant: str = TRACK_AUTO,
     revision: int = 0,
@@ -2208,18 +2284,10 @@ def _pattern_for(
     entries; the curated revision bumps on every level edit, so the next poll
     re-runs that track with the new ladder. ``ladder_overrides`` supplies the
     curated ladder for the session being replayed.
-
-    ``trigger_basis`` selects how a Phase-2 trigger is confirmed:
-    ``intrabar`` uses a wick through the pullback level, ``close`` waits for
-    the 5-minute close to clear it. Research/replay keep ``close``; the live
-    desk defaults to ``intrabar`` in the UI because that mirrors the Pine
-    alert behaviour.
     """
-    basis = _normalise_trigger_basis(trigger_basis)
     track = str(variant or TRACK_AUTO).strip().lower()
     key = (
         str(purpose),
-        basis,
         track,
         int(revision or 0),
         _frame_signature(frame),
@@ -2229,22 +2297,16 @@ def _pattern_for(
         hit = _PATTERN_CACHE.get(key)
         if hit is not None:
             return hit
-    entry_timing = (
-        "Intrabar" if basis == TRIGGER_BASIS_INTRABAR else "Bar close"
-    )
     if purpose in {"live", "live-preview"}:
         # ``live-preview`` runs the same cheap configuration over a frame that
-        # also contains the still-forming 5-minute bar (intrabar alerts).
+        # also contains the still-forming 5-minute bar (live early alerts).
         cfg = Nifty3PConfig(
             oi_mode=OI_MODE_OFF,
             respect_build_window=True,
             build_days=1,
-            entry_timing=entry_timing,
         )
     else:
-        # Research/replay keep the same basis switch as the live desk so a
-        # replay can be compared like-for-like with it.
-        cfg = Nifty3PConfig(oi_mode=OI_MODE_OFF, entry_timing=entry_timing)
+        cfg = Nifty3PConfig(oi_mode=OI_MODE_OFF)
     started = time.perf_counter()
     pattern = simulate_patterns(
         frame,
@@ -2320,11 +2382,9 @@ def _empty_live_payload(
     *,
     market_open: bool = False,
     token_found: bool = False,
-    trigger_basis: str = TRIGGER_BASIS_CLOSE,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
     tracks: Any = None,
 ) -> dict:
-    basis = _normalise_trigger_basis(trigger_basis)
     threshold = _normalise_live_oi_threshold(oi_threshold)
     return {
         "ok": False,
@@ -2333,10 +2393,6 @@ def _empty_live_payload(
         "source": "cache",
         "market_open": bool(market_open),
         "token_found": bool(token_found),
-        "trigger": {
-            "basis": basis,
-            "label": TRIGGER_BASIS_LABELS.get(basis, basis),
-        },
         "oi_gate": {
             "threshold": threshold,
             "options": [float(item) for item in LIVE_OI_THRESHOLD_OPTIONS],
@@ -2394,8 +2450,6 @@ def _empty_live_payload(
         "events": [],
         "traces": empty_trace_payload(
             session_date=None,
-            trigger_basis=basis,
-            basis_label=TRIGGER_BASIS_LABELS.get(basis, basis),
             oi_threshold=threshold,
         ),
         "preview": None,
@@ -2416,7 +2470,6 @@ def _preview_engine_params() -> dict:
         "max_break_dist": float(_PREVIEW_ENGINE.max_break_dist),
         "trig_buf": float(_PREVIEW_ENGINE.trig_buf),
         "inval_buf": float(_PREVIEW_ENGINE.inval_buf),
-        "pb_tol": float(_PREVIEW_ENGINE.pb_tol),
         "retest_dist": float(_PREVIEW_ENGINE.retest_dist),
         "require_retest": bool(_PREVIEW_ENGINE.require_retest),
         "max_wait_pb": int(_PREVIEW_ENGINE.max_wait_pb),
@@ -2446,6 +2499,165 @@ def _preview_phase2_raw(state: PhaseState | None) -> dict:
     }
 
 
+def _chart_levels(
+    side: str, trigger: float | None, config: Nifty3PConfig
+) -> tuple[float | None, float | None]:
+    """The pending setup's chart stop/target, mirroring the engine's fixed exit."""
+    price = _finite(trigger)
+    risk = _finite(getattr(config, "stop_pts", None))
+    rr = _finite(getattr(config, "rr_target", None))
+    if price is None or risk is None or risk <= 0.0 or rr is None or rr <= 0.0:
+        return None, None
+    reward = risk * rr
+    if str(side).upper() == CE:
+        return price - risk, price + reward
+    return price + risk, price - reward
+
+
+class _GateView:
+    """Minimal OI-gate view rebuilt from a persisted trace gate snapshot.
+
+    ``build_option_trade_plan`` only needs the gate's mode, availability and
+    verdict; the trace keeps the remaining OI context for display.
+    """
+
+    __slots__ = ("mode", "available", "passed", "ref_strike", "reason")
+
+    def __init__(self, snapshot: Any, mode: str) -> None:
+        gate = snapshot if isinstance(snapshot, dict) else {}
+        self.mode = mode
+        self.available = bool(gate.get("available"))
+        self.passed = bool(gate.get("passed"))
+        self.ref_strike = _finite(gate.get("strike"))
+        self.reason = str(gate.get("reason") or "")
+
+
+def _attach_option_plans(
+    trace_payload: dict,
+    *,
+    chain: Any,
+    session_date: date | None,
+    variant: str,
+    now: datetime,
+    gate_cfg: Nifty3PConfig,
+) -> None:
+    """Attach ARMED/TRIGGER option plans to the freshly built traces.
+
+    Rules (see docs/NIFTY_OPTION_STRIKE_SELECTION_PLAN.md §3/§8):
+
+    * ARMED plans exist only while the setup is still pending *and* its
+      current OI gate passes; the frozen breakout/armed snapshots are never
+      used as a live confirmation.
+    * TRIGGER plans exist only for a trigger whose gate was captured live in
+      this poll. A historical trigger never receives a plan built from a
+      later chain.
+    * The current ARMED draft refreshes on every poll, separately from the
+      first-observed plan. The notifier saves the plan actually delivered.
+      TRIGGER plans retain their existing event-history behavior.
+    """
+    items = trace_payload.get("items")
+    if not isinstance(items, list) or not items:
+        return
+    mode = str(getattr(gate_cfg, "oi_mode", OI_MODE_LADDER) or OI_MODE_LADDER)
+    selection_cfg = OptionSelectionConfig()
+    snapshots: dict[str, Any] = {}
+
+    def snapshot_for(side: str) -> Any:
+        if side not in snapshots:
+            value = None
+            if chain is not None:
+                try:
+                    fetched = getattr(chain, "fetched_at", None)
+                    stamp = fetched.isoformat() if fetched is not None else "unknown"
+                    value = option_snapshot_from_chain(
+                        chain,
+                        side,
+                        session_date=session_date,
+                        snapshot_id=f"{getattr(chain, 'expiry', '')}|{stamp}",
+                    )
+                except Exception:  # noqa: BLE001 - a bad chain must not break traces
+                    _LOG.warning("Option quote snapshot failed", exc_info=True)
+                    value = None
+            snapshots[side] = value
+        return snapshots[side]
+
+    for trace in items:
+        if not isinstance(trace, dict):
+            continue
+        side = str(trace.get("side") or "").upper()
+        if side not in (CE, PE):
+            continue
+        phase2 = trace.get("phase2") or {}
+        outcome = str(phase2.get("outcome") or "pending")
+        setup_id = str(trace.get("id") or "")
+        trigger = _finite(phase2.get("trigger_level"))
+        chart_stop, chart_target = _chart_levels(side, trigger, gate_cfg)
+
+        if outcome == "pending" and isinstance(phase2.get("armed"), dict):
+            current = trace.get("phase3_current")
+            if isinstance(current, dict) and str(current.get("gate") or "") == "PASS":
+                gate = _GateView(current, mode)
+                plan = build_option_trade_plan(
+                    OptionSetup(
+                        setup_id=setup_id,
+                        side=side,
+                        stage=OPTION_STAGE_ARMED,
+                        trigger=trigger,
+                        session=str(trace.get("date") or ""),
+                        variant=variant,
+                        chart_stop=chart_stop,
+                        chart_target=chart_target,
+                        active=True,
+                        gate_source=str(current.get("source") or "none"),
+                        gate_snapshot_id=(
+                            f"{setup_id}|armed|{current.get('observed_at') or ''}"
+                        ),
+                        oi_reference_strike=gate.ref_strike,
+                    ),
+                    gate,
+                    snapshot_for(side),
+                    gate_cfg,
+                    selection_cfg,
+                    now,
+                )
+                trace["option_plan_armed"] = plan.to_dict()
+                trace["option_plan_armed_current"] = plan.to_dict()
+
+        gate_snapshot = trace.get("phase3")
+        if (
+            outcome == "triggered"
+            and isinstance(gate_snapshot, dict)
+            and str(gate_snapshot.get("gate") or "") == "PASS"
+            and str(gate_snapshot.get("source") or "") == "live"
+        ):
+            gate = _GateView(gate_snapshot, mode)
+            paper = trace.get("paper") or {}
+            plan = build_option_trade_plan(
+                OptionSetup(
+                    setup_id=setup_id,
+                    side=side,
+                    stage=OPTION_STAGE_TRIGGER,
+                    trigger=trigger,
+                    session=str(trace.get("date") or ""),
+                    variant=variant,
+                    chart_stop=_finite(paper.get("stop")) or chart_stop,
+                    chart_target=_finite(paper.get("target")) or chart_target,
+                    active=True,
+                    gate_source=str(gate_snapshot.get("source") or "none"),
+                    gate_snapshot_id=(
+                        f"{setup_id}|trigger|{gate_snapshot.get('observed_at') or ''}"
+                    ),
+                    oi_reference_strike=gate.ref_strike,
+                ),
+                gate,
+                snapshot_for(side),
+                gate_cfg,
+                selection_cfg,
+                now,
+            )
+            trace["option_plan_trigger"] = plan.to_dict()
+
+
 def _build_track_preview(
     *,
     frame: pd.DataFrame,
@@ -2453,13 +2665,13 @@ def _build_track_preview(
     last_date: date | None,
     ladder: Ladder | None,
     variant: str,
-    trigger_basis: str,
     revision: int,
     ladder_overrides: Any,
     gate_rows: Sequence[OIRow],
     gate_cfg: Nifty3PConfig,
     forming: dict,
     now: datetime,
+    chain: Any = None,
 ) -> dict | None:
     """Run the Phase-2 machine on the forming bar for intrabar early alerts.
 
@@ -2474,7 +2686,6 @@ def _build_track_preview(
         preview_pattern, build_ms = _pattern_for(
             frame,
             "live-preview",
-            trigger_basis,
             variant=variant,
             revision=int(revision or 0),
             ladder_overrides=ladder_overrides,
@@ -2504,14 +2715,7 @@ def _build_track_preview(
     trades_today: list[Trade] = []
     if signals_today:
         try:
-            cfg = Nifty3PConfig(
-                oi_mode=OI_MODE_OFF,
-                entry_timing=(
-                    "Intrabar"
-                    if _normalise_trigger_basis(trigger_basis) == TRIGGER_BASIS_INTRABAR
-                    else "Bar close"
-                ),
-            )
+            cfg = Nifty3PConfig(oi_mode=OI_MODE_OFF)
             trades_today = simulate_trade_outcomes(signals_today, frame, cfg)
         except Exception:  # noqa: BLE001
             _LOG.warning("Intrabar preview trade simulation failed", exc_info=True)
@@ -2535,10 +2739,6 @@ def _build_track_preview(
 
     trace_payload = empty_trace_payload(
         session_date=last_date,
-        trigger_basis=trigger_basis,
-        basis_label=TRIGGER_BASIS_LABELS.get(
-            _normalise_trigger_basis(trigger_basis), trigger_basis
-        ),
         oi_threshold=float(getattr(gate_cfg, "oi_threshold", 0.0) or 0.0),
         variant=variant,
     )
@@ -2549,14 +2749,13 @@ def _build_track_preview(
             bars_session,
             ladder,
             session_date=last_date,
-            trigger_basis=trigger_basis,
             gate_rows=gate_rows,
             gate_cfg=gate_cfg,
             signals=signals_today,
             trades=trades_today,
             start_local=int(session_start),
             latest_local=forming_index,
-            trig_buf=float(getattr(gate_cfg, "trig_buf", 1.0)),
+            trig_buf=float(getattr(gate_cfg, "trig_buf", 0.0)),
             variant=variant,
         )
         built_ids = {
@@ -2564,15 +2763,20 @@ def _build_track_preview(
             for item in trace_payload.get("items") or []
             if isinstance(item, dict)
         }
-        trace_payload["basis_label"] = TRIGGER_BASIS_LABELS.get(
-            _normalise_trigger_basis(trigger_basis), trigger_basis
-        )
         trace_payload["oi_threshold"] = float(
             getattr(gate_cfg, "oi_threshold", 0.0) or 0.0
         )
         # Inherit the already-frozen breakout/armed OI snapshots from the
         # session store so the early alert can compare "at breakout" with
         # "now" even though this preview run just captured both.
+        _attach_option_plans(
+            trace_payload,
+            chain=chain,
+            session_date=last_date,
+            variant=variant,
+            now=now,
+            gate_cfg=gate_cfg,
+        )
         trace_payload = merge_live_traces(
             trace_payload, persist=False, variant=variant
         )
@@ -2652,7 +2856,6 @@ def _build_track_preview(
 
 def live_payload(
     force: bool = False,
-    trigger_basis: str = TRIGGER_BASIS_CLOSE,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
     tracks: Any = None,
     *,
@@ -2662,25 +2865,22 @@ def live_payload(
 
     Args:
         force: force a network refresh even outside market hours.
-        trigger_basis: ``intrabar`` (wick break) or ``close`` (5-minute close).
         oi_threshold: live Phase-3 OI diff threshold in lakh contracts
             (12 or 15; default 12).
         tracks: enabled Phase-1 tracks (``auto`` / ``curated``); defaults to
             ``settings.nifty_level_tracks``.
         preview: also evaluate the still-forming 5-minute bar and return the
-            intrabar Phase-2 preview under ``preview`` (used by the notifier
-            for early alerts; the chatty UI path leaves it off).
+            Phase-2 preview under ``preview`` (used by the notifier for live
+            alerts; the chatty UI path leaves it off).
 
     Never raises; failures are reported as ``{"ok": False, "error": ...}`` with
     the rest of the shape intact.
     """
-    basis = _normalise_trigger_basis(trigger_basis)
     threshold = _normalise_live_oi_threshold(oi_threshold)
     try:
         return _json_safe(
             _live_payload(
                 bool(force),
-                basis,
                 threshold,
                 tracks=tracks,
                 preview_enabled=bool(preview),
@@ -2692,7 +2892,6 @@ def live_payload(
             f"{type(exc).__name__}: {exc}",
             market_open=_market_open(),
             token_found=token_status() == "found",
-            trigger_basis=basis,
             oi_threshold=threshold,
             tracks=tracks,
         )
@@ -2701,13 +2900,11 @@ def live_payload(
 
 def _live_payload(
     force: bool,
-    trigger_basis: str = TRIGGER_BASIS_CLOSE,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
     *,
     tracks: Any = None,
     preview_enabled: bool = False,
 ) -> dict:
-    basis = _normalise_trigger_basis(trigger_basis)
     threshold = _normalise_live_oi_threshold(oi_threshold)
     now = datetime.now(IST)
     market_open = _market_open(now)
@@ -2739,7 +2936,6 @@ def _live_payload(
             "No NIFTY candle cache or option-chain snapshot is available yet.",
             market_open=market_open,
             token_found=token_found,
-            trigger_basis=basis,
             oi_threshold=threshold,
             tracks=tracks,
         )
@@ -2876,7 +3072,6 @@ def _live_payload(
             pattern, build_ms = _pattern_for(
                 closed_frame,
                 "live",
-                basis,
                 variant=variant,
                 revision=revision,
                 ladder_overrides=overrides,
@@ -2895,14 +3090,7 @@ def _live_payload(
                     trades_today = simulate_trade_outcomes(
                         signals_today,
                         closed_frame,
-                        Nifty3PConfig(
-                            oi_mode=OI_MODE_OFF,
-                            entry_timing=(
-                                "Intrabar"
-                                if basis == TRIGGER_BASIS_INTRABAR
-                                else "Bar close"
-                            ),
-                        ),
+                        Nifty3PConfig(oi_mode=OI_MODE_OFF),
                     )
                 except Exception:  # noqa: BLE001
                     _LOG.warning("Live trade simulation failed", exc_info=True)
@@ -3066,13 +3254,13 @@ def _live_payload(
         # last level. Evaluate the same live ladder against it and mark the
         # payload as a "last setup" reading.
         if ce_gate is None:
-            ce_level = _finite(last_phase2_events.get(CE, {}).get("level"))
-            if ce_level is not None and gate_rows:
-                ce_gate = evaluate_oi_gate(CE, ce_level, gate_cfg, gate_rows)
+            ce_anchor = _last_setup_gate_anchor(CE, last_phase2_events.get(CE), gate_cfg)
+            if ce_anchor is not None and gate_rows:
+                ce_gate = evaluate_oi_gate(CE, ce_anchor, gate_cfg, gate_rows)
         if pe_gate is None:
-            pe_level = _finite(last_phase2_events.get(PE, {}).get("level"))
-            if pe_level is not None and gate_rows:
-                pe_gate = evaluate_oi_gate(PE, pe_level, gate_cfg, gate_rows)
+            pe_anchor = _last_setup_gate_anchor(PE, last_phase2_events.get(PE), gate_cfg)
+            if pe_anchor is not None and gate_rows:
+                pe_gate = evaluate_oi_gate(PE, pe_anchor, gate_cfg, gate_rows)
 
         # ``build_ms`` is reported per session so the figure does not grow with
         # the length of the local cache.
@@ -3110,13 +3298,13 @@ def _live_payload(
                 last_date=last_date,
                 ladder=data["ladder"],
                 variant=variant,
-                trigger_basis=basis,
                 revision=int(data.get("preview_revision") or 0),
                 ladder_overrides=data.get("preview_overrides"),
                 gate_rows=gate_rows,
                 gate_cfg=gate_cfg,
                 forming=forming,
                 now=now,
+                chain=chain,
             )
 
         # A compact live-gate snapshot gives Phase 3 its own log section even
@@ -3181,7 +3369,6 @@ def _live_payload(
         )
         preview_payload = {
             "ok": bool(forming is not None and preview_tracks),
-            "basis": basis,
             "session_date": last_date.isoformat() if last_date else None,
             "forming": forming,
             "observed_at": _iso(now),
@@ -3200,8 +3387,6 @@ def _live_payload(
         bars_session = data["bars_session"]
         trace_payload = empty_trace_payload(
             session_date=last_date,
-            trigger_basis=basis,
-            basis_label=TRIGGER_BASIS_LABELS.get(basis, basis),
             oi_threshold=threshold,
             variant=variant,
         )
@@ -3211,23 +3396,29 @@ def _live_payload(
                 bars_session,
                 data["ladder"],
                 session_date=last_date,
-                trigger_basis=basis,
                 gate_rows=gate_rows,
                 gate_cfg=gate_cfg,
                 signals=data["signals"],
                 trades=data["trades"],
                 start_local=data["session_start"],
                 latest_local=len(bars_session) - 1,
-                trig_buf=float(getattr(gate_cfg, "trig_buf", 1.0)),
+                trig_buf=float(getattr(gate_cfg, "trig_buf", 0.0)),
                 variant=variant,
             )
-            trace_payload["basis_label"] = TRIGGER_BASIS_LABELS.get(basis, basis)
             trace_payload["oi_threshold"] = threshold
             trace_payload["data_source"] = frame_source
             persist_traces = frame_source == "live" or (
                 last_date is not None
                 and last_date == now.date()
                 and bool(len(bars_session))
+            )
+            _attach_option_plans(
+                trace_payload,
+                chain=chain,
+                session_date=last_date,
+                variant=variant,
+                now=now,
+                gate_cfg=gate_cfg,
             )
             trace_payload = merge_live_traces(
                 trace_payload,
@@ -3254,8 +3445,6 @@ def _live_payload(
     )
     traces_payload = empty_trace_payload(
         session_date=last_date,
-        trigger_basis=basis,
-        basis_label=TRIGGER_BASIS_LABELS.get(basis, basis),
         oi_threshold=threshold,
         variant="combined",
     )
@@ -3410,10 +3599,6 @@ def _live_payload(
         "source": source,
         "market_open": bool(market_open),
         "token_found": bool(token_found),
-        "trigger": {
-            "basis": basis,
-            "label": TRIGGER_BASIS_LABELS.get(basis, basis),
-        },
         "oi_gate": {
             "threshold": threshold,
             "options": [float(item) for item in LIVE_OI_THRESHOLD_OPTIONS],
@@ -3603,11 +3788,9 @@ def _replay_error(
     scenario: str,
     options: dict,
     *,
-    trigger_basis: str = TRIGGER_BASIS_CLOSE,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
     tracks: Any = None,
 ) -> dict:
-    basis = _normalise_trigger_basis(trigger_basis)
     threshold = _normalise_live_oi_threshold(oi_threshold)
     enabled = _replay_tracks(tracks)
     return {
@@ -3617,10 +3800,6 @@ def _replay_error(
         "session_label": None,
         "character": character,
         "scenario": scenario,
-        "trigger": {
-            "basis": basis,
-            "label": TRIGGER_BASIS_LABELS.get(basis, basis),
-        },
         "oi_gate": {
             "threshold": threshold,
             "options": [float(item) for item in LIVE_OI_THRESHOLD_OPTIONS],
@@ -3633,8 +3812,6 @@ def _replay_error(
         "steps": [],
         "summary": {"trades": 0, "realized_r": 0.0, "bars": 0},
         "traces": empty_trace_payload(
-            trigger_basis=basis,
-            basis_label=TRIGGER_BASIS_LABELS.get(basis, basis),
             oi_threshold=threshold,
         ),
         "options": {"ok": False, **options},
@@ -3706,7 +3883,6 @@ def _cached_replay_build(
     scenario_key: str,
     threshold: float,
     band: float,
-    basis: str,
     variant: str,
     revision: int,
     overrides: Any,
@@ -3719,7 +3895,6 @@ def _cached_replay_build(
         str(scenario_key),
         round(float(threshold), 2),
         round(float(band), 2),
-        str(basis),
         str(variant),
         int(revision or 0),
         _ladder_overrides_signature(overrides),
@@ -3751,17 +3926,16 @@ def replay_payload(
     character: str = "all",
     scenario: str = "mixed",
     *,
-    trigger_basis: str = TRIGGER_BASIS_CLOSE,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
     tracks: Any = None,
 ) -> dict:
     """Bar-by-bar replay payload for one session.
 
     Mirrors the live desk's Phase-1/2/3 configuration: ``tracks`` selects the
-    Phase-1 ladders (curated edits for the replayed session are honoured),
-    ``trigger_basis`` selects Intrabar vs Bar close and ``oi_threshold`` the
-    Phase-3 OI gate. ``steps`` always has one entry per bar in ``bars``; the
-    client appends ``bars[: i + 1]`` to the chart as the replay advances.
+    Phase-1 ladders (curated edits for the replayed session are honoured) and
+    ``oi_threshold`` the Phase-3 OI gate. ``steps`` always has one entry per bar
+    in ``bars``; the client appends ``bars[: i + 1]`` to the chart as the replay
+    advances.
     """
     try:
         return _json_safe(
@@ -3769,7 +3943,6 @@ def replay_payload(
                 session_date,
                 character,
                 scenario,
-                trigger_basis=trigger_basis,
                 oi_threshold=oi_threshold,
                 tracks=tracks,
             )
@@ -3794,7 +3967,6 @@ def replay_payload(
             character_id,
             scenario_id,
             options,
-            trigger_basis=trigger_basis,
             oi_threshold=oi_threshold,
             tracks=tracks,
         )
@@ -3806,19 +3978,16 @@ def _replay_payload(
     character: str,
     scenario: str,
     *,
-    trigger_basis: str = TRIGGER_BASIS_CLOSE,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
     tracks: Any = None,
 ) -> dict:
     character_id = _normalise_character(character)
     scenario_id, scenario_key = _normalise_scenario(scenario)
-    basis = _normalise_trigger_basis(trigger_basis)
     threshold = _normalise_live_oi_threshold(oi_threshold)
     enabled_tracks = _replay_tracks(tracks)
     frame, data_source = _replay_frame()
     options = _options_payload(frame, data_source)
     error_kwargs = {
-        "trigger_basis": basis,
         "oi_threshold": threshold,
         "tracks": enabled_tracks,
     }
@@ -3868,10 +4037,7 @@ def _replay_payload(
 
     band = DEFAULT_OI_BAND
     auto_ladder = _auto_ladder_for(frame, day)
-    entry_timing = (
-        "Intrabar" if basis == TRIGGER_BASIS_INTRABAR else "Bar close"
-    )
-    cfg = Nifty3PConfig(oi_mode=OI_MODE_OFF, entry_timing=entry_timing)
+    cfg = Nifty3PConfig(oi_mode=OI_MODE_OFF)
     track_data: dict[str, dict] = {}
     for variant in enabled_tracks:
         overrides = None
@@ -3898,7 +4064,6 @@ def _replay_payload(
             pattern, pattern_ms = _pattern_for(
                 frame,
                 "replay",
-                basis,
                 variant=variant,
                 revision=revision,
                 ladder_overrides=overrides,
@@ -3914,7 +4079,6 @@ def _replay_payload(
             scenario_key,
             threshold,
             band,
-            basis,
             variant,
             revision,
             overrides,
@@ -4057,15 +4221,16 @@ def _replay_payload(
             ce_gate, pe_gate = _gate_for_state(state, rows, gate_cfg, price)
             # The state machine resets after a trigger/expiry. Mirror the live
             # desk: keep the last setup visible in Phase 2 and evaluate the OI
-            # gate against its level with the OI ladder of this replay bar.
+            # gate against its Phase-2 entry (or its broken level when the setup
+            # never reached an entry) with the OI ladder of this replay bar.
             if ce_gate is None and rows:
-                ce_level = _finite(last_events.get(CE, {}).get("level"))
-                if ce_level is not None:
-                    ce_gate = evaluate_oi_gate(CE, ce_level, gate_cfg, rows)
+                ce_anchor = _last_setup_gate_anchor(CE, last_events.get(CE), gate_cfg)
+                if ce_anchor is not None:
+                    ce_gate = evaluate_oi_gate(CE, ce_anchor, gate_cfg, rows)
             if pe_gate is None and rows:
-                pe_level = _finite(last_events.get(PE, {}).get("level"))
-                if pe_level is not None:
-                    pe_gate = evaluate_oi_gate(PE, pe_level, gate_cfg, rows)
+                pe_anchor = _last_setup_gate_anchor(PE, last_events.get(PE), gate_cfg)
+                if pe_anchor is not None:
+                    pe_gate = evaluate_oi_gate(PE, pe_anchor, gate_cfg, rows)
             phases = _phases_payload(
                 ladder,
                 state,
@@ -4174,17 +4339,15 @@ def _replay_payload(
             session,
             context["data"]["ladder"],
             session_date=day,
-            trigger_basis=basis,
             gate_map=built["gate_map"],
+            gate_cfg=replace(cfg, oi_threshold=threshold),
             signals=built["signals"],
             trades=built["trades"],
             start_local=built["start"],
             latest_local=bar_count - 1,
-            trig_buf=1.0,
+            trig_buf=0.0,
             variant=variant,
         )
-        trace_payload["basis_label"] = TRIGGER_BASIS_LABELS.get(basis, basis)
-        trace_payload["trigger_basis"] = basis
         trace_payload["oi_threshold"] = float(threshold)
         trace_payload["data_source"] = "replay"
         track_traces[variant] = trace_payload
@@ -4199,8 +4362,6 @@ def _replay_payload(
     )
     traces_payload = empty_trace_payload(
         session_date=day,
-        trigger_basis=basis,
-        basis_label=TRIGGER_BASIS_LABELS.get(basis, basis),
         oi_threshold=threshold,
         variant="combined",
     )
@@ -4261,10 +4422,6 @@ def _replay_payload(
         "character": character_id,
         "scenario": scenario_id,
         "data_source": data_source,
-        "trigger": {
-            "basis": basis,
-            "label": TRIGGER_BASIS_LABELS.get(basis, basis),
-        },
         "oi_gate": {
             "threshold": threshold,
             "options": [float(item) for item in LIVE_OI_THRESHOLD_OPTIONS],

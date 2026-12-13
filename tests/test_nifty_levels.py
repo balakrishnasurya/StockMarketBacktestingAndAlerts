@@ -296,7 +296,6 @@ def pattern_config() -> n3.Nifty3PConfig:
         show_aux=False,
         enable_snap=False,
         oi_mode=n3.OI_MODE_OFF,
-        entry_timing="Bar close",
     )
 
 

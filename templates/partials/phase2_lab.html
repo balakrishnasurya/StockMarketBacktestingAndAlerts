@@ -1,183 +1,355 @@
 <section class="page phase2-lab {{ 'is-active' if active == 'phase2_lab' else '' }}" id="page-phase2_lab" data-page="phase2_lab">
-  <header class="page-head lab-heading">
-    <div>
-      <h1 class="page-title">Phase 2 Lab</h1>
-      <p class="page-sub">Put a chart moment on trial: ask what should happen, see what the code assumes, then judge its response.</p>
+  <header class="lab-hero">
+    <div class="lab-hero-brand">
+      <span class="lab-hero-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+      </span>
+      <div class="lab-hero-copy">
+        <h1 class="page-title">Phase 2 Lab</h1>
+        <p class="page-sub">Put a chart moment on trial: ask what should happen, see what the code assumes, then judge its response.</p>
+      </div>
     </div>
-    <div class="page-actions">
-      <button class="btn btn-sm" id="labEditToggle" type="button" aria-expanded="false" aria-controls="labEditorPanel">Edit case</button>
-      <button class="btn btn-sm" id="labCodeToggle" type="button" aria-expanded="false" aria-controls="labCodePanel">View strategy code</button>
-      <a class="btn btn-sm" href="/api/phase2-lab/export.xlsx" id="labExport">Export log</a>
+    <div class="page-actions lab-hero-actions">
+      <button class="lab-action" id="labEditToggle" type="button" aria-expanded="false" aria-controls="labEditorPanel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg><span>Edit Case</span></button>
+      <button class="lab-action" id="labCodeToggle" type="button" aria-expanded="false" aria-controls="labCodePanel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg><span>View Strategy Code</span></button>
+      <a class="lab-action" href="/api/phase2-lab/export.xlsx" id="labExport"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg><span>Export Log</span></a>
     </div>
   </header>
 
   <div class="lab-engine-banner" id="labEngineBanner" role="status" hidden>
     <strong id="labEngineTitle">Restart required</strong>
     <span id="labEngineText"></span>
-    <button class="btn btn-sm" id="labEngineRefresh" type="button">Refresh engine status</button>
+    <button class="lab-action lab-action-quiet" id="labEngineRefresh" type="button">Refresh engine status</button>
   </div>
 
-  <div class="lab-disclaimer" role="note">
-    <strong>Lab evidence only.</strong> This run uses manual levels and bypasses live OI and spot filters. It does not recover historical OI or exact intrabar ordering. Test the notifier path and paper/replay observations separately before relying on a rule in live alerts.
+  <div class="lab-evidence-banner" id="labDisclaimer" role="note">
+    <svg class="lab-evidence-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+    <p><strong>Lab evidence only.</strong> This run uses manual levels and bypasses live OI/spot filters. Test the notifier path separately.</p>
+    <button class="lab-evidence-close" id="labDisclaimerClose" type="button" aria-label="Dismiss lab evidence notice">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+    </button>
   </div>
 
   <div class="lab-workspace" id="labWorkspace">
-    <section class="lab-panel lab-playback" aria-labelledby="labPlaybackTitle">
-      <div class="lab-panel-head">
-        <div><h2 id="labPlaybackTitle">The setup under review</h2><p id="labRunSummary">Run the case to hear the engine's answer.</p></div>
-        <span class="lab-chip" id="labMatch">—</span>
-      </div>
-      <div class="lab-case-toolbar">
-        <div class="lab-field lab-case-field"><span id="labCasePickerLabel">Case</span>
-          <details class="lab-case-picker" id="labCasePicker">
-            <summary aria-labelledby="labCasePickerLabel labCaseSelectedNumber labCaseSelectedTitle labCaseSelectedRevision labCaseStatus">
-              <span class="lab-case-selected-number" id="labCaseSelectedNumber">—</span>
-              <span class="lab-case-selected-title" id="labCaseSelectedTitle">Loading cases…</span>
-              <span class="lab-case-selected-revision" id="labCaseSelectedRevision"></span>
-              <span class="lab-chip" id="labCaseStatus">Unreviewed</span>
-              <span class="lab-case-chevron" aria-hidden="true">⌄</span>
-            </summary>
-            <div class="lab-case-menu">
-              <div class="lab-case-menu-head"><input class="input" id="labCaseSearch" type="search" aria-label="Find a case" placeholder="Find a case or verdict…" autocomplete="off"><span id="labCaseCount"></span></div>
-              <div class="lab-case-options" id="labCaseOptions" role="group" aria-label="Phase 2 test cases"></div>
+    <div class="lab-col lab-col-left">
+      <section class="lab-panel lab-playback" aria-labelledby="labPlaybackTitle">
+        <div class="lab-setup">
+          <div class="lab-panel-head lab-setup-head">
+            <div class="lab-setup-titles">
+              <h2 id="labPlaybackTitle">The setup under review</h2>
+              <p class="lab-run-summary" id="labRunSummary">Run the case to hear the engine's answer.</p>
             </div>
-          </details>
-        </div>
-        <button class="btn btn-primary btn-sm" id="labRunCase" type="button">Run current code</button>
-        <label class="lab-field lab-fix-field">Fix status
-          <select class="input" id="labFixStatus" aria-label="Fix status for this case">
-            <option value="">Save a verdict first</option>
-          </select>
-        </label>
-        <button class="btn btn-sm" id="labPromptPreview" type="button" disabled>Copy agent prompt</button>
-      </div>
-      <p class="lab-fix-meta" id="labFixMeta">The fix status is separate from the verdict.</p>
-      <div class="lab-dialogue" aria-label="Tester and strategy conversation">
-        <div class="lab-dialogue-turn"><span class="lab-speaker">Tester asks</span><p class="lab-case-question" id="labCaseQuestion"></p></div>
-        <div class="lab-dialogue-turn"><span class="lab-speaker">Strategy replies · current code</span><p id="labCaseAssumption"></p></div>
-        <div class="lab-dialogue-turn is-challenge"><span class="lab-speaker">Tester follows up</span><p id="labCaseChallenge"></p></div>
-      </div>
-      <div class="lab-candle-guide" aria-label="Case candles by chart time">
-        <span class="lab-guide-heading" id="labCaseFocus">Chart candle times (IST)</span>
-        <div class="lab-guide-list" id="labCaseTimeline"></div>
-      </div>
-      <div class="lab-chart" id="labChart" role="figure" aria-label="Phase 2 case candlestick chart"></div>
-      <div class="lab-chart-legend" id="labChartLegend" aria-label="Chart levels"></div>
-      <div class="lab-controls">
-        <button class="btn btn-sm" id="labPrev" type="button" aria-label="Previous candle">◀</button>
-        <button class="btn btn-primary btn-sm" id="labPlay" type="button">Play</button>
-        <button class="btn btn-sm" id="labNext" type="button" aria-label="Next candle">▶</button>
-        <label class="lab-speed">Replay pace
-          <select class="input" id="labReplaySpeed" aria-label="Playback gap between candles">
-            <option value="6">6 seconds</option>
-            <option value="12" selected>12 seconds</option>
-            <option value="20">20 seconds</option>
-            <option value="300">5 minutes (real time)</option>
-          </select>
-        </label>
-        <input id="labScrub" type="range" min="0" max="0" value="0" aria-label="Candle position">
-        <span id="labPosition">—</span>
-      </div>
+            <span class="lab-chip lab-match" id="labMatch">—</span>
+          </div>
 
-      <div class="lab-compare-bar" id="labCompareBar">
-        <label class="lab-field">Baseline run
-          <select class="input" id="labBaselineSelect" aria-label="Choose a baseline run to compare">
-            <option value="">Run this case at least twice</option>
-          </select>
-        </label>
-        <button class="btn btn-sm" id="labCompareRun" type="button" disabled>Compare selected baseline</button>
-        <span class="lab-chip" id="labCompareBadge">No comparison</span>
-      </div>
-      <div class="lab-compare-panel" id="labComparePanel" hidden>
+          <div class="lab-case-toolbar">
+            <div class="lab-field lab-case-field">
+              <span class="lab-field-label" id="labCasePickerLabel">Case</span>
+              <details class="lab-case-picker" id="labCasePicker">
+                <summary aria-labelledby="labCasePickerLabel labCaseSelectedNumber labCaseSelectedTitle labCaseSelectedRevision labCaseStatus">
+                  <span class="lab-case-selected-number" id="labCaseSelectedNumber">—</span>
+                  <span class="lab-case-selected-title" id="labCaseSelectedTitle">Loading cases…</span>
+                  <span class="lab-case-selected-revision" id="labCaseSelectedRevision"></span>
+                  <span class="lab-chip" id="labCaseStatus">Unreviewed</span>
+                  <span class="lab-case-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span>
+                </summary>
+                <div class="lab-case-menu">
+                  <div class="lab-case-menu-head"><input class="input" id="labCaseSearch" type="search" aria-label="Find a case" placeholder="Find a case or verdict…" autocomplete="off"><span id="labCaseCount"></span></div>
+                  <div class="lab-case-options" id="labCaseOptions" role="group" aria-label="Phase 2 test cases"></div>
+                </div>
+              </details>
+            </div>
+            <button class="lab-action lab-run-btn" id="labRunCase" type="button"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg><span>Run Code</span></button>
+            <label class="lab-field lab-fix-field">
+              <span class="lab-field-label">Fix status:</span>
+              <span class="lab-select-wrap"><select class="lab-select" id="labFixStatus" aria-label="Fix status for this case">
+                <option value="">Save a verdict first</option>
+              </select><svg class="lab-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></span>
+            </label>
+            <button class="lab-action" id="labPromptPreview" type="button" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy Agent Prompt</span></button>
+          </div>
+          <p class="lab-fix-meta" id="labFixMeta">The fix status is separate from the verdict.</p>
+        </div>
+
+        <div class="lab-qa">
+          <h3 class="lab-qa-title">Tester Q&amp;A</h3>
+          <div class="lab-dialogue" aria-label="Tester and strategy conversation">
+            <article class="lab-dialogue-turn is-tester"><span class="lab-speaker">Tester asks</span><p class="lab-case-question" id="labCaseQuestion"></p></article>
+            <article class="lab-dialogue-turn is-strategy"><span class="lab-speaker">Strategy replies - current code</span><p id="labCaseAssumption"></p></article>
+            <article class="lab-dialogue-turn is-challenge"><span class="lab-speaker">Tester follows up</span><p id="labCaseChallenge"></p></article>
+          </div>
+        </div>
+
+        <div class="lab-candle-guide" aria-label="Case candles by chart time">
+          <span class="lab-guide-heading" id="labCaseFocus">Focus Candle on Chart: times mark candle starts</span>
+          <div class="lab-guide-list" id="labCaseTimeline"></div>
+        </div>
+
+        <div class="lab-chart-card">
+          <div class="lab-chart-wrap">
+            <div class="lab-chart-grid" id="labChartGrid" aria-hidden="true"></div>
+            <div class="lab-chart" id="labChart" role="figure" aria-label="Phase 2 case candlestick chart"></div>
+            <div class="lab-chart-annot" id="labChartAnnot" aria-hidden="true"></div>
+          </div>
+          <div class="lab-chart-legend" id="labChartLegend" aria-label="Chart levels and markers"></div>
+        </div>
+
+        <div class="lab-controls">
+          <button class="lab-play-btn" id="labPlay" type="button" aria-label="Play replay" aria-pressed="false">
+            <svg class="lab-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg>
+            <svg class="lab-icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>
+          </button>
+          <label class="lab-speed">
+            <span class="lab-select-wrap"><select class="lab-select lab-speed-select" id="labReplaySpeed" aria-label="Playback gap between candles">
+              <option value="6">6 seconds</option>
+              <option value="12" selected>12 seconds</option>
+              <option value="20">20 seconds</option>
+              <option value="300">5 minutes</option>
+            </select><svg class="lab-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></span>
+          </label>
+          <input class="lab-scrub" id="labScrub" type="range" min="0" max="0" value="0" aria-label="Candle position">
+          <span class="lab-step-label" id="labPosition">—</span>
+          <span class="lab-step-buttons">
+            <button class="lab-icon-btn" id="labPrev" type="button" aria-label="Previous candle">◀</button>
+            <button class="lab-icon-btn" id="labNext" type="button" aria-label="Next candle">▶</button>
+          </span>
+        </div>
+      </section>
+
+      <section class="lab-panel lab-editor" id="labEditorPanel" aria-labelledby="labEditTitle" hidden>
+        <div class="lab-panel-head">
+          <div><h2 id="labEditTitle">Setup case</h2><p>Starter outcomes are suggestions until you review them.</p></div>
+        </div>
+        <button class="lab-action lab-action-quiet" id="labNewCase" type="button">Duplicate as new case</button>
+        <div class="lab-fields-two">
+          <label class="lab-field">Title <input class="input" id="labTitle" maxlength="120"></label>
+          <label class="lab-field">Side
+            <select class="input" id="labSide"><option value="CE">CE</option><option value="PE">PE</option><option value="BOTH">Both</option></select>
+          </label>
+        </div>
+        <label class="lab-field">What are we testing? <textarea class="input" id="labQuestion" rows="2" maxlength="500"></textarea></label>
+        <div class="lab-fields-two">
+          <label class="lab-field">Rule area <select class="input" id="labRule"></select></label>
+        </div>
+        <p class="lab-code" id="labRuleCode" aria-live="polite"></p>
+        <label class="lab-field">Manual levels, comma separated <input class="input" id="labLevels" inputmode="decimal" placeholder="100, 105"></label>
+        <details class="lab-advanced">
+          <summary>Phase 2 settings</summary>
+          <p>Only values changed from the engine defaults are saved with this case.</p>
+          <div class="lab-settings" id="labSettings"></div>
+        </details>
+
+        <div class="lab-section-head">
+          <div><h3>Five-minute candles</h3><p>Expected events are your proposed answer for each bar. Leave a cell empty for no event.</p></div>
+          <button type="button" class="lab-action lab-action-quiet" id="labAddBar">Add candle</button>
+        </div>
+        <div class="lab-table-scroll">
+          <table class="lab-candle-table" aria-label="Editable scenario candles">
+            <thead><tr><th>#</th><th>IST date &amp; time</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Expected CE</th><th>Expected PE</th><th></th></tr></thead>
+            <tbody id="labBarRows"></tbody>
+          </table>
+        </div>
+        <div class="lab-actions">
+          <button type="button" class="btn btn-primary" id="labSaveRun">Save and run</button>
+          <button type="button" class="btn" id="labSave">Save case</button>
+          <span id="labEditHint" role="status"></span>
+        </div>
+      </section>
+    </div>
+
+    <div class="lab-col lab-col-right">
+      <section class="lab-panel lab-compare-panel" id="labComparePanel" aria-labelledby="labCompareTitle">
         <div class="lab-compare-head">
-          <div><h3>Before → Now on the same candles</h3><p id="labCompareSummary"></p></div>
-          <button class="btn btn-sm" id="labCompareClose" type="button">Hide comparison</button>
+          <h2 id="labCompareTitle">Before <span class="lab-arrow">→</span> Now Comparison &amp; Verdict</h2>
+        </div>
+        <div class="lab-baseline-row">
+          <span class="lab-baseline-label">Baseline:</span>
+          <span class="lab-select-wrap lab-baseline-wrap"><select class="lab-select" id="labBaselineSelect" aria-label="Choose a baseline run to compare">
+            <option value="">Run this case at least twice</option>
+          </select><svg class="lab-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></span>
+          <button class="lab-action" id="labCompareRun" type="button" disabled>Compare Selected</button>
+          <span class="lab-chip lab-chip-soft" id="labCompareBadge">No comparison</span>
+          <button class="lab-action lab-action-quiet lab-compare-close" id="labCompareClose" type="button">Hide comparison</button>
         </div>
         <div class="lab-compare-cards" id="labCompareCards"></div>
-        <div class="lab-table-scroll">
+        <div class="lab-table-wrap lab-compare-table-wrap">
           <table class="lab-compare-table" aria-label="Per-candle before and after comparison">
             <thead><tr><th>Candle (IST)</th><th>Before</th><th>Now</th><th>Difference</th><th>Reviewed expectation</th><th>Signal</th></tr></thead>
             <tbody id="labCompareRows"></tbody>
           </table>
         </div>
         <p class="lab-compare-note" id="labCompareNotice"></p>
-      </div>
 
-      <div class="lab-analysis-grid">
-      <div class="lab-analysis-decision">
-      <div class="lab-answer-head"><span id="labStepMeta">Run the case to see what the engine decided.</span><button class="btn btn-sm" id="labReviewJump" type="button" disabled>Give verdict</button></div>
-      <div class="lab-side-grid">
-        <article class="lab-side-card" id="labCeCard">
-          <div class="lab-side-head"><h3>CE decision</h3><div class="lab-state" id="labCeState">—</div></div>
-          <p class="lab-answer-text" id="labCeExplain">—</p><p class="lab-answer-compare" id="labCeEvents">—</p>
-          <details class="lab-decision-more"><summary>See numbers and code rule</summary><small id="labCeMeasured"></small><small id="labCeCode"></small></details>
-        </article>
-        <article class="lab-side-card" id="labPeCard">
-          <div class="lab-side-head"><h3>PE decision</h3><div class="lab-state" id="labPeState">—</div></div>
-          <p class="lab-answer-text" id="labPeExplain">—</p><p class="lab-answer-compare" id="labPeEvents">—</p>
-          <details class="lab-decision-more"><summary>See numbers and code rule</summary><small id="labPeMeasured"></small><small id="labPeCode"></small></details>
-        </article>
-      </div>
-      <div class="lab-signal-box" id="labSignalBox" hidden>
-        <h3>Signal ticket</h3>
-        <div id="labSignals">No run yet.</div>
-      </div>
-      </div>
-      <div class="lab-replay-panel" id="labReplayPanel" hidden>
-        <div class="lab-replay-head"><strong>Test alerts during Play</strong><a href="#/telegram">Manage switches</a></div>
-        <p id="labReplayFlags" class="lab-replay-flags">Checking test alert switches…</p>
-        <p id="labReplayStatus" class="lab-replay-status">Press Play to simulate the session.</p>
-        <div id="labReplayEvents" class="lab-replay-events">No test alerts yet.</div>
-        <details class="lab-replay-help"><summary>How test timing works</summary><p>Play sends enabled TEST ARMED and TEST TRIGGER tickets at simulated bar close. Manual stepping and scrubbing do not send alerts. Five-minute OHLC shows the range, not the exact order of moves inside a candle. This lab uses manual levels and bypasses live OI and spot filters.</p></details>
-      </div>
-      </div>
-    </section>
+        <div class="lab-compare-detail">
+          <section class="lab-subcard lab-selected-card" aria-labelledby="labSelectedTitle">
+            <h3 id="labSelectedTitle">Selected Candle: <span id="labSelectedTime">—</span></h3>
+            <p class="lab-selected-decision" id="labSelectedDecision">—</p>
+            <p class="lab-selected-reason" id="labSelectedReason">Run the case to see what the engine decided at this candle.</p>
+            <details class="lab-selected-more">
+              <summary>See numbers and code rule</summary>
+              <small id="labSelectedMeasured"></small>
+              <small id="labSelectedCode"></small>
+            </details>
+          </section>
+          <section class="lab-subcard lab-ticket-card" aria-labelledby="labTicketTitle">
+            <h3 id="labTicketTitle">Signal Ticket</h3>
+            <div class="lab-signal-box" id="labSignalBox">
+              <div id="labSignals">No run yet.</div>
+            </div>
+            <div class="lab-ticket-actions">
+              <button class="lab-small-btn" id="labSendTest" type="button" disabled>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"></path><path d="M22 2 11 13"></path></svg>
+                <span>Send Test Alert</span>
+              </button>
+              <button class="lab-small-btn" id="labReplayToggle" type="button" aria-expanded="false" aria-controls="labReplayPanel">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="3"></circle></svg>
+                <span>Test Alerts during Play</span>
+              </button>
+            </div>
+            <div class="lab-ticket-chips" id="labReplayFlags">Play fetches the test alert switches.</div>
+            <div class="lab-replay-panel" id="labReplayPanel" hidden>
+              <div class="lab-replay-head"><strong>Test alerts during Play</strong><a href="#/telegram">Manage switches</a></div>
+              <p id="labReplayStatus" class="lab-replay-status">Press Play to simulate the session.</p>
+              <div id="labReplayEvents" class="lab-replay-events">No test alerts yet.</div>
+              <details class="lab-replay-help"><summary>How test timing works</summary><p>Play sends enabled TEST ARMED and TEST TRIGGER tickets at simulated bar close. Manual stepping and scrubbing do not send alerts. Five-minute OHLC shows the range, not the exact order of moves inside a candle. This lab uses manual levels and bypasses live OI and spot filters.</p></details>
+            </div>
+          </section>
+        </div>
 
-    <section class="lab-panel lab-editor" id="labEditorPanel" aria-labelledby="labEditTitle" hidden>
-      <div class="lab-panel-head">
-        <div><h2 id="labEditTitle">Setup case</h2><p>Starter outcomes are suggestions until you review them.</p></div>
-      </div>
-      <button class="btn btn-sm" id="labNewCase" type="button">Duplicate as new case</button>
-      <div class="lab-fields-two">
-        <label class="lab-field">Title <input class="input" id="labTitle" maxlength="120"></label>
-        <label class="lab-field">Side
-          <select class="input" id="labSide"><option value="CE">CE</option><option value="PE">PE</option><option value="BOTH">Both</option></select>
-        </label>
-      </div>
-      <label class="lab-field">What are we testing? <textarea class="input" id="labQuestion" rows="2" maxlength="500"></textarea></label>
-      <div class="lab-fields-two">
-        <label class="lab-field">Rule area <select class="input" id="labRule"></select></label>
-        <label class="lab-field">Trigger basis <select class="input" id="labBasis"><option value="close">Bar close</option><option value="intrabar">Intrabar wick</option></select></label>
-      </div>
-      <p class="lab-code" id="labRuleCode" aria-live="polite"></p>
-      <label class="lab-field">Manual levels, comma separated <input class="input" id="labLevels" inputmode="decimal" placeholder="100, 105"></label>
-      <details class="lab-advanced">
-        <summary>Phase 2 settings</summary>
-        <p>Only values changed from the engine defaults are saved with this case.</p>
-        <div class="lab-settings" id="labSettings"></div>
+        <div class="lab-analysis-grid" aria-hidden="true">
+          <div class="lab-analysis-decision">
+            <div class="lab-answer-head"><span id="labStepMeta">Run the case to see what the engine decided.</span><button class="lab-action lab-action-quiet" id="labReviewJump" type="button" disabled>Give verdict</button></div>
+            <div class="lab-side-grid">
+              <article class="lab-side-card" id="labCeCard" hidden>
+                <div class="lab-side-head"><h3>CE decision</h3><div class="lab-state" id="labCeState">—</div></div>
+                <p class="lab-answer-text" id="labCeExplain">—</p><p class="lab-answer-compare" id="labCeEvents">—</p>
+                <details class="lab-decision-more"><summary>See numbers and code rule</summary><small id="labCeMeasured"></small><small id="labCeCode"></small></details>
+              </article>
+              <article class="lab-side-card" id="labPeCard" hidden>
+                <div class="lab-side-head"><h3>PE decision</h3><div class="lab-state" id="labPeState">—</div></div>
+                <p class="lab-answer-text" id="labPeExplain">—</p><p class="lab-answer-compare" id="labPeEvents">—</p>
+                <details class="lab-decision-more"><summary>See numbers and code rule</summary><small id="labPeMeasured"></small><small id="labPeCode"></small></details>
+              </article>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="lab-verdict-bar" id="labVerdictBar" aria-label="Give verdict">
+        <div class="lab-verdict-head">
+          <svg class="lab-verdict-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275Z"></path><path d="M5 3v4"></path><path d="M19 17v4"></path><path d="M3 5h4"></path><path d="M17 19h4"></path></svg>
+          <span>Give Verdict</span>
+        </div>
+        <div class="lab-verdict-actions">
+          <button class="lab-verdict-btn lab-verdict-confirm" id="labConfirmSuggestion" type="button" disabled>Confirm Suggestion</button>
+          <button class="lab-verdict-btn lab-verdict-wrong" id="labMarkIncorrect" type="button" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg><span>Mark Incorrect</span></button>
+          <button class="lab-verdict-btn lab-verdict-note" id="labAddNote" type="button" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg><span>Add Review Note...</span></button>
+        </div>
+      </section>
+
+      <details class="lab-fold lab-verdict-panel" id="labReviewSection">
+        <summary class="lab-visually-hidden">Give your verdict</summary>
+        <div class="lab-review-stack">
+          <section class="lab-review-block" aria-labelledby="labReviewTitle">
+            <div class="lab-panel-head"><div><h2 id="labReviewTitle">Does the engine match your rule?</h2><p id="labReviewContext">Choose a verdict for this run.</p></div></div>
+            <label class="lab-field">Verdict
+              <select class="input" id="labVerdict"><option value="">Choose a verdict…</option><option value="correct">Correct</option><option value="change_requested">Wrong</option><option value="needs_evidence">Need more data</option></select>
+            </label>
+            <label class="lab-field">My reasoning
+              <textarea class="input" id="labView" rows="4" maxlength="8000" placeholder="What happened, why is it right or wrong, and what should happen instead if wrong?"></textarea>
+            </label>
+            <div class="lab-actions"><button type="button" class="btn btn-primary" id="labSaveReview" disabled>Save verdict</button></div>
+
+            <details class="lab-expectations" id="labExpectationsPanel">
+              <summary>Optional: review exact candle events</summary>
+              <div class="lab-section-head">
+                <div><h3>My reviewed expected timeline</h3><p>Starter suggestions are not acceptance. Save the exact CE/PE events and signal/no-signal result you approve.</p></div>
+                <button class="lab-action lab-action-quiet" id="labSaveExpectations" type="button">Save reviewed expectations</button>
+              </div>
+              <p id="labExpectationMeta" class="lab-small"></p>
+              <div class="lab-table-scroll">
+                <table class="lab-expectation-table" aria-label="Reviewed expected timeline">
+                  <thead><tr><th>Candle (IST)</th><th>CE events</th><th>PE events</th><th>CE signal</th><th>PE signal</th></tr></thead>
+                  <tbody id="labExpectationRows"></tbody>
+                </table>
+              </div>
+            </details>
+
+            <details class="lab-review-extra" id="labFixHistoryDisclosure">
+              <summary>Fix status and verification history</summary>
+              <div id="labFixHistory" class="lab-fix-history">No fix status recorded yet.</div>
+            </details>
+
+            <details class="lab-review-extra"><summary>Earlier change request text</summary><p>The coding-agent prompt uses your saved reasoning and the case evidence.</p><button type="button" class="btn btn-sm" id="labCopyRequest" disabled>Copy earlier change request</button><textarea class="input lab-request" id="labChangeRequest" rows="8" readonly placeholder="Save a verdict to generate a reproducible change request."></textarea></details>
+          </section>
+          <details class="lab-history-disclosure"><summary>Earlier runs and test deliveries</summary>
+            <section class="lab-history-block" aria-labelledby="labHistoryTitle">
+              <div class="lab-panel-head"><div><h2 id="labHistoryTitle">Case history</h2><p>Open a run to inspect its exact candle decisions, or select it as the comparison baseline.</p></div></div>
+              <div class="lab-table-scroll"><table class="lab-log-table"><thead><tr><th>Run</th><th>Result</th><th>Suggested events</th><th>Verdict</th><th>Fix status</th><th>Telegram test</th><th>Code</th></tr></thead><tbody id="labHistoryRows"></tbody></table></div>
+            </section>
+          </details>
+        </div>
       </details>
 
-      <div class="lab-section-head">
-        <div><h3>Five-minute candles</h3><p>Expected events are your proposed answer for each bar. Leave a cell empty for no event.</p></div>
-        <button type="button" class="btn btn-sm" id="labAddBar">Add candle</button>
-      </div>
-      <div class="lab-table-scroll">
-        <table class="lab-candle-table" aria-label="Editable scenario candles">
-          <thead><tr><th>#</th><th>IST date &amp; time</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Expected CE</th><th>Expected PE</th><th></th></tr></thead>
-          <tbody id="labBarRows"></tbody>
-        </table>
-      </div>
-      <div class="lab-actions">
-        <button type="button" class="btn btn-primary" id="labSaveRun">Save and run</button>
-        <button type="button" class="btn" id="labSave">Save case</button>
-        <span id="labEditHint" role="status"></span>
-      </div>
-    </section>
+      <details class="lab-fold" id="labCoverageSection">
+        <summary class="lab-fold-summary">
+          <span class="lab-fold-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="6"></circle><circle cx="12" cy="12" r="2"></circle></svg></span>
+          <span class="lab-fold-title">Strategy-wide Review Coverage</span>
+          <span class="lab-fold-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span>
+        </summary>
+        <div class="lab-fold-body">
+          <section class="lab-fold-section" aria-labelledby="labCoverageTitle">
+            <div class="lab-panel-head">
+              <div><h2 id="labCoverageTitle">Human review coverage</h2><p id="labCoverageSummary">Lines and conditions inspected by a reviewer. Branch/test coverage is shown separately and is not inferred from review.</p></div>
+              <span class="lab-chip" id="labCoverageComplete">—</span>
+            </div>
+            <div class="lab-coverage-tools">
+              <label class="lab-field">File <select class="input" id="labCoverageFile"><option value="nifty_three_phase.py">nifty_three_phase.py</option><option value="services/nifty_notifier.py">services/nifty_notifier.py</option></select></label>
+              <label class="lab-field">Filter <select class="input" id="labCoverageFilter"><option value="all">All executable lines</option><option value="not_reviewed">Not reviewed</option><option value="reviewed">Reviewed</option><option value="stale">Stale</option></select></label>
+              <button class="lab-action lab-action-quiet" id="labCoverageMark" type="button">Mark selected lines reviewed</button>
+              <input class="input lab-coverage-note" id="labCoverageNote" maxlength="1000" placeholder="Optional review note">
+            </div>
+            <div class="lab-coverage-note-row">
+              <span id="labCoverageCounts"></span>
+              <span id="labCoverageBranches"></span>
+            </div>
+            <div class="lab-table-scroll lab-coverage-scroll">
+              <table class="lab-coverage-table" aria-label="Executable line review coverage">
+                <thead><tr><th><input type="checkbox" id="labCoverageSelectAll" aria-label="Select all visible lines"></th><th>Line</th><th>Source</th><th>Status</th><th>Cases</th></tr></thead>
+                <tbody id="labCoverageRows"></tbody>
+              </table>
+            </div>
+            <p class="lab-small" id="labCoverageUnresolved"></p>
+          </section>
+        </div>
+      </details>
+
+      <details class="lab-fold" id="labLogFold">
+        <summary class="lab-fold-summary">
+          <span class="lab-fold-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg></span>
+          <span class="lab-fold-title">All Cases &amp; Review Log</span>
+          <span class="lab-fold-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span>
+        </summary>
+        <div class="lab-fold-body">
+          <section class="lab-fold-section" aria-labelledby="labLogTitle">
+            <div class="lab-panel-head"><div><h2 id="labLogTitle">Review log</h2><p>One row per question. Open a row to inspect the chart and decide if the current rule is right.</p></div></div>
+            <div class="lab-table-scroll"><table class="lab-log-table"><thead><tr><th>Case</th><th>Rule</th><th>Code checks</th><th>Side</th><th>Tester asks</th><th>Engine answered</th><th>Verdict</th><th>Fix status</th><th>Telegram test</th><th>Runs</th></tr></thead><tbody id="labLogRows"></tbody></table></div>
+          </section>
+        </div>
+      </details>
+
+      <button class="lab-floating-spark" id="labSpark" type="button" aria-label="Give a verdict">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.6c.4 0 .72.28.8.66l1.05 5.1 5.1 1.05a.82.82 0 0 1 0 1.6l-5.1 1.05-1.05 5.1a.82.82 0 0 1-1.6 0l-1.05-5.1-5.1-1.05a.82.82 0 0 1 0-1.6l5.1-1.05 1.05-5.1A.82.82 0 0 1 12 1.6Z"></path></svg>
+      </button>
+    </div>
 
     <aside class="lab-code-panel" id="labCodePanel" aria-label="Strategy source and comparison" hidden>
       <div class="lab-code-head">
         <div><strong id="labCodeTitle">nifty_three_phase.py</strong><small id="labCodeMeta">Complete strategy source</small></div>
-        <button class="btn btn-sm" id="labCodeClose" type="button" aria-label="Close strategy code">Close</button>
+        <div class="lab-code-actions">
+          <button class="btn btn-sm" id="labCodeFullscreen" type="button" aria-controls="labCodePanel" aria-pressed="false" title="Expand the code panel to the full window">Full screen</button>
+          <button class="btn btn-sm" id="labCodeClose" type="button" aria-label="Close strategy code">Close</button>
+        </div>
       </div>
       <div class="lab-code-tabs" id="labCodeTabs" role="tablist" aria-label="Code view">
         <button class="btn btn-sm is-active" type="button" role="tab" data-code-view="diff" aria-selected="true">Diff</button>
@@ -236,87 +408,4 @@
       </div>
     </aside>
   </div>
-
-  <details class="lab-disclosure" id="labReviewSection">
-    <summary>Give your verdict</summary>
-  <div class="lab-review-stack">
-    <section class="lab-panel" aria-labelledby="labReviewTitle">
-      <div class="lab-panel-head"><div><h2 id="labReviewTitle">Does the engine match your rule?</h2><p id="labReviewContext">Choose a verdict for this run.</p></div></div>
-      <label class="lab-field">Verdict
-        <select class="input" id="labVerdict"><option value="">Choose a verdict…</option><option value="correct">Correct</option><option value="change_requested">Wrong</option><option value="needs_evidence">Need more data</option></select>
-      </label>
-      <div class="lab-fields-two">
-        <label class="lab-field">Observed behavior <textarea class="input" id="labObserved" rows="2" maxlength="2000" placeholder="What the engine did at the selected candle."></textarea></label>
-        <label class="lab-field">Why (my reasoning) <textarea class="input" id="labReason" rows="2" maxlength="2000" placeholder="Why that is right or wrong for this case."></textarea></label>
-      </div>
-      <label class="lab-field">Desired behavior (Wrong only) <textarea class="input" id="labDesired" rows="2" maxlength="2000" placeholder="The exact event and signal/no-signal outcome you expect at that candle."></textarea></label>
-      <label class="lab-field">Comment I want at the condition <textarea class="input" id="labCommentIntent" rows="2" maxlength="1000" placeholder="The in-code reason to keep beside the reviewed condition."></textarea></label>
-      <details class="lab-review-extra"><summary>Earlier single-field view</summary><label class="lab-field">My view <textarea class="input" id="labView" rows="3" maxlength="2000" placeholder="What do you see at the candle time shown on the chart?"></textarea></label><p class="lab-small">Kept for reviews saved before the structured fields existed.</p></details>
-
-      <div class="lab-expectations" id="labExpectationsPanel">
-        <div class="lab-section-head">
-          <div><h3>My reviewed expected timeline</h3><p>Starter suggestions are not acceptance. Save the exact CE/PE events and signal/no-signal result you approve.</p></div>
-          <button class="btn btn-sm" id="labSaveExpectations" type="button">Save reviewed expectations</button>
-        </div>
-        <p id="labExpectationMeta" class="lab-small"></p>
-        <div class="lab-table-scroll">
-          <table class="lab-expectation-table" aria-label="Reviewed expected timeline">
-            <thead><tr><th>Candle (IST)</th><th>CE events</th><th>PE events</th><th>CE signal</th><th>PE signal</th></tr></thead>
-            <tbody id="labExpectationRows"></tbody>
-          </table>
-        </div>
-        <label class="lab-field">Expectation note <input class="input" id="labExpectationNote" maxlength="1000" placeholder="Optional: why this timeline is the reviewed one."></label>
-      </div>
-
-      <details class="lab-review-extra" id="labFixHistoryDisclosure">
-        <summary>Fix status and verification history</summary>
-        <div id="labFixHistory" class="lab-fix-history">No fix status recorded yet.</div>
-      </details>
-
-      <div class="lab-actions"><button type="button" class="btn btn-primary" id="labSaveReview" disabled>Save verdict</button></div>
-      <details class="lab-review-extra"><summary>Legacy change request text</summary><p>The structured coding-agent prompt is generated from the saved verdict.</p><button type="button" class="btn btn-sm" id="labCopyRequest" disabled>Copy legacy change request</button><textarea class="input lab-request" id="labChangeRequest" rows="8" readonly placeholder="Save a verdict to generate a reproducible change request."></textarea></details>
-    </section>
-    <details class="lab-history-disclosure"><summary>Earlier runs and test deliveries</summary>
-    <section class="lab-panel" aria-labelledby="labHistoryTitle">
-      <div class="lab-panel-head"><div><h2 id="labHistoryTitle">Case history</h2><p>Open a run to inspect its exact candle decisions, or select it as the comparison baseline.</p></div></div>
-      <div class="lab-table-scroll"><table class="lab-log-table"><thead><tr><th>Run</th><th>Result</th><th>Suggested events</th><th>Verdict</th><th>Fix status</th><th>Telegram test</th><th>Code</th></tr></thead><tbody id="labHistoryRows"></tbody></table></div>
-    </section>
-    </details>
-  </div>
-  </details>
-
-  <details class="lab-disclosure" id="labCoverageSection">
-    <summary>Strategy-wide review coverage</summary>
-    <section class="lab-panel" aria-labelledby="labCoverageTitle">
-      <div class="lab-panel-head">
-        <div><h2 id="labCoverageTitle">Human review coverage</h2><p id="labCoverageSummary">Lines and conditions inspected by a reviewer. Branch/test coverage is shown separately and is not inferred from review.</p></div>
-        <span class="lab-chip" id="labCoverageComplete">—</span>
-      </div>
-      <div class="lab-coverage-tools">
-        <label class="lab-field">File <select class="input" id="labCoverageFile"><option value="nifty_three_phase.py">nifty_three_phase.py</option><option value="services/nifty_notifier.py">services/nifty_notifier.py</option></select></label>
-        <label class="lab-field">Filter <select class="input" id="labCoverageFilter"><option value="all">All executable lines</option><option value="not_reviewed">Not reviewed</option><option value="reviewed">Reviewed</option><option value="stale">Stale</option></select></label>
-        <button class="btn btn-sm" id="labCoverageMark" type="button">Mark selected lines reviewed</button>
-        <input class="input lab-coverage-note" id="labCoverageNote" maxlength="1000" placeholder="Optional review note">
-      </div>
-      <div class="lab-coverage-note-row">
-        <span id="labCoverageCounts"></span>
-        <span id="labCoverageBranches"></span>
-      </div>
-      <div class="lab-table-scroll lab-coverage-scroll">
-        <table class="lab-coverage-table" aria-label="Executable line review coverage">
-          <thead><tr><th><input type="checkbox" id="labCoverageSelectAll" aria-label="Select all visible lines"></th><th>Line</th><th>Source</th><th>Status</th><th>Cases</th></tr></thead>
-          <tbody id="labCoverageRows"></tbody>
-        </table>
-      </div>
-      <p class="lab-small" id="labCoverageUnresolved"></p>
-    </section>
-  </details>
-
-  <details class="lab-disclosure">
-    <summary>All cases and review log</summary>
-  <section class="lab-panel" aria-labelledby="labLogTitle">
-    <div class="lab-panel-head"><div><h2 id="labLogTitle">Review log</h2><p>One row per question. Open a row to inspect the chart and decide if the current rule is right.</p></div></div>
-      <div class="lab-table-scroll"><table class="lab-log-table"><thead><tr><th>Case</th><th>Rule</th><th>Code checks</th><th>Side</th><th>Tester asks</th><th>Engine answered</th><th>Verdict</th><th>Fix status</th><th>Telegram test</th><th>Runs</th></tr></thead><tbody id="labLogRows"></tbody></table></div>
-  </section>
-  </details>
 </section>

@@ -9,6 +9,7 @@
   'use strict';
 
   const BOOT = window.__BOOT__ || { page: 'nifty', settings: {}, theme: {}, market: {} };
+  const TraceView = window.NiftyTraceView;
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const on = (target, event, handler, opts) => target && target.addEventListener(event, handler, opts);
@@ -800,6 +801,7 @@
         priceLineVisible: false,
         lastValueVisible: false,
         visible: false,
+        autoscaleInfoProvider: (base) => focusAutoscale(ctx, base),
       });
       const candleSeries = chart.addCandlestickSeries({
         upColor: '#10b981',
@@ -810,6 +812,7 @@
         priceLineVisible: ctx.config.priceLines !== false,
         priceLineColor: 'rgba(138,155,176,0.4)',
         lastValueVisible: true,
+        autoscaleInfoProvider: (base) => focusAutoscale(ctx, base),
       });
       const volumeSeries = chart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'volume', visible: ctx.overlays.volume });
       chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
@@ -957,6 +960,65 @@
       g.fillText(text, x + 5, y + 4);
     }
 
+    function focusAutoscale(ctx, base) {
+      const info = base();
+      const position = ctx.focusState?.position;
+      if (!info?.priceRange || !position) return info;
+      return { ...info, priceRange: {
+        minValue: Math.min(info.priceRange.minValue, position.entry, position.stop, position.target),
+        maxValue: Math.max(info.priceRange.maxValue, position.entry, position.stop, position.target),
+      } };
+    }
+
+    function drawFocusedPosition(ctx, g) {
+      const position = ctx.focusState?.position;
+      if (!position) return;
+      const width = ctx.chart.timeScale().width();
+      const box = TraceView.boxGeometry(position, timeCoord(ctx, position.from), timeCoord(ctx, position.to),
+        (price) => priceCoord(ctx, price), width);
+      if (!box) return;
+      const positive = cssVar('--pos', '#10b981');
+      const negative = cssVar('--neg', '#f43f5e');
+      const accent = cssVar('--accent', '#38bdf8');
+      g.save();
+      g.globalAlpha = position.planned ? 0.09 : 0.18;
+      g.fillStyle = positive;
+      g.fillRect(box.left, box.rewardTop, box.right - box.left, box.rewardHeight);
+      g.fillStyle = negative;
+      g.fillRect(box.left, box.riskTop, box.right - box.left, box.riskHeight);
+      g.globalAlpha = 1;
+      const labels = [
+        { price: position.entry, y: box.entry, color: accent, name: position.planned ? 'PLAN' : 'ENTRY' },
+        { price: position.stop, y: box.stop, color: negative, name: 'SL' },
+        { price: position.target, y: box.target, color: positive, name: 'TP' },
+      ].sort((a, b) => a.y - b.y);
+      let previous = 14;
+      labels.forEach((label) => { label.labelY = Math.max(14, label.y, previous); previous = label.labelY + 25; });
+      const overflow = Math.max(0, previous - (ctx.canvas.clientHeight - 35));
+      labels.forEach((label) => {
+        label.labelY -= overflow;
+        const text = `${label.name} ${niftyNumber(label.price, 2)}`;
+        g.font = '600 11px Inter, sans-serif';
+        const labelWidth = g.measureText(text).width + 16;
+        const labelX = Math.max(4, Math.min(box.right + 10, width - labelWidth - 4));
+        g.strokeStyle = label.color;
+        g.lineWidth = 1.2;
+        g.setLineDash(position.planned ? [5, 4] : []);
+        g.beginPath(); g.moveTo(box.left, label.y); g.lineTo(box.right, label.y); g.stroke();
+        g.setLineDash([]);
+        if (Math.abs(label.labelY - label.y) > 2) {
+          g.beginPath(); g.moveTo(labelX, label.labelY); g.lineTo(labelX - 5, label.y); g.stroke();
+        }
+        g.fillStyle = cssVar('--card-bg', '#101827');
+        g.fillRect(labelX, label.labelY - 11, labelWidth, 22);
+        g.fillStyle = label.color;
+        g.fillRect(labelX, label.labelY - 11, 3, 22);
+        g.fillStyle = cssVar('--text-main', '#e2e8f0');
+        g.fillText(text, labelX + 9, label.labelY + 4);
+      });
+      g.restore();
+    }
+
     function drawOverlay(ctx) {
       if (!ctx.canvas || !ctx.chart || !ctx.candleSeries) return;
       sizeCanvas(ctx);
@@ -993,7 +1055,7 @@
 
       // Setup-focus window: a soft band behind the candles so a traced setup is
       // obvious even before reading the price-line titles.
-      if (ctx.focusState && ctx.focusState.window) {
+      if (ctx.focusState && ctx.focusState.window && ctx.focusState.details) {
         const x1 = timeCoord(ctx, ctx.focusState.window.from);
         const x2 = timeCoord(ctx, ctx.focusState.window.to);
         if (x1 !== null && x2 !== null) {
@@ -1117,6 +1179,7 @@
         }
       };
 
+      drawFocusedPosition(ctx, g);
       ctx.drawings.forEach((drawing) => renderOne(drawing));
       if (ctx.pending.length) {
         const previewType = Drawing.getActive() || 'trend';
@@ -1353,7 +1416,7 @@
         ctx.candleSeries.setMarkers((ctx.payload && ctx.payload.markers) || []);
         return;
       }
-      (focus.levels || []).forEach((level) => {
+      (focus.details ? focus.levels || [] : []).forEach((level) => {
         const price = Number(level.price);
         if (!isFinite(price)) return;
         try {
@@ -1367,11 +1430,13 @@
           }));
         } catch (_) { /* price line is best-effort */ }
       });
-      const base = (ctx.payload && ctx.payload.markers) || [];
+      const base = focus.details ? (ctx.payload && ctx.payload.markers) || [] : [];
       const seen = new Set();
       const merged = [];
+      const candleTimes = new Set(((ctx.payload && ctx.payload.candles) || []).map((bar) => String(bar.time)));
       base.concat(focus.markers || []).forEach((marker) => {
         if (!marker || marker.time == null) return;
+        if (!candleTimes.has(String(marker.time))) return;
         const key = `${marker.time}|${marker.position || ''}|${marker.shape || ''}|${marker.text || ''}`;
         if (seen.has(key)) return;
         seen.add(key);
@@ -1413,9 +1478,17 @@
         levels: Array.isArray(focus.levels) ? focus.levels : [],
         markers: Array.isArray(focus.markers) ? focus.markers : [],
         window,
+        position: focus.position || null,
+        details: Boolean(focus.details),
       };
+      ctx.candleSeries.applyOptions({});
+      if (ctx.areaSeries) ctx.areaSeries.applyOptions({});
       applyFocusOverlay(ctx);
-      if (window) setFocusRange(ctx, window);
+      if (window && focus.fit !== false) {
+        ctx.fitToken = (ctx.fitToken || 0) + 1;
+        ctx.chart.priceScale('right').applyOptions({ autoScale: true });
+        setFocusRange(ctx, window);
+      }
       ctx.redraw();
       return ctx;
     }
@@ -1424,6 +1497,8 @@
       const ctx = instances.get(el);
       if (!ctx || !ctx.chart) return null;
       ctx.focusState = null;
+      ctx.candleSeries.applyOptions({});
+      if (ctx.areaSeries) ctx.areaSeries.applyOptions({});
       applyFocusOverlay(ctx);
       ctx.redraw();
       return ctx;
@@ -2208,8 +2283,7 @@
     replayScenario: 'mixed',
     // Replay mirrors the live desk's Phase-1/2/3 controls. Replay owns its own
     // values so experimenting with a historical session never rewrites the
-    // live desk's basis/threshold or the saved Phase-1 track settings.
-    replayTriggerBasis: 'close',
+    // live desk's threshold or the saved Phase-1 track settings.
     replayOiThreshold: 12,
     replayTracks: ['auto'],
     replayLevelsState: null,
@@ -2231,11 +2305,14 @@
     playTimer: null,
     eventFilter: 'all',
     eventTrackFilter: 'all',
-    triggerBasis: 'intrabar',
     oiThreshold: 12,
     traces: null,
-    traceFilter: 'all',
-    traceTrackFilter: 'all',
+    replayTraceDirectionFilter: 'all',
+    replayTraceStateFilter: 'all',
+    traceExpanded: new Set(),
+    replayTraceExpanded: new Set(),
+    tracePhaseDetails: false,
+    replayTracePhaseDetails: false,
     tracks: ['auto'],
     trackLockUntil: 0,
     levelsState: null,
@@ -2263,20 +2340,6 @@
       $$('.atmo-btn[data-atmosphere]').forEach((button) => {
         on(button, 'click', () => this.setAtmosphere(button.dataset.atmosphere));
       });
-      const triggerSelect = $('#phase2Trigger');
-      if (triggerSelect) {
-        this.triggerBasis = this.readTriggerBasis();
-        triggerSelect.value = this.triggerBasis;
-        on(triggerSelect, 'change', () => {
-          this.triggerBasis = triggerSelect.value === 'close' ? 'close' : 'intrabar';
-          try {
-            localStorage.setItem('niftyTriggerBasis', this.triggerBasis);
-          } catch (err) { /* private mode */ }
-          // Selector change is a pure recompute over the cached frame; only the
-          // Refresh button should force an Upstox refetch.
-          this.loadLive({ force: false });
-        });
-      }
       const thresholdSelect = $('#phase3Threshold');
       if (thresholdSelect) {
         this.oiThreshold = this.readOiThreshold();
@@ -2291,12 +2354,10 @@
         });
       }
 
-      // The replay desk opens on the live desk's current basis/threshold, then
-      // keeps its own copies: experimenting with a historical session must not
-      // rewrite the live preference.
-      this.replayTriggerBasis = this.triggerBasis;
+      // The replay desk opens on the live desk's threshold, then keeps its own
+      // copy: experimenting with a historical session must not rewrite the live
+      // preference.
       this.replayOiThreshold = this.oiThreshold;
-      this.syncReplayBasisInputs();
       this.syncReplayThresholdInputs();
 
       const configured = Array.isArray(BOOT.settings?.nifty_level_tracks)
@@ -2341,15 +2402,9 @@
         this.eventTrackFilter = String(event.target.value || 'all');
         this.renderEvents();
       });
-      on($('#traceTrackFilter'), 'change', (event) => {
-        this.traceTrackFilter = String(event.target.value || 'all');
-        this.renderTraces();
-      });
+      this.initSetupTraceLog();
       on($('#niftyTelegram'), 'change', () => {
         this.saveNotifySettings({ nifty_telegram_enabled: $('#niftyTelegram').checked });
-      });
-      on($('#niftyNotifyBasis'), 'change', () => {
-        this.saveNotifySettings({ nifty_notify_basis: $('#niftyNotifyBasis').value });
       });
       on($('#niftyNotifyInterval'), 'change', () => {
         this.saveNotifySettings({ nifty_notify_interval_minutes: Number($('#niftyNotifyInterval').value) || 1 });
@@ -2398,22 +2453,12 @@
         });
       });
 
-      on($('#traceFilter'), 'change', (event) => {
-        this.traceFilter = String(event.target.value || 'all');
-        this.renderTraces();
-      });
-      on($('#traceCsvBtn'), 'click', () => this.downloadTraceCsv());
-      on($('#setupTraceList'), 'click', (event) => {
-        const button = event.target.closest('[data-trace-view]');
-        if (!button) return;
-        this.toggleLiveTraceView(button.dataset.traceView);
-      });
-      on($('#traceClearBtn'), 'click', () => this.clearTraceView());
       on($('#replayTraceFilter'), 'change', (event) => {
         this.replayTraceFilter = String(event.target.value || 'all');
         this.renderReplayTraces();
       });
       on($('#replayTraceList'), 'click', (event) => {
+        if (this.handleTraceDetails(event, 'replay')) return;
         const button = event.target.closest('[data-trace-view]');
         if (!button) return;
         this.viewReplayTrace(button.dataset.traceView);
@@ -2423,6 +2468,34 @@
       on($('#replayTraceTrackFilter'), 'change', (event) => {
         this.replayTraceTrackFilter = String(event.target.value || 'all');
         this.renderReplayTraces();
+      });
+      ['replayTraceDirectionFilter', 'replayTraceStateFilter'].forEach((id) => {
+        on(document.getElementById(id), 'change', (event) => {
+          this[id] = event.target.value;
+          this.renderReplayTraces();
+        });
+      });
+      ['live', 'replay'].forEach((source) => {
+        const host = document.getElementById(source === 'live' ? 'traceChartReview' : 'replayTraceChartReview');
+        on(host, 'click', (event) => {
+          const button = event.target.closest('[data-trace-action]');
+          if (!button) return;
+          const action = button.dataset.traceAction;
+          if (action === 'fit') this.refreshTraceView(source, true);
+          if (action === 'clear') source === 'live' ? this.clearTraceView() : this.clearReplayTraceView();
+          if (action === 'back') {
+            const list = document.getElementById(source === 'live' ? 'setupTraceBody' : 'replayTraceList');
+            const target = source === 'live'
+              ? list?.querySelector('tr.is-selected')
+              : (list?.querySelector('.is-selected') || list);
+            target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        });
+        on(host, 'change', (event) => {
+          if (!event.target.matches('[data-trace-phases]')) return;
+          this[source === 'live' ? 'tracePhaseDetails' : 'replayTracePhaseDetails'] = event.target.checked;
+          this.refreshTraceView(source);
+        });
       });
 
       /* Replay Phase-1 tracks / level editor: the same controls and behaviour
@@ -2453,10 +2526,6 @@
       });
 
       /* Replay Phase 2/3 knobs: changing either re-runs the loaded session. */
-      on($('#replayPhase2Trigger'), 'change', (event) => {
-        this.replayTriggerBasis = String(event.target.value || 'close') === 'intrabar' ? 'intrabar' : 'close';
-        if (this.replay) this.loadReplay({ keepIndex: this.replayIndex });
-      });
       on($('#replayPhase3Select'), 'change', (event) => {
         this.replayOiThreshold = Number(event.target.value) === 15 ? 15 : 12;
         if (this.replay) this.loadReplay({ keepIndex: this.replayIndex });
@@ -2570,14 +2639,6 @@
     // page-guarded and would keep stepping/mounting the hidden replay chart.
     deactivate() {
       this.stopPlay();
-    },
-
-    readTriggerBasis() {
-      try {
-        return localStorage.getItem('niftyTriggerBasis') === 'close' ? 'close' : 'intrabar';
-      } catch (err) {
-        return 'intrabar';
-      }
     },
 
     readOiThreshold() {
@@ -2694,7 +2755,6 @@
       try {
         const params = new URLSearchParams();
         if (force) params.set('force', '1');
-        params.set('trigger', this.triggerBasis || 'intrabar');
         params.set('oi_threshold', String(this.oiThreshold || 12));
         params.set('tracks', this.tracks.join(','));
         const data = await api(`/api/nifty/live?${params.toString()}`);
@@ -2722,12 +2782,6 @@
       const degraded = payload.oi_gate?.usable === false || chainSource === 'synthetic' || chainSource === 'stale' || chainSource === 'none' || candleSource === 'none' || (candleSource === 'cache' && payload.market_open);
       this.setDataStatus(degraded ? 'Limited data' : 'Data ready', degraded);
       if (!this.pendingLive) {
-        const basis = String(payload.trigger?.basis || '').toLowerCase();
-        if (basis) {
-          this.triggerBasis = basis === 'close' ? 'close' : 'intrabar';
-          const select = $('#phase2Trigger');
-          if (select && select.value !== this.triggerBasis) select.value = this.triggerBasis;
-        }
         const oiThreshold = Number(payload.oi_gate?.threshold);
         if (isFinite(oiThreshold) && (oiThreshold === 12 || oiThreshold === 15)) {
           this.oiThreshold = oiThreshold;
@@ -2741,8 +2795,10 @@
       this.events = payload.events || [];
       this.renderEvents();
       this.traces = payload.traces || null;
-      this.renderTraces();
+      // The trace card projects each position against this session's candles;
+      // normalise the chart first so open-trade marks use the latest bar.
       this.chartFull = this.normalizeChart(payload.chart, 'NIFTY 50');
+      this.renderTraces();
       this.renderChart();
     },
 
@@ -2815,21 +2871,11 @@
       const curatedOption = $('#eventTrackFilter')?.querySelector('option[value="curated"]');
       if (autoOption) autoOption.disabled = !active.includes('auto');
       if (curatedOption) curatedOption.disabled = !active.includes('curated');
-      const traceAuto = $('#traceTrackFilter')?.querySelector('option[value="auto"]');
-      const traceCurated = $('#traceTrackFilter')?.querySelector('option[value="curated"]');
-      if (traceAuto) traceAuto.disabled = !active.includes('auto');
-      if (traceCurated) traceCurated.disabled = !active.includes('curated');
       if (this.eventTrackFilter !== 'all' && !active.includes(this.eventTrackFilter)) {
         this.eventTrackFilter = 'all';
         const select = $('#eventTrackFilter');
         if (select) select.value = 'all';
         this.renderEvents();
-      }
-      if (this.traceTrackFilter !== 'all' && !active.includes(this.traceTrackFilter)) {
-        this.traceTrackFilter = 'all';
-        const select = $('#traceTrackFilter');
-        if (select) select.value = 'all';
-        this.renderTraces();
       }
     },
 
@@ -3234,6 +3280,7 @@
       this.syncVwapToggle();
       this.syncChartButtons();
       this.syncRangeButtons();
+      this.refreshTraceView('live');
     },
 
     updateHud(candle) {
@@ -3676,79 +3723,126 @@
       });
     },
 
+    initSetupTraceLog() {
+      if (this.setupTraceLog || typeof window === 'undefined' || !window.SetupTraceLog) return;
+      const root = document.getElementById('setupTraceCard');
+      if (!root || typeof window.SetupTraceLog.SetupTraceLog !== 'function') return;
+      this.setupTraceLog = new window.SetupTraceLog.SetupTraceLog({
+        root,
+        getSelectedId: () => this.selectedTraceId,
+        positionFor: (trace) => this.tracePosition(trace, 'live'),
+        onView: (trace) => this.toggleLiveTraceView(trace.id, { silent: true }),
+        onClear: () => this.clearTraceView({ silent: true }),
+        notify: (message, type, timeout) => toast(message, type, timeout),
+      });
+    },
+
     renderTraces() {
-      const host = $('#setupTraceList');
-      if (!host) return;
+      if (!document.getElementById('setupTraceCard')) return;
       const payload = this.traces;
+      const basisChip = $('#traceBasisChip');
       if (!payload || !Array.isArray(payload.items)) {
-        const basisChip = $('#traceBasisChip');
         if (basisChip) {
           basisChip.textContent = '—';
           basisChip.className = 'soft-pill';
         }
-        const summary = $('#traceSummary');
-        if (summary) {
-          summary.textContent = 'Restart server';
-          summary.className = 'soft-pill warn';
+        if (this.setupTraceLog) {
+          this.setupTraceLog.setUnavailable('The desk backend is running an older build. Restart the Flask server to load the Setup Trace Log data.');
         }
-        host.innerHTML = '<div class="event-empty">The desk backend is running an older build. Restart the Flask server to load the Setup Trace Log data.</div>';
         return;
       }
       const all = payload.items;
-      const counts = payload.counts || {};
-      const track = this.traceTrackFilter || 'all';
       const traceThreshold = Number(payload.oi_threshold || this.oiThreshold || 12);
-      const basis = `${payload.basis_label || (this.triggerBasis === 'close' ? 'Bar close' : 'Intrabar')} · OI ${isFinite(traceThreshold) ? traceThreshold : 12}L`;
-      const basisChip = $('#traceBasisChip');
+      const basis = `OI ${isFinite(traceThreshold) ? traceThreshold : 12}L`;
       if (basisChip) {
         basisChip.textContent = basis;
-        basisChip.className = `soft-pill ${this.triggerBasis === 'close' ? 'warn' : 'violet'}`.trim();
+        basisChip.className = 'soft-pill violet';
       }
-      const summary = $('#traceSummary');
-      if (summary) {
-        if (!all.length) {
-          summary.textContent = 'No setups yet';
-          summary.className = 'soft-pill';
-        } else {
-          const noTrigger = (counts.expired || 0) + (counts.invalidated || 0);
-          const parts = [
-            `${counts.total || all.length} setup${(counts.total || all.length) === 1 ? '' : 's'}`,
-            `${counts.passed || 0} pass`,
-            `${counts.blocked || 0} blocked`,
-            `${noTrigger} not triggered`,
-          ];
-          const byVariant = payload.by_variant || {};
-          if (byVariant.auto || byVariant.curated) {
-            const variantBits = [];
-            if (byVariant.auto) variantBits.push(`A ${byVariant.auto.total || 0}`);
-            if (byVariant.curated) variantBits.push(`C ${byVariant.curated.total || 0}`);
-            if (variantBits.length) parts.unshift(variantBits.join(' / '));
-          }
-          if (counts.unknown) parts.push(`${counts.unknown} unknown`);
-          if (counts.pending) parts.push(`${counts.pending} pending`);
-          summary.textContent = parts.join(' · ');
-          summary.className = `soft-pill ${counts.blocked ? 'neg' : counts.passed ? 'pos' : ''}`.trim();
-        }
-      }
-
       if (this.selectedTraceId && !all.some((trace) => String(trace.id) === String(this.selectedTraceId))) {
         this.selectedTraceId = null;
         DeskCharts.clearFocus($('#niftyChart'));
-        this.syncTraceFocusChip();
+        this.renderTraceTicket(null, 'live');
       }
-      const items = this.filterTraces(all, this.traceFilter, track);
-      this.renderTraceRows(host, items, all.length, {
-        viewable: true,
-        selectedId: this.selectedTraceId,
-        emptyMessage: 'No setups traced yet for this session. The first Phase-2 breakout will start one.',
-      });
+      if (!this.setupTraceLog) this.initSetupTraceLog();
+      if (this.setupTraceLog) {
+        this.setupTraceLog.setPayload(payload);
+      } else {
+        // setup_trace_log.js failed to load (stale cache / blocked asset): say
+        // so instead of leaving the card on its "waiting for feed" placeholder.
+        const body = document.getElementById('setupTraceBody');
+        if (body) {
+          body.innerHTML = '<tr><td colspan="9" class="stl-empty">The Setup Trace Log view failed to load. Hard-refresh the page to load setup_trace_log.js.</td></tr>';
+        }
+      }
       this.syncTraceFocusChip();
     },
 
-    filterTraces(items, filter, track = 'all') {
+    handleTraceDetails(event, source) {
+      const button = event.target.closest('[data-trace-details]');
+      if (!button) return false;
+      const expanded = source === 'replay' ? this.replayTraceExpanded : this.traceExpanded;
+      const id = button.dataset.traceDetails;
+      if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
+      const row = button.closest('.trace-row');
+      const details = row?.querySelector('.trace-expanded');
+      if (details) details.hidden = !expanded.has(id);
+      button.setAttribute('aria-expanded', String(expanded.has(id)));
+      button.textContent = expanded.has(id) ? 'Hide details' : 'Details';
+      return true;
+    },
+
+    replayTraceItems() {
+      const bars = this.replay?.bars || [];
+      const candle = bars[this.replayIndex];
+      return (this.replay?.traces?.items || [])
+        .map((trace) => TraceView.project(trace, this.replayIndex, candle)).filter(Boolean);
+    },
+
+    tracePosition(trace, source = 'live') {
+      const bars = source === 'replay' ? (this.replay?.bars || []).slice(0, this.replayIndex + 1) : this.chartFull?.candles || [];
+      // Live charts include several sessions; an older unclosed position ends
+      // at its own session's final available candle, never at today's price.
+      const sameDay = trace?.date ? bars.filter((bar) => niftyDayKey(bar.time) === trace.date) : bars;
+      const end = sameDay.length ? sameDay[sameDay.length - 1].time : trace?.phase2?.trigger?.epoch;
+      return TraceView.position(trace, end);
+    },
+
+    renderTraceTicket(trace, source) {
+      const replay = source === 'replay';
+      const host = document.getElementById(replay ? 'replayTraceChartReview' : 'traceChartReview');
+      if (!host) return;
+      host.hidden = !trace;
+      if (!trace) { host.innerHTML = ''; return; }
+      const position = this.tracePosition(trace, source);
+      const outcome = TraceView.outcome(trace);
+      const esc = fmt.esc;
+      const metric = (label, value, tone = '') => `<div class="trace-ticket-metric"><span>${label}</span><b class="num ${tone}">${esc(value)}</b></div>`;
+      const side = trace.side === 'CE' ? 'LONG / CE' : 'SHORT / PE';
+      const p2 = trace.phase2 || {};
+      const stamp = trace.paper?.entry_time || p2.trigger?.time || p2.armed?.time || p2.breakout?.time || '—';
+      host.innerHTML = `<div class="trace-ticket-head"><div><b class="${trace.side === 'CE' ? 'pos' : 'neg'}">#${esc(String(trace.seq || 0).padStart(2, '0'))} ${side}</b><span class="trace-ticket-context">${esc(String(trace.variant || 'auto').toUpperCase())} · ${esc(stamp)} IST · ${esc(outcome.label)} ${esc(outcome.detail)}</span></div><div class="trace-ticket-controls"><label><input type="checkbox" data-trace-phases ${this[replay ? 'replayTracePhaseDetails' : 'tracePhaseDetails'] ? 'checked' : ''}> Phase details</label><button type="button" class="btn btn-sm" data-trace-action="fit">Fit setup</button><button type="button" class="btn btn-sm" data-trace-action="clear">Clear view</button><button type="button" class="btn btn-sm" data-trace-action="back">Back to row ↓</button></div></div>
+        <div class="trace-ticket-values">${metric(position?.planned ? 'PLANNED ENTRY' : 'ENTRY', position ? niftyNumber(position.entry, 2) : '—')}${metric('STOP LOSS', position ? niftyNumber(position.stop, 2) : '—', 'neg')}${metric('TAKE PROFIT', position ? niftyNumber(position.target, 2) : '—', 'pos')}${metric('RISK / REWARD', position ? `1 : ${position.rr.toFixed(2)}` : '—')}${metric('RISK / REWARD · POINTS', position ? `${niftyNumber(position.risk, 2)} / ${niftyNumber(position.reward, 2)}` : '—')}</div>
+        <p class="trace-ticket-note">${position ? `NIFTY index prices · ${position.planned ? 'Dashed position = unfilled plan' : trace.paper?.state === 'open' ? 'Open paper position · R is unrealised' : 'Completed paper position'}${trace.paper?.gate_applied === false ? ' · Phase-2-only simulation' : ''}` : p2.end ? 'Setup ended without an entry. Phase markers show its lifecycle.' : 'Complete position levels are not available yet; showing the known setup events.'}</p>`;
+    },
+
+    refreshTraceView(source = 'live', fit = false) {
+      const replay = source === 'replay';
+      const id = replay ? this.selectedReplayTraceId : this.selectedTraceId;
+      const items = replay ? this.replayTraceItems() : this.traces?.items || [];
+      const trace = items.find((item) => String(item.id) === String(id));
+      const host = document.getElementById(replay ? 'replayChart' : 'niftyChart');
+      this.renderTraceTicket(trace, source);
+      if (!trace) { DeskCharts.clearFocus(host); return; }
+      const focus = this.chartFocusFromTrace(trace, source);
+      if (focus) DeskCharts.focusSetup(host, { ...focus, fit });
+    },
+
+    filterTraces(items, filter, track = 'all', direction = 'all', state = 'all') {
       const query = filter || 'all';
       return (items || []).filter((trace) => {
         if (track !== 'all' && String(trace.variant || 'auto') !== track) return false;
+        if (direction !== 'all' && trace.side !== direction) return false;
+        if (state !== 'all' && TraceView.outcome(trace).state !== state) return false;
         if (query === 'all') return true;
         if (query === 'pass') return trace.result === 'PASS';
         if (query === 'block') return trace.result === 'BLOCK';
@@ -3758,17 +3852,22 @@
       });
     },
 
-    renderTraceRows(host, items, total, { viewable = false, selectedId = null, emptyMessage = '' } = {}) {
+    renderTraceRows(host, items, total, { viewable = false, selectedId = null, emptyMessage = '', source = 'live' } = {}) {
       if (!host) return;
       if (!items.length) {
         const message = total ? 'No setups match this filter.' : (emptyMessage || 'No setups traced yet.');
         host.innerHTML = `<div class="event-empty">${fmt.esc(message)}</div>`;
         return;
       }
-      host.innerHTML = items.map((trace) => this.traceCard(trace, {
+      const focused = host.contains(document.activeElement) ? document.activeElement : null;
+      const focusId = focused?.dataset?.traceView || focused?.dataset?.traceDetails;
+      const focusKind = focused?.hasAttribute('data-trace-view') ? 'view' : 'details';
+      host.innerHTML = '<div class="trace-columns" aria-hidden="true"><span>Setup / time</span><span>Position</span><span>R:R</span><span>OI gate</span><span>Paper outcome</span><span>Review</span></div>' + items.map((trace) => this.traceCard(trace, {
         viewable,
         selected: String(trace.id) === String(selectedId),
+        source,
       })).join('');
+      if (focusId) Array.from(host.querySelectorAll(`[data-trace-${focusKind}]`)).find((button) => button.dataset[focusKind === 'view' ? 'traceView' : 'traceDetails'] === focusId)?.focus({ preventScroll: true });
     },
 
     syncTraceFocusChip() {
@@ -3801,7 +3900,7 @@
       if (clear) clear.hidden = !trace;
     },
 
-    traceCard(trace, { viewable = false, selected = false } = {}) {
+    traceCard(trace, { viewable = false, selected = false, source = 'live' } = {}) {
       const esc = (value) => fmt.esc(value == null ? '' : String(value));
       const p1 = trace.phase1 || {};
       const p2 = trace.phase2 || {};
@@ -3839,7 +3938,7 @@
       let p2Meta = '';
       if (trigger.time) {
         p2Meta = [
-          trace.trigger_basis === 'close' ? 'Bar close' : 'Intrabar',
+          trace.trigger_basis === 'close' ? 'Bar close' : trace.trigger_basis ? 'Intrabar' : '',
           armed.pullback != null ? `pullback ${niftyNumber(armed.pullback, 2)}` : '',
           `entry ${niftyNumber(trigger.entry, 2)}`,
         ].filter(Boolean).join(' · ');
@@ -3890,31 +3989,40 @@
       }).join('');
 
       const viewButton = viewable && trace.id != null
-        ? `<button type="button" class="trace-view-btn${selected ? ' active' : ''}" data-trace-view="${esc(trace.id)}" title="Highlight this setup on the chart"><i class="fa-solid fa-crosshairs"></i>${selected ? 'Viewing' : 'View'}</button>`
+        ? `<button type="button" class="trace-view-btn${selected ? ' active' : ''}" data-trace-view="${esc(trace.id)}" aria-pressed="${selected}" aria-label="View setup ${esc(seq)} ${side === 'CE' ? 'Long' : 'Short'}"><i class="fa-solid fa-crosshairs" aria-hidden="true"></i>${selected ? 'Viewing' : 'View setup'}</button>`
         : '';
-      return `<article class="trace-row${selected ? ' is-selected' : ''}" data-result="${esc(result)}" data-trace-id="${esc(trace.id)}">
-        <div class="trace-row-head">
-          <span class="trace-seq">#${esc(seq)}</span>
-          <span class="trace-side ${sideClass}">${esc(side)}</span>
-          <span class="track-badge ${esc(variant)}" title="${esc(variantLabel)} levels">${esc(variantLabel)}</span>
-          <span class="trace-range">${esc(range)}</span>
-          <span class="trace-result ${esc(tone)}">${esc(resultBits.join(' · '))}</span>
-          ${viewButton}
+      const position = this.tracePosition(trace, source);
+      const outcome = TraceView.outcome(trace);
+      const expanded = (source === 'replay' ? this.replayTraceExpanded : this.traceExpanded).has(String(trace.id));
+      const detailId = `${source}-trace-detail-${trace.id}`;
+      const price = (value) => value == null ? '—' : niftyNumber(value, 2);
+      const stamp = paper?.entry_time || trigger.time || armed.time || breakout.time || '—';
+      return `<article class="trace-row trace-compact${selected ? ' is-selected' : ''}" data-result="${esc(result)}" data-trace-id="${esc(trace.id)}">
+        <div class="trace-compact-main">
+          <div class="trace-identity"><div><span class="trace-seq">#${esc(seq)}</span> <span class="trace-side ${sideClass}">${side === 'CE' ? '↗ LONG / CE' : '↘ SHORT / PE'}</span></div><small>${esc(stamp)} IST · <span class="${variant === 'curated' ? 'violet' : ''}">${esc(variantLabel)}</span></small></div>
+          <div class="trace-level-card"><span class="trace-level-card-title">Trade levels · index points</span><div class="trace-price-grid"><div><span>${position?.planned ? 'Planned entry' : 'Entry'}</span><b>${esc(price(position?.entry))}</b></div><div><span>SL</span><b class="neg">${esc(price(position?.stop))}</b></div><div><span>TP</span><b class="pos">${esc(price(position?.target))}</b></div></div></div>
+          <div class="trace-rr"><span class="trace-mobile-label">R:R</span><b>${position ? `1 : ${position.rr.toFixed(2)}` : '—'}</b></div>
+          <div class="trace-gate-cell"><span class="trace-result ${gateTone}">${esc(gateTitle)}</span></div>
+          <div class="trace-outcome"><b class="${outcome.tone}">${esc(outcome.label)}</b><small>${esc(outcome.detail)}${paper?.state === 'open' ? ' · unrealised' : ''}</small></div>
+          <div class="trace-row-actions">${viewButton}<button type="button" class="trace-details-btn" data-trace-details="${esc(trace.id)}" aria-expanded="${expanded}" aria-controls="${esc(detailId)}">${expanded ? 'Hide details' : 'Details'}</button></div>
         </div>
-        <div class="trace-grid">
+        <div class="trace-grid trace-phase-grid" aria-label="Setup phase breakdown">
           <div class="trace-cell"><span>01 Levels</span><b>${esc(p1Title)}</b><small>${esc(p1Meta)}</small></div>
           <div class="trace-cell"><span>02 Pattern</span><b>${esc(p2Title)}</b><small>${esc(p2Meta)}</small></div>
           <div class="trace-cell"><span>03 OI Gate</span><b class="${gateTone}">${esc(gateTitle)}</b><small>${esc(gateMeta)}</small></div>
           <div class="trace-cell"><span>Paper</span><b class="${paperTone}">${esc(paperTitle)}</b><small>${esc(paperMeta)}</small></div>
         </div>
+        <div class="trace-expanded" id="${esc(detailId)}" ${expanded ? '' : 'hidden'}>
         <div class="trace-chip-row">${chips}</div>
+        <p class="trace-detail-note">${esc(range)} · ${esc(resultBits.join(' · '))}. ${gate === 'NOT_REACHED' ? '' : 'Late snapshot = OI first captured after the trigger; live OI is not historical.'}</p>
+        </div>
       </article>`;
     },
 
     downloadTraceCsv(source = 'live') {
       const replayTraces = this.replay && this.replay.traces;
       const payload = (source === 'replay' ? replayTraces : this.traces) || {};
-      const items = Array.isArray(payload.items) ? payload.items : [];
+      const items = source === 'replay' ? this.replayTraceItems() : Array.isArray(payload.items) ? payload.items : [];
       if (!items.length) {
         toast(`No ${source === 'replay' ? 'replay ' : ''}setup traces to export yet.`, 'warn', 2600);
         return;
@@ -3922,9 +4030,10 @@
       const header = [
         'date', 'id', 'seq', 'side', 'variant', 'result',
         'phase1_level', 'phase1_tag', 'phase1_kind', 'phase1_support', 'phase1_resistance', 'phase1_levels',
-        'phase2_breakout', 'phase2_breakout_epoch', 'phase2_armed', 'phase2_armed_epoch', 'phase2_trigger', 'phase2_trigger_epoch', 'phase2_trigger_level', 'phase2_trigger_basis', 'phase2_outcome', 'phase2_wick', 'phase2_end', 'phase2_end_epoch',
+        'phase2_breakout', 'phase2_breakout_epoch', 'phase2_armed', 'phase2_armed_epoch', 'phase2_trigger', 'phase2_trigger_epoch', 'phase2_trigger_level', 'phase2_outcome', 'phase2_wick', 'phase2_end', 'phase2_end_epoch',
         'phase3_gate', 'phase3_source', 'phase3_observed_at', 'phase3_strike', 'phase3_diff', 'phase3_threshold', 'phase3_reason',
         'paper_entry', 'paper_exit', 'paper_r', 'paper_reason', 'paper_state',
+        'position_entry', 'position_sl', 'position_tp', 'reward_risk_ratio', 'position_state', 'price_basis',
       ];
       const rows = items.map((trace) => {
         const p1 = trace.phase1 || {};
@@ -3936,12 +4045,14 @@
         const trigger = p2.trigger || {};
         const wick = p2.wick || {};
         const end = p2.end || {};
+        const position = this.tracePosition(trace, source);
         return [
           trace.date, trace.id, trace.seq, trace.side, trace.variant || 'auto', trace.result,
           p1.level, p1.tag, p1.kind, p1.support, p1.resistance, p1.level_count,
-          breakout.time, breakout.epoch, armed.time, armed.epoch, trigger.time, trigger.epoch, p2.trigger_level, trace.trigger_basis, p2.outcome, wick.text, end.text, end.epoch,
+          breakout.time, breakout.epoch, armed.time, armed.epoch, trigger.time, trigger.epoch, p2.trigger_level, p2.outcome, wick.text, end.text, end.epoch,
           p3.gate, p3.source, p3.observed_at, p3.strike, p3.diff, p3.threshold, p3.reason,
           paper.entry, paper.exit, paper.r, paper.reason, paper.state,
+          position?.entry, position?.stop, position?.target, position?.rr, position?.state, 'nifty_index',
         ];
       });
       const cell = (value) => {
@@ -3957,7 +4068,7 @@
       const anchor = document.createElement('a');
       anchor.href = url;
       const prefix = source === 'replay' ? 'nifty-replay-setups' : 'nifty-setups';
-      anchor.download = `${prefix}-${payload.date || payload.session_date || 'session'}-${payload.trigger_basis || 'intrabar'}.csv`;
+      anchor.download = `${prefix}-${payload.date || payload.session_date || 'session'}.csv`;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
@@ -3975,26 +4086,32 @@
       return sessions.slice(-keep).includes(day);
     },
 
-    chartFocusFromTrace(trace) {
+    chartFocusFromTrace(trace, source = 'live') {
       if (!trace) return null;
+      const markerColor = (name, fallback) => {
+        try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback; }
+        catch (_) { return fallback; }
+      };
       const p1 = trace.phase1 || {};
       const p2 = trace.phase2 || {};
       const p3 = trace.phase3 || {};
       const side = String(trace.side || '').toUpperCase();
       const gate = String(p3.gate || '');
+      const position = this.tracePosition(trace, source);
+      const details = this[source === 'replay' ? 'replayTracePhaseDetails' : 'tracePhaseDetails'] || !position;
       const nodes = [p2.breakout, p2.armed, p2.wick, p2.trigger, p2.end].filter((node) => node && node.epoch != null);
       const epochs = nodes.map((node) => Number(node.epoch)).filter((value) => Number.isFinite(value));
       (Array.isArray(p2.events) ? p2.events : []).forEach((event) => {
-        const value = Number(event && event.epoch);
+        const value = event?.epoch == null ? NaN : Number(event.epoch);
         if (Number.isFinite(value)) epochs.push(value);
       });
       if (!epochs.length) return null;
       const start = Math.min(...epochs);
-      const end = Math.max(...epochs);
+      const end = Math.max(...epochs, position?.to ?? 0);
       const levels = [];
       const pushLevel = (price, color, title, style, lineWidth) => {
-        const value = Number(price);
-        if (!Number.isFinite(value)) return;
+        const value = TraceView.finite(price);
+        if (value === null) return;
         if (levels.some((level) => Math.abs(level.price - value) < 0.01)) return;
         levels.push({ price: value, color, title, style, lineWidth });
       };
@@ -4036,26 +4153,32 @@
       markerFor(p2.wick, 'wick');
       markerFor(p2.trigger, 'trigger');
       if (p2.end) markerFor(p2.end, String(p2.end.kind || 'end').toLowerCase());
-      return { window: { from: start, to: end }, levels, markers };
+      const positionMarkers = [];
+      if (position && !position.planned) {
+        positionMarkers.push({ time: position.from, position: side === 'CE' ? 'belowBar' : 'aboveBar', color: markerColor('--accent', '#38bdf8'), shape: side === 'CE' ? 'arrowUp' : 'arrowDown', text: 'Entry' });
+        if (position.state === 'closed' && position.exit !== null) positionMarkers.push({ time: position.to, position: side === 'CE' ? 'aboveBar' : 'belowBar', color: markerColor(trace.paper?.r >= 0 ? '--pos' : '--neg', '#38bdf8'), shape: 'circle', text: TraceView.outcome(trace).label });
+      }
+      return { window: { from: start, to: end }, levels, markers: details ? markers.concat(positionMarkers) : positionMarkers, position, details };
     },
 
-    toggleLiveTraceView(traceId) {
+    toggleLiveTraceView(traceId, { silent = false } = {}) {
       if (this.selectedTraceId && String(this.selectedTraceId) === String(traceId)) {
-        this.clearTraceView();
-        return;
+        this.refreshTraceView('live', true);
+        $('#niftyChart')?.closest('.nifty-chart-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return true;
       }
       const items = Array.isArray(this.traces?.items) ? this.traces.items : [];
       const trace = items.find((item) => String(item.id) === String(traceId));
-      if (!trace) return;
+      if (!trace) return false;
       const focus = this.chartFocusFromTrace(trace);
       if (!focus) {
         toast('This setup has no chart timestamps yet. Refresh the desk and try again.', 'warn', 4200);
-        return;
+        return false;
       }
       const sessions = niftySessions((this.chartFull || {}).candles || []);
       if (trace.date && !sessions.includes(String(trace.date))) {
         toast('This setup is outside the loaded chart window.', 'warn', 4200);
-        return;
+        return false;
       }
       if (!this.chartRangeCoversDate(trace.date)) {
         this.chartRange = 'all';
@@ -4064,10 +4187,11 @@
       this.selectedTraceId = trace.id;
       this.renderTraces();
       this.syncTraceFocusChip();
-      DeskCharts.focusSetup($('#niftyChart'), focus);
+      this.refreshTraceView('live', true);
       const chartCard = $('#niftyChart')?.closest('.nifty-chart-card');
       if (chartCard) chartCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      toast(`Setup #${String(trace.seq || 0).padStart(2, '0')} ${trace.side} highlighted on the live chart.`, 'info', 2400);
+      if (!silent) toast(`Setup #${String(trace.seq || 0).padStart(2, '0')} ${trace.side} highlighted on the live chart.`, 'info', 2400);
+      return true;
     },
 
     clearTraceView({ silent = false } = {}) {
@@ -4077,6 +4201,7 @@
         this.renderTraces();
       }
       this.syncTraceFocusChip();
+      this.renderTraceTicket(null, 'live');
       if (!silent) toast('Setup highlight cleared.', 'info', 1800);
     },
 
@@ -4171,8 +4296,12 @@
         this.syncReplayTraceFocusChip();
         return;
       }
-      const all = payload.items;
-      const counts = payload.counts || {};
+      const all = this.replayTraceItems();
+      const counts = { total: all.length, passed: 0, blocked: 0, expired: 0, invalidated: 0, unknown: 0, pending: 0 };
+      all.forEach((trace) => {
+        const key = ({ PASS: 'passed', BLOCK: 'blocked', EXPIRED: 'expired', INVALIDATED: 'invalidated', UNKNOWN: 'unknown', PENDING: 'pending' })[trace.result];
+        if (key) counts[key] += 1;
+      });
       if (summary) {
         if (!all.length) {
           summary.textContent = 'No setups in this session';
@@ -4184,7 +4313,12 @@
             `${counts.blocked || 0} blocked`,
             `${(counts.expired || 0) + (counts.invalidated || 0)} not triggered`,
           ];
-          const byVariant = payload.by_variant || {};
+          const byVariant = {};
+          all.forEach((trace) => {
+            const variant = trace.variant || 'auto';
+            if (!byVariant[variant]) byVariant[variant] = { total: 0 };
+            byVariant[variant].total += 1;
+          });
           if (byVariant.auto || byVariant.curated) {
             const variantBits = [];
             if (byVariant.auto) variantBits.push(`A ${byVariant.auto.total || 0}`);
@@ -4197,19 +4331,16 @@
           summary.className = `soft-pill ${counts.blocked ? 'neg' : counts.passed ? 'pos' : ''}`.trim();
         }
       }
-      setTonedText(
-        'replayPhase2Basis',
-        `${payload.basis_label || 'Bar close'} · OI ${Number(payload.oi_threshold || this.replayOiThreshold || 12)}L`,
-      );
-      if (this.selectedReplayTraceId && !all.some((trace) => String(trace.id) === String(this.selectedReplayTraceId))) {
+      if (this.selectedReplayTraceId && !payload.items.some((trace) => String(trace.id) === String(this.selectedReplayTraceId))) {
         this.selectedReplayTraceId = null;
         DeskCharts.clearFocus($('#replayChart'));
       }
-      const items = this.filterTraces(all, this.replayTraceFilter, this.replayTraceTrackFilter || 'all');
+      const items = this.filterTraces(all, this.replayTraceFilter, this.replayTraceTrackFilter || 'all', this.replayTraceDirectionFilter, this.replayTraceStateFilter);
       this.renderTraceRows(host, items, all.length, {
         viewable: true,
         selectedId: this.selectedReplayTraceId,
-        emptyMessage: 'No setups in this replay session yet.',
+        emptyMessage: 'No setups at this replay candle yet. Step forward to reveal them.',
+        source: 'replay',
       });
       this.syncReplayTraceFocusChip();
     },
@@ -4217,7 +4348,7 @@
     syncReplayTraceFocusChip() {
       const chip = $('#replayTraceFocusChip');
       const clear = $('#replayTraceClearBtn');
-      const items = Array.isArray(this.replay?.traces?.items) ? this.replay.traces.items : [];
+      const items = this.replayTraceItems();
       const trace = this.selectedReplayTraceId
         ? items.find((item) => String(item.id) === String(this.selectedReplayTraceId))
         : null;
@@ -4256,11 +4387,7 @@
 
     viewReplayTrace(traceId) {
       if (!this.replay) return;
-      if (this.selectedReplayTraceId && String(this.selectedReplayTraceId) === String(traceId)) {
-        this.clearReplayTraceView();
-        return;
-      }
-      const items = Array.isArray(this.replay.traces?.items) ? this.replay.traces.items : [];
+      const items = this.replayTraceItems();
       const trace = items.find((item) => String(item.id) === String(traceId));
       if (!trace) return;
       const bar = this.replayTraceBar(trace);
@@ -4271,8 +4398,7 @@
       this.stopPlay();
       this.selectedReplayTraceId = trace.id;
       this.stepReplay(bar);
-      const focus = this.chartFocusFromTrace(trace);
-      if (focus) DeskCharts.focusSetup($('#replayChart'), focus);
+      this.refreshTraceView('replay', true);
       this.renderReplayTraces();
       const viewport = $('#replayChart')?.closest('.replay-viewport');
       if (viewport) viewport.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -4287,6 +4413,7 @@
         this.renderReplayTraces();
       }
       this.syncReplayTraceFocusChip();
+      this.renderTraceTicket(null, 'replay');
       if (!silent) toast('Replay setup highlight cleared.', 'info', 1800);
     },
 
@@ -4327,7 +4454,6 @@
           session: sessionDate,
           character,
           scenario,
-          trigger: this.replayTriggerBasis === 'intrabar' ? 'intrabar' : 'close',
           oi_threshold: String(this.replayOiThreshold === 15 ? 15 : 12),
           tracks: (this.replayTracks.length ? this.replayTracks : ['auto']).join(','),
         });
@@ -4339,15 +4465,12 @@
         // Reflect the server's canonical ids in the pickers/telemetry.
         this.replayScenario = normaliseReplayScenario(data.scenario || scenario);
         this.syncReplayScenarioPicker();
-        const basis = String(data.trigger?.basis || '').toLowerCase();
-        if (basis) this.replayTriggerBasis = basis === 'intrabar' ? 'intrabar' : 'close';
         const servedThreshold = Number(data.oi_gate?.threshold);
         if (servedThreshold === 12 || servedThreshold === 15) this.replayOiThreshold = servedThreshold;
         const servedTracks = Array.isArray(data.tracks?.enabled)
           ? data.tracks.enabled.filter((track) => track === 'auto' || track === 'curated')
           : [];
         if (servedTracks.length) this.replayTracks = servedTracks;
-        this.syncReplayBasisInputs();
         this.syncReplayThresholdInputs();
         this.syncReplayTrackControls();
         this.syncReplayChartButtons();
@@ -4394,6 +4517,9 @@
       payload.zoneLevels = nearestNiftyLevels(primaryLevels, step.price, 6);
       const host = $('#replayChart');
       if (host) {
+        // Remove the previous candle's focus before replacing series data;
+        // rewinding must not leave future entry/exit markers on the chart.
+        DeskCharts.clearFocus(host);
         DeskCharts.mountWithPayload(host, payload, {
           minimal: true,
           priceLines: false,
@@ -4436,7 +4562,7 @@
       setTonedText('telemetryCeGate', gateCE, gateCE === 'PASS' ? 'pos' : gateCE === 'BLOCK' ? 'neg' : 'warn');
       setTonedText('telemetryPeGate', gatePE, gatePE === 'PASS' ? 'pos' : gatePE === 'BLOCK' ? 'neg' : 'warn');
       const open = step.paper?.open_trade;
-      setTonedText('telemetryTrade', open ? `Long ${open.side} @ ${niftyNumber(open.entry, 2)}` : '—', open ? 'pos' : '');
+      setTonedText('telemetryTrade', open ? `${open.side === 'CE' ? 'Long' : 'Short'} ${open.side} @ ${niftyNumber(open.entry, 2)}` : '—', open ? (open.side === 'CE' ? 'pos' : 'neg') : '');
       const realized = Number(step.paper?.realized_r);
       const pnlEl = $('#telemetryPnl');
       if (pnlEl) {
@@ -4447,6 +4573,8 @@
       this.renderReplayChain(step.chain || {});
       this.renderReplayEvents(bounded);
       this.updateReplayLevelCount(step);
+      this.renderReplayTraces();
+      this.refreshTraceView('replay');
       this.setPlayButton(Boolean(this.playTimer));
       if (bounded >= steps.length - 1) this.stopPlay();
     },
@@ -4502,17 +4630,6 @@
       } else {
         setTonedText('replayLevelCount', '0 Levels Active');
       }
-    },
-
-    syncReplayBasisInputs() {
-      const select = $('#replayPhase2Trigger');
-      const basis = this.replayTriggerBasis === 'intrabar' ? 'intrabar' : 'close';
-      if (select && select.value !== basis) select.value = basis;
-      setTonedText(
-        'replayPhase2Basis',
-        (this.replay && this.replay.trigger && this.replay.trigger.label)
-          || (basis === 'close' ? 'Bar close' : 'Intrabar (wick break)'),
-      );
     },
 
     syncReplayThresholdInputs() {
@@ -4982,6 +5099,8 @@
 
   pageInit.phase2_lab = () => window.Phase2Lab?.init();
   pageInit.phase2_lab.refresh = () => window.Phase2Lab?.refresh();
+  pageInit.phase3_lab = () => window.Phase3Lab?.init();
+  pageInit.phase3_lab.refresh = () => window.Phase3Lab?.refresh();
 
   // The Telegram settings page is self-contained in static/telegram.js.
   pageInit.telegram = () => {

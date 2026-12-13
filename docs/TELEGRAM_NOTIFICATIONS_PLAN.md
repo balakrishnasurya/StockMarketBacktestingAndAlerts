@@ -2,6 +2,10 @@
 
 **Status:** implemented. Scope confirmed with the user:
 
+**Update (2026-12-09):** `nifty_notify_basis` was removed. The notifier always uses
+the same wick trigger and fills the trigger price; forming-bar previews are gated by
+`nifty_notify_live_enabled` alone. The basis rows below are historical.
+
 - Notify **NEW** triggers only.
 - **One message per trigger** (no digest/grouping).
 - **Server-side scheduler** included, so alerts do not need the browser open.

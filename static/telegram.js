@@ -211,6 +211,15 @@
     host.innerHTML = message.html;
     const label = $('#tgPreviewLabel');
     if (label) label.textContent = message.label || '';
+    const note = $('#tgPreviewNote');
+    if (note) {
+      // The buffer note only makes sense when the ticket carries a contract
+      // block; ARMED/TRIGGER previews without an option plan keep it hidden.
+      const hasPlan = /NIFTY\s+\d{2}\s+[A-Z]{3}\s+\d+\s+(CALL|PUT)/.test(
+        message.html || ''
+      );
+      note.hidden = !hasPlan;
+    }
     const time = $('#tgPreviewTime');
     if (time) time.textContent = isEarly ? '14:20' : '14:25';
     $$('[data-tg-style]').forEach((button) => {
@@ -241,6 +250,13 @@
       far_from_trigger: 'price far from trigger',
       invalidated: 'setup invalidated',
       triggered: 'trigger already fired',
+      trigger_priority: 'trigger took priority',
+      already_announced: 'already announced',
+      plan_missing: 'option plan missing',
+      gate_unknown: 'OI gate unknown',
+      stale_snapshot: 'option quotes stale',
+      spot_not_genuine: 'spot unavailable',
+      no_eligible_contract: 'no eligible contract',
     };
     return labels[reason] || String(reason || '').replace(/_/g, ' ');
   }
@@ -258,8 +274,11 @@
   function kindLabel(kind) {
     return {
       early: 'Early',
+      armed_pass: 'ARMED PASS',
       reclaim: 'Reclaim',
       trigger: 'Trigger',
+      lab_armed: 'Test ARMED',
+      lab_trigger: 'Test TRIGGER',
     }[kind] || 'Trigger';
   }
 
@@ -271,7 +290,9 @@
       const cards = [
         ['Entries', today.total || 0],
         ['Sent', today.sent || 0],
+        ['Trigger', today.trigger_sent || 0],
         ['Early', today.early_sent || 0],
+        ['ARMED PASS', today.armed_pass_sent || 0],
         ['Reclaim', today.reclaim_sent || 0],
         ['Suppressed', today.suppressed_total || 0],
         ['Trigger cap', `${budget.used || 0}/${budget.max || '∞'}`],
@@ -332,7 +353,10 @@
     if (would.length) {
       parts.push('<h4 class="pos">Would send</h4><ul>');
       would.forEach((item) => {
-        parts.push(`<li>${kindLabel(item.kind)} · ${escapeText(item.time || '')} ${escapeText(item.side || '')} · ${escapeText(item.variant || '')} · ${escapeText(item.gate || '')}</li>`);
+        const suffix = item.kind === 'armed_pass'
+          ? (item.update ? ' · PASS update' : ' · OI PASS + option plan')
+          : '';
+        parts.push(`<li>${kindLabel(item.kind)} · ${escapeText(item.time || '')} ${escapeText(item.side || '')} · ${escapeText(item.variant || '')} · ${escapeText(item.gate || '')}${suffix}</li>`);
       });
       parts.push('</ul>');
     }
@@ -401,7 +425,6 @@
     setChecked('tgTrack', (config.tracks || []).filter((item) => item.enabled).map((item) => item.id));
     setChecked('tgSide', settings.nifty_notify_sides || ['ce', 'pe']);
     setChecked('tgGate', settings.nifty_notify_gate_outcomes || ['pass', 'block', 'unknown']);
-    if ($('#tgBasis')) $('#tgBasis').value = settings.nifty_notify_basis || 'intrabar';
     if ($('#tgDuplicateMode')) $('#tgDuplicateMode').value = settings.nifty_notify_duplicate_mode || 'prefer_curated';
     if ($('#tgInterval')) $('#tgInterval').value = String(settings.nifty_notify_interval_minutes || 1);
     if ($('#tgWindowStart')) $('#tgWindowStart').value = settings.nifty_notify_window_start || '09:20';
@@ -435,7 +458,6 @@
       nifty_level_tracks: checkedValues('tgTrack'),
       nifty_notify_sides: checkedValues('tgSide'),
       nifty_notify_gate_outcomes: checkedValues('tgGate'),
-      nifty_notify_basis: $('#tgBasis')?.value || 'intrabar',
       nifty_notify_duplicate_mode: $('#tgDuplicateMode')?.value || 'prefer_curated',
       nifty_notify_interval_minutes: Number($('#tgInterval')?.value) || 1,
       nifty_notify_window_start: $('#tgWindowStart')?.value || '09:20',

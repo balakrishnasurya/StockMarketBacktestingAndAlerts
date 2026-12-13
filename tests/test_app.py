@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGES = ["nifty", "phase2_lab", "telegram"]
+PAGES = ["nifty", "phase2_lab", "phase3_lab", "telegram"]
 # Page ids that must no longer be part of the active shell.
 INACTIVE_PAGES = [
     "command-center",

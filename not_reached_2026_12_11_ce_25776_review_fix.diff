@@ -1,0 +1,160 @@
+﻿# Phase 3 Lab review response - case not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db)
+#
+# Section 1 (first response): reviewed-condition comments + regression test.
+# Section 2 (follow-up):        #P3TestCase3 naming on every reference to the case.
+#
+# ---- Section 1: accepted-condition comments + regression test ----
+diff --git a/services/phase3_lab.py b/services/phase3_lab.py
+index 9ac2797..e9b68ee 100644
+--- a/services/phase3_lab.py
++++ b/services/phase3_lab.py
+@@ -275,6 +275,10 @@ def _diff_for_side(side: str, put_lakh: float | None, call_lakh: float | None) -
+ 
+ 
+ def _gate_outcome(gate: dict | None, *, reached: bool) -> str:
++    # Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db):
++    # record NOT_REACHED — the 12:25 breakout above 25,776.10 never triggered
++    # Phase 2, so the run has no Phase-3 gate and no reference row; the system
++    # must not evaluate or worry about Phase 3 until Phase 2 is activated.
+     if not reached:
+         return "NOT_REACHED"
+     if not gate or not gate.get("available"):
+@@ -2002,6 +2006,12 @@ def _run_notes(
+ ) -> list[str]:
+     notes: list[str] = []
+     if not (case.get("phase3") or {}).get("reached"):
++        # Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db):
++        # record NOT_REACHED — the 12:25 breakout above 25,776.10 never
++        # triggered Phase 2, so only the skipped-Phase-3 outcome is recorded
++        # and the 12:30 breakout snapshot (25,800, BLOCK) stays context only.
++        # The system must not evaluate or worry about Phase 3 until Phase 2 is
++        # actually activated.
+         notes.append(
+             f"Phase 3 not reached: {case.get('phase3', {}).get('reason') or 'Phase 2 did not trigger'}."
+         )
+diff --git a/tests/test_phase3_lab.py b/tests/test_phase3_lab.py
+index 8cbf104..87dfba8 100644
+--- a/tests/test_phase3_lab.py
++++ b/tests/test_phase3_lab.py
+@@ -334,6 +334,66 @@ def test_not_reached_outcome_run_can_carry_a_verdict(store):
+     assert "Phase 3 not reached" in prompt["prompt"]
+ 
+ 
++def test_not_reached_reviewed_run_records_the_outcome_without_a_gate(store, monkeypatch):
++    """not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db).
++
++    The 12:25 breakout above 25,776.10 never produced a Phase-2 entry, so the
++    reviewed current-rule run must record NOT_REACHED and must not evaluate the
++    Phase-3 gate. The captured 12:30 breakout snapshot (strike 25,800, gate
++    BLOCK) stays context only: it never supplies a target, reference row, PASS
++    or BLOCK for this run.
++    """
++    case = lab.case_detail(lab.CASE_NOT_REACHED_ID)["case"]
++    assert case["phase3"] == {
++        "reached": False,
++        "status": "NOT_REACHED",
++        "reason": "Phase 2 did not trigger",
++    }
++    assert case["anchors"]["level"] == pytest.approx(25776.1)
++    assert case["anchors"]["entry"] is None
++    assert case["trigger"] is None
++    observation = next(
++        item for item in case["observations"] if item["role"] == "breakout_gate"
++    )
++    assert observation["observed_at"] == "12:30"
++    assert observation["recorded"]["strike"] == pytest.approx(25800.0)
++    assert observation["recorded"]["gate"] == "BLOCK"
++
++    gate_calls: list[tuple] = []
++    production_gate = lab.evaluate_gate
++
++    def spy(*args, **kwargs):
++        gate_calls.append(args)
++        return production_gate(*args, **kwargs)
++
++    monkeypatch.setattr(lab, "evaluate_gate", spy)
++
++    run = lab.run_case(lab.CASE_NOT_REACHED_ID)  # reviewed anchor = current rule
++    detail = run["detail"]
++    assert gate_calls == [], "Phase 3 must not be evaluated before Phase 2 triggers"
++    assert run["run"]["status"] == "NOT_REACHED"
++    assert detail["status"] == "NOT_REACHED"
++    assert detail["reached"] is False
++    assert detail["gate"] is None
++    assert detail["target_strike"] is None  # no Phase-2 entry to resolve
++    assert detail["reference_strike"] is None
++    assert detail["used_row"] is False
++    assert detail["available"] is False
++    assert detail["reason"] == "This anchor has no price in the captured case."
++    assert run["run"]["notes"] == ["Phase 3 not reached: Phase 2 did not trigger."]
++
++    # Even the captured broken-level anchor only resolves its 25,800 target:
++    # the run still records NOT_REACHED with no gate (Phase 2 was never on).
++    broken = lab.run_case(lab.CASE_NOT_REACHED_ID, lab.ANCHOR_BROKEN)
++    assert gate_calls == [], "the captured replay must not evaluate a Phase-3 gate"
++    assert broken["run"]["status"] == "NOT_REACHED"
++    assert broken["detail"]["gate"] is None
++    assert broken["detail"]["target_strike"] == pytest.approx(25800.0)
++    assert broken["detail"]["reference_strike"] is None
++    assert broken["detail"]["used_row"] is False
++    assert broken["detail"]["available"] is False
++
++
+ def test_case_revisions_are_frozen_and_edits_create_new_revisions(store):
+     original = lab.case_detail(lab.CASE_SYNTH_ID)["case"]
+     assert original["revision"] == 1
+
+# ---- Section 2: #P3TestCase3 naming ----
+diff --git a/nifty_three_phase.py b/nifty_three_phase.py
+index 7657301..b940093 100644
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -61,7 +61,7 @@ from config import IST
+ # Phase 3 Lab references use the full case id + run id plus #P3TestCase<number>
+ # (real-2026-12-11-ce-25776 is #P3TestCase1, synthetic-ce-25800-vs-25850 is
+-# #P3TestCase2). Use a complete tag for each case, including grouped references;
+-# the Phase 2 numbers match the Lab catalog and the IDs preserve the link to
+-# review history.
++# #P3TestCase2, not-reached-2026-12-11-ce-25776 is #P3TestCase3). Use a complete
++# tag for each case, including grouped references; the Phase 2 numbers match the
++# Lab catalog and the IDs preserve the link to review history.
+ 
+ # ─────────────────────────────────────────────────────────────────────────────
+@@ -1466,4 +1466,9 @@ def simulate_patterns(
+                     # captured broken-level strike 25,800 (+11.00L < 12.00L)
+                     # stays historical evidence only.
++                    # Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db) · #P3TestCase3:
++                    # Phase 3 is only evaluated after the Phase-2 trigger above;
++                    # the 12:25 breakout above 25,776.10 never produced a
++                    # qualifying pullback and trigger, so this gate is never
++                    # reached and the Lab records NOT_REACHED with no gate OI.
+                     oi = evaluate_oi_gate(CE, entry, cfg, oi_rows)
+                     if oi.passed:
+diff --git a/services/phase3_lab.py b/services/phase3_lab.py
+index 9b123f2..2344f9c 100644
+--- a/services/phase3_lab.py
++++ b/services/phase3_lab.py
+@@ -95,4 +95,8 @@ CASE_REAL_ID = "real-2026-12-11-ce-25776"
+ # broken-level strike 25,800 (+11.00L < 12.00L -> BLOCK) is kept as evidence.
+ CASE_SYNTH_ID = "synthetic-ce-25800-vs-25850"
++# Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db) · #P3TestCase3:
++# the 12:25 breakout above 25,776.10 never produced a Phase-2 trigger, so Phase 3
++# was never reached; the outcome run is recorded as NOT_REACHED and no OI gate is
++# evaluated for this case.
+ CASE_NOT_REACHED_ID = "not-reached-2026-12-11-ce-25776"
+ 
+@@ -276,5 +280,5 @@ def _diff_for_side(side: str, put_lakh: float | None, call_lakh: float | None) -
+ 
+ def _gate_outcome(gate: dict | None, *, reached: bool) -> str:
+-    # Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db):
++    # Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db) · #P3TestCase3:
+     # record NOT_REACHED — the 12:25 breakout above 25,776.10 never triggered
+     # Phase 2, so the run has no Phase-3 gate and no reference row; the system
+@@ -2007,5 +2011,5 @@ def _run_notes(
+     notes: list[str] = []
+     if not (case.get("phase3") or {}).get("reached"):
+-        # Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db):
++        # Phase 3 Lab not-reached-2026-12-11-ce-25776 r1 (8c8f925fb71548db) · #P3TestCase3:
+         # record NOT_REACHED — the 12:25 breakout above 25,776.10 never
+         # triggered Phase 2, so only the skipped-Phase-3 outcome is recorded
+

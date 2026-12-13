@@ -125,7 +125,6 @@ def test_trace_groups_phase1_phase2_and_gate():
         _bars(),
         _ladder(),
         session_date=date(2026, 11, 25),
-        trigger_basis="intrabar",
         gate_rows=[n3.OIRow(100.0, 40.0, 60.0)],
         gate_cfg=_oi_config(),
         start_local=0,
@@ -156,7 +155,6 @@ def test_trace_captures_breakout_and_armed_oi_snapshots():
         _bars(),
         _ladder(),
         session_date=date(2026, 11, 25),
-        trigger_basis="intrabar",
         gate_rows=[n3.OIRow(100.0, 40.0, 60.0)],
         gate_cfg=_oi_config(),
         start_local=0,
@@ -197,7 +195,6 @@ def test_merge_live_traces_freezes_first_breakout_and_armed_gate(
         }
         return {
             "date": "2026-11-25",
-            "trigger_basis": "intrabar",
             "items": [
                 {
                     "id": "trace-early-1",
@@ -252,7 +249,6 @@ def test_trace_marks_expired_setup_and_wick():
         _bars(),
         _ladder(),
         session_date=date(2026, 11, 25),
-        trigger_basis="close",
         gate_rows=[n3.OIRow(100.0, 40.0, 60.0)],
         gate_cfg=_oi_config(),
         start_local=0,
@@ -283,7 +279,6 @@ def test_trace_links_paper_trade_and_blocked_gate():
         risk=7.0,
         breakout_idx=1,
         pullback_idx=2,
-        entry_timing="Intrabar",
     )
     trade = n3.Trade(
         side=n3.PE,
@@ -311,7 +306,6 @@ def test_trace_links_paper_trade_and_blocked_gate():
         bars,
         _ladder(),
         session_date=date(2026, 11, 25),
-        trigger_basis="intrabar",
         gate_rows=[n3.OIRow(100.0, 60.0, 40.0)],
         gate_cfg=_oi_config(),
         signals=[signal],
@@ -372,14 +366,13 @@ def test_trace_trigger_level_follows_the_latest_rearm():
         bars,
         _ladder(),
         session_date=date(2026, 11, 25),
-        trigger_basis="close",
         start_local=0,
         latest_local=4,
     )
     item = payload["items"][0]
     assert item["phase2"]["armed"]["pullback"] == pytest.approx(98.6)
-    assert item["phase2"]["armed"]["trigger_level"] == pytest.approx(97.6)
-    assert item["phase2"]["trigger_level"] == pytest.approx(97.6)
+    assert item["phase2"]["armed"]["trigger_level"] == pytest.approx(98.6)
+    assert item["phase2"]["trigger_level"] == pytest.approx(98.6)
     assert item["phase2"]["trigger"]["entry"] == pytest.approx(97.4)
     print("✅ test_trace_trigger_level_follows_the_latest_rearm PASSED")
 
@@ -414,12 +407,11 @@ def test_trace_trigger_level_keeps_single_arm_value():
         bars,
         _ladder(),
         session_date=date(2026, 11, 25),
-        trigger_basis="close",
         start_local=0,
         latest_local=4,
     )
     item = payload["items"][0]
-    assert item["phase2"]["trigger_level"] == pytest.approx(97.0)
+    assert item["phase2"]["trigger_level"] == pytest.approx(98.0)
     print("✅ test_trace_trigger_level_keeps_single_arm_value PASSED")
 
 
@@ -438,10 +430,9 @@ def test_trace_marks_end_of_data_trade_open():
         risk=104.0,
         breakout_idx=1,
         pullback_idx=2,
-        entry_timing="Intrabar",
     )
     trade = n3.simulate_trade_outcomes(
-        [signal], bars, n3.Nifty3PConfig(entry_timing="Intrabar")
+        [signal], bars, n3.Nifty3PConfig()
     )[0]
     # The engine's mark-to-market sentinel: exit_idx is the last bar and the
     # exit price / R are marks, because the position never hit stop or target.
@@ -453,7 +444,6 @@ def test_trace_marks_end_of_data_trade_open():
         bars,
         _ladder(),
         session_date=date(2026, 11, 25),
-        trigger_basis="intrabar",
         gate_rows=[n3.OIRow(100.0, 40.0, 60.0)],
         gate_cfg=_oi_config(),
         signals=[signal],
@@ -482,7 +472,6 @@ def test_merge_live_traces_keeps_first_gate(tmp_path, monkeypatch):
     def payload(gate: str, passed: bool) -> dict:
         return {
             "date": "2026-11-25",
-            "trigger_basis": "intrabar",
             "items": [
                 {
                     "id": "trace-1",
@@ -512,7 +501,7 @@ def test_merge_live_traces_keeps_first_gate(tmp_path, monkeypatch):
         (tmp_path / "nifty_setup_traces.json").read_text(encoding="utf-8")
     )
     assert (
-        stored["sessions"]["2026-11-25"]["intrabar|lv=auto"]["traces"][0]["phase3"][
+        stored["sessions"]["2026-11-25"]["lv=auto"]["traces"][0]["phase3"][
             "gate"
         ]
         == "PASS"
@@ -530,7 +519,6 @@ def test_trace_carries_chart_coordinates():
         bars,
         _ladder(),
         session_date=date(2026, 11, 25),
-        trigger_basis="intrabar",
         gate_rows=[n3.OIRow(100.0, 40.0, 60.0)],
         gate_cfg=_oi_config(),
         start_local=0,
@@ -567,7 +555,7 @@ def test_trace_carries_chart_coordinates():
 
 def test_trace_from_real_pattern_events():
     df = pe_setup()
-    config = base_config(entry_timing="Intrabar")
+    config = base_config()
     pattern = n3.simulate_patterns(df, config, track_states=True)
     events = desk._events_for_states(
         pattern.states,
@@ -582,7 +570,6 @@ def test_trace_from_real_pattern_events():
         df,
         pattern.last_ladder,
         session_date=df["timestamp"].iloc[0].date(),
-        trigger_basis="intrabar",
         gate_rows=[n3.OIRow(100.0, 40.0, 60.0)],
         gate_cfg=_oi_config(),
         signals=pattern.signals,
@@ -596,7 +583,7 @@ def test_trace_from_real_pattern_events():
     assert item["phase1"]["level"] == 100.0
     assert item["phase2"]["trigger"]["time"] == "09:30"
     assert item["phase3"]["gate"] == "PASS"
-    assert item["paper"]["r"] == 1.5
+    assert item["paper"]["r"] == pytest.approx((96.2 - 80.5) / 30.0, abs=1e-3)
 
 
 # ── Store persistence: version guard, unreadable stores, gate freezing ────
@@ -612,7 +599,6 @@ def _store_payload(
 ) -> dict:
     return {
         "date": session,
-        "trigger_basis": "intrabar",
         "items": [
             {
                 "id": "trace-1",
@@ -639,7 +625,7 @@ def _store_payload(
 
 def _stored_traces(path: Path, session: str = "2026-11-25") -> list[dict]:
     store = json.loads(path.read_text(encoding="utf-8"))
-    return store["sessions"][session]["intrabar|lv=auto"]["traces"]
+    return store["sessions"][session]["lv=auto"]["traces"]
 
 
 def test_merge_live_traces_freezes_unknown_first_gate(tmp_path, monkeypatch):
@@ -805,7 +791,7 @@ def test_malformed_trace_store_version_is_refused(
     path.write_text(
         '{"version": '
         + version_json
-        + ', "sessions": {"2026-11-24": {"intrabar|lv=auto": '
+        + ', "sessions": {"2026-11-24": {"lv=auto": '
         '{"traces": [{"id": "stored"}]}}}}',
         encoding="utf-8",
     )
@@ -863,3 +849,99 @@ def test_trace_store_write_failure_is_logged(tmp_path, monkeypatch, caplog):
     assert merged["items"][0]["phase3"]["gate"] == "PASS"
     assert not path.exists()
     assert "Could not persist setup traces" in caplog.text
+
+
+def test_pending_armed_setup_exposes_a_current_gate():
+    """A waiting setup keeps a live "current" gate beside the frozen snapshots."""
+    events = [
+        _event(0, "09:15", "levels", "", "Levels built", phase=1),
+        _event(1, "09:20", "breakout", "CE", "CE breakout above 100", level=100.0),
+        _event(
+            2,
+            "09:25",
+            "armed",
+            "CE",
+            "CE pullback armed @ 98",
+            level=100.0,
+            price=98.0,
+        ),
+    ]
+    payload = trace_mod.build_setup_traces(
+        events,
+        _bars(),
+        _ladder(),
+        session_date=date(2026, 11, 25),
+        gate_rows=[n3.OIRow(100.0, 60.0, 40.0)],
+        gate_cfg=_oi_config(),
+        start_local=0,
+        latest_local=4,
+    )
+    item = payload["items"][0]
+    current = item["phase3_current"]
+    assert current["gate"] == "PASS"
+    assert current["trigger"] == 98.0
+    assert current["setup_id"] == item["id"]
+    assert current["source"] == "live"
+    assert item["phase2"]["outcome"] == "pending"
+    assert item["phase3"]["gate"] == "NOT_REACHED"
+    assert "option_plan_armed" not in item
+
+    triggered = trace_mod.build_setup_traces(
+        _events_triggered(),
+        _bars(),
+        _ladder(),
+        session_date=date(2026, 11, 25),
+        gate_rows=[n3.OIRow(100.0, 60.0, 40.0)],
+        gate_cfg=_oi_config(),
+        start_local=0,
+        latest_local=4,
+    )
+    assert "phase3_current" not in triggered["items"][0]
+
+
+def test_current_gate_refreshes_while_frozen_gates_stay(tmp_path, monkeypatch):
+    """BLOCK -> PASS moves phase3_current only; breakout/armed stay frozen."""
+    monkeypatch.setattr(trace_mod, "TRACE_STORE_FILE", tmp_path / "traces.json")
+    events = [
+        _event(0, "09:15", "levels", "", "Levels built", phase=1),
+        _event(1, "09:20", "breakout", "CE", "CE breakout above 100", level=100.0),
+        _event(
+            2,
+            "09:25",
+            "armed",
+            "CE",
+            "CE pullback armed @ 98",
+            level=100.0,
+            price=98.0,
+        ),
+    ]
+    blocked = trace_mod.build_setup_traces(
+        events,
+        _bars(),
+        _ladder(),
+        session_date=date(2026, 11, 25),
+        gate_rows=[n3.OIRow(100.0, 40.0, 60.0)],
+        gate_cfg=_oi_config(),
+        start_local=0,
+        latest_local=4,
+    )
+    first = trace_mod.merge_live_traces(blocked, persist=True)
+    item = first["items"][0]
+    assert item["phase3_current"]["gate"] == "BLOCK"
+    assert item["phase3_armed"]["gate"] == "BLOCK"
+
+    passing = trace_mod.build_setup_traces(
+        events,
+        _bars(),
+        _ladder(),
+        session_date=date(2026, 11, 25),
+        gate_rows=[n3.OIRow(100.0, 60.0, 40.0)],
+        gate_cfg=_oi_config(),
+        start_local=0,
+        latest_local=4,
+    )
+    second = trace_mod.merge_live_traces(passing, persist=True)
+    item = second["items"][0]
+    assert item["phase3_current"]["gate"] == "PASS"
+    assert item["phase3_armed"]["gate"] == "BLOCK"
+    assert item["phase3_breakout"]["gate"] == "BLOCK"

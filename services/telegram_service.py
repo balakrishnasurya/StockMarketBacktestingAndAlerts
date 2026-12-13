@@ -25,7 +25,6 @@ from services.store import (
 NOTIFICATION_KEYS = (
     "nifty_telegram_enabled",
     "nifty_notify_interval_minutes",
-    "nifty_notify_basis",
     "nifty_notify_sides",
     "nifty_notify_gate_outcomes",
     "nifty_notify_duplicate_mode",
@@ -75,6 +74,7 @@ def _options() -> dict:
             {"id": "prefer_auto", "label": "Prefer Auto"},
         ],
         "styles": [dict(item) for item in telegram_preview.STYLES],
+        "scenarios": [dict(item) for item in telegram_preview.SCENARIOS],
         "early_scenarios": [
             dict(item) for item in telegram_preview.EARLY_SCENARIOS
         ],
@@ -83,6 +83,38 @@ def _options() -> dict:
             {"id": "intrabar", "label": "Intrabar"},
             {"id": "close", "label": "Bar close"},
         ],
+    }
+
+
+def option_plan_rules() -> dict:
+    """The read-only strike-selection rules behind an ARMED/TRIGGER ticket.
+
+    Version 1 keeps these fixed in code (``OptionSelectionConfig``); the page
+    shows them so an operator can tell why a contract was or was not chosen.
+    Imported lazily so the settings page never pays for the strategy stack
+    unless it asks for this panel.
+    """
+    from nifty_three_phase import (
+        OPTION_SELECTION_VERSION,
+        Nifty3PConfig,
+        OptionSelectionConfig,
+    )
+
+    strategy = Nifty3PConfig()
+    selection = OptionSelectionConfig()
+    risk = float(strategy.stop_pts)
+    return {
+        "risk_points": risk,
+        "reward_points": risk * float(strategy.rr_target),
+        "entry_buffer_points": 3.0,
+        "min_delta": float(selection.min_delta),
+        "max_extrinsic_ratio": float(selection.max_extrinsic_ratio),
+        "max_spread_points": float(selection.max_spread_points),
+        "max_relative_spread": selection.max_relative_spread,
+        "max_snapshot_age_s": selection.max_snapshot_age_s,
+        "require_itm": bool(selection.require_itm),
+        "selection_version": OPTION_SELECTION_VERSION,
+        "config_version": selection.version,
     }
 
 
@@ -105,6 +137,7 @@ def config_payload() -> dict:
         "settings": notification_settings(settings),
         "tracks": _track_status(settings),
         "options": _options(),
+        "option_plan": option_plan_rules(),
         "status": {
             "scheduler": scheduler_status,
             "notifier": notifier_status,
@@ -180,12 +213,6 @@ def validate_patch(patch: dict) -> tuple[dict | None, str | None]:
         if error:
             return None, error
         clean["nifty_notify_gate_outcomes"] = gates
-
-    if "nifty_notify_basis" in patch:
-        basis = str(patch["nifty_notify_basis"] or "").strip().lower()
-        if basis not in {"intrabar", "close"}:
-            return None, "Basis must be intrabar or close."
-        clean["nifty_notify_basis"] = basis
 
     if "nifty_notify_duplicate_mode" in patch:
         mode = str(patch["nifty_notify_duplicate_mode"] or "").strip().lower()
@@ -356,6 +383,7 @@ __all__ = [
     "PATCH_KEYS",
     "config_payload",
     "notification_settings",
+    "option_plan_rules",
     "pause_notifications",
     "preview_messages",
     "save_config",

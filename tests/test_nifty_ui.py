@@ -16,7 +16,6 @@ REPLAY_IDS = (    "replayPhaseBuild",
     "replayPhaseSupportLabel",
     "replayPhaseResistanceLabel",
     "replayPhaseProximityDot",
-    "replayPhase2Basis",
     "replayPhase2Status",
     "replayPatternCEState",
     "replayPatternCEDetail",
@@ -61,7 +60,6 @@ REPLAY_PARITY_IDS = (
     "replayLevelAddForm",
     "replayLevelAddPrice",
     "replayLevelAddTag",
-    "replayPhase2Trigger",
     "replayPhase3Select",
     "replayCuratedPhaseBuild",
     "replayCuratedPhaseSupport",
@@ -109,8 +107,7 @@ def test_nifty_page_has_replay_phase_panels_and_trace_log(client):
     for element_id in REPLAY_IDS + REPLAY_PARITY_IDS:
         assert html.count(f'id="{element_id}"') == 1, element_id
     assert "Replay Setup Trace Log" in html
-    assert "Bar close" in html
-    assert "View jumps the replay to the setup's completion bar" in html
+    assert "View jumps the replay to the setup's entry or latest known event" in html
     # The replay desk carries the same Auto / Curated track panels and paper
     # accounts as the live desk, plus the Phase-1 custom-level input.
     assert html.count('data-replay-track-panel="auto"') == 3
@@ -127,6 +124,113 @@ def test_nifty_trace_header_has_focus_controls(client):
     assert html.count('id="traceFocusChip"') == 1
     assert html.count('id="traceClearBtn"') == 1
     assert "View zooms the live chart to the setup" in html
+
+
+# The live Setup Trace Log is the v2 expandable table. Replay keeps its own
+# compact trace list, so both control sets must exist exactly once.
+LIVE_TRACE_V2_IDS = (
+    "setupTraceCard",
+    "traceBasisChip",
+    "traceKpis",
+    "traceHideNoTrade",
+    "traceTrackFilter",
+    "traceSideFilter",
+    "traceSearchInput",
+    "traceExpandAll",
+    "traceExpandAllLabel",
+    "traceCsvBtn",
+    "setupTraceBody",
+    "traceFooterCount",
+    "traceToast",
+    "traceToastTitle",
+    "traceToastSide",
+    "traceToastCoords",
+)
+
+
+def test_nifty_page_has_the_setup_trace_v2_table(client):
+    html = client.get("/?page=nifty").data.decode("utf-8")
+    for element_id in LIVE_TRACE_V2_IDS:
+        assert html.count(f'id="{element_id}"') == 1, element_id
+    # The table carries all nine columns and sortable headers.
+    for column in ("Setup", "Time (IST)", "Side", "Key Level", "Trade Levels", "Pipeline", "R:R", "Outcome / P&amp;L", "Chart"):
+        assert column in html, column
+    assert html.count('data-sort="setup"') == 1
+    assert html.count('data-sort="outcome"') == 1
+    assert 'aria-label="Setup status filters"' in html
+    assert 'class="stl-note"' in html
+    assert 'Phase-2-only' in html
+    # The chart-sync toast sits outside the card so position:fixed can escape
+    # the card's layout containment and stay visible after View scrolls away.
+    assert html.index('id="traceFooterCount"') < html.index('id="traceToast"')
+    # The old live trace ids are gone; the replay copy is untouched.
+    assert 'id="setupTraceList"' not in html
+    assert 'id="traceFilter"' not in html
+    assert 'id="traceDirectionFilter"' not in html
+    assert 'id="traceStateFilter"' not in html
+    assert html.count('id="replayTraceList"') == 1
+
+
+def test_setup_trace_view_module_loads_before_dashboard(client):
+    html = client.get("/?page=nifty").data.decode("utf-8")
+    assert html.count("setup_trace_log.js") == 1
+    assert html.index("nifty_trace_view.js") < html.index("setup_trace_log.js")
+    assert html.index("setup_trace_log.js") < html.index("dashboard.js")
+
+
+def test_dashboard_wires_the_setup_trace_log_view():
+    script = _script()
+    for snippet in (
+        "initSetupTraceLog",
+        "new window.SetupTraceLog.SetupTraceLog",
+        "this.setupTraceLog.setPayload(payload)",
+        "this.setupTraceLog.setUnavailable(",
+        "positionFor: (trace) => this.tracePosition(trace, 'live')",
+        "onView: (trace) => this.toggleLiveTraceView(trace.id, { silent: true })",
+        "onClear: () => this.clearTraceView({ silent: true })",
+    ):
+        assert snippet in script, snippet
+    # The retired live-trace controls no longer have duplicate handlers.
+    assert "on($('#traceFilter')" not in script
+    assert "on($('#setupTraceList')" not in script
+    assert "on($('#traceCsvBtn')" not in script
+    assert "on($('#traceTrackFilter')" not in script
+
+
+def test_setup_trace_view_module_exports_projection_helpers():
+    module = (ROOT / "static" / "setup_trace_log.js").read_text(encoding="utf-8")
+    for snippet in (
+        "function buildRows(",
+        "function filterRows(",
+        "function sortRows(",
+        "function laneOf(",
+        "function outcomeOf(",
+        "function pipelineOf(",
+        "function timelineOf(",
+        "function csvCell(",
+        "class SetupTraceLog",
+        "root.SetupTraceLog = api",
+    ):
+        assert snippet in module, snippet
+
+
+def test_setup_trace_v2_css_has_the_table_states():
+    css = (ROOT / "static" / "nifty.css").read_text(encoding="utf-8")
+    for snippet in (
+        ".stl-kpi.is-active",
+        ".stl-row.is-selected",
+        ".stl-row.is-expanded",
+        ".stl-drawer-inner",
+        ".stl-detail-grid",
+        ".stl-progress-fill.is-win",
+        ".stl-switch input:checked + .stl-switch-track",
+        ".stl-toast.is-visible",
+        ".stl-row:focus-visible",
+        ".stl-detail-title.emerald",
+        ".stl-phase2-note",
+        ".stl-note",
+    ):
+        assert snippet in css, snippet
 
 
 def test_dashboard_wires_chart_focus_and_trace_views():
@@ -233,7 +337,6 @@ def test_dashboard_wires_two_tracks_and_level_editor():
         "setLevelCarry",
         "nifty_level_tracks",
         "eventTrackFilter",
-        "traceTrackFilter",
         "payload.zoneLevels",
         "primaryTrack",
     ):
@@ -257,14 +360,12 @@ def test_dashboard_wires_replay_parity():
         "renderReplayPaper",
         "renderReplayEvents",
         "renderEventBuckets",
-        "replayPhase2Trigger",
         "replayPhase3Select",
         "replayChartStyle",
         "replayDrawingTool",
         "drawingNamespace: 'replay'",
         "tracks: (this.replayTracks.length ? this.replayTracks : ['auto']).join(',')",
         "oi_threshold: String(this.replayOiThreshold",
-        "trigger: this.replayTriggerBasis",
     ):
         assert snippet in script, snippet
 
@@ -496,10 +597,10 @@ def test_nifty_selector_changes_do_not_force_a_refetch():
     script = _script()
     # The explicit Refresh button keeps the forced refetch…
     assert "on($('#niftyRefreshBtn'), 'click', () => this.loadLive({ force: true }));" in script
-    # …while the trigger-basis / OI-threshold changes recompute from the cache.
-    for marker in ("niftyTriggerBasis", "niftyOiThreshold"):
-        pattern = re.compile(r"localStorage\.setItem\('" + marker + r"'.*?this\.loadLive\(\{ force: false \}\);", re.S)
-        assert pattern.search(script), marker
+    # …while the OI-threshold change recomputes from the cache.
+    marker = "niftyOiThreshold"
+    pattern = re.compile(r"localStorage\.setItem\('" + marker + r"'.*?this\.loadLive\(\{ force: false \}\);", re.S)
+    assert pattern.search(script), marker
 
 
 def test_nifty_replay_telemetry_shows_the_scenario():
@@ -511,7 +612,6 @@ def test_nifty_replay_telemetry_shows_the_scenario():
     assert "replayScenario: 'mixed'," in script
     assert "const scenario = this.readReplayScenario();" in script
     assert "const params = new URLSearchParams({" in script
-    assert "trigger: this.replayTriggerBasis === 'intrabar' ? 'intrabar' : 'close'," in script
     assert "tracks: (this.replayTracks.length ? this.replayTracks : ['auto']).join(',')," in script
     # …and the telemetry row shows the payload scenario label *and* the date.
     assert "[scenarioLabel, sessionLabel].filter(Boolean).join(' · ')" in script

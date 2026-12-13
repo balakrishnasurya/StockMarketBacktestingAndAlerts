@@ -62,7 +62,7 @@ This is a code review, not a compile: TradingView is the only Pine runtime.
 ### 3.1 Confirmed logic
 
 - **Phase 1** builds a geometric bisection tree for weekly/daily/micro anchors, snaps nodes to a pivot histogram, merges confluences inside `mergeTol`, keeps the strongest nodes at least `minGap` apart, then adds pins and AUX midpoints.
-- **Phase 2** implements the intended sequence: breakout → pullback that retests the level → break of the pullback candle. `pbTol = 40` is the maximum pullback reclaim for both the **wick** and the **close** (`pb_close_tol = pb_tol = 40`). A valid pullback is evaluated before the `invalBuf` reset. `maxWaitTrig = 0` (default) allows unlimited trigger attempts after the pullback until invalidation/EOD; a positive value caps the attempts.
+- **Phase 2** implements the intended sequence: breakout → pullback → break of the pullback candle. A pullback retest of the level is **not required** (the Dec 2026 Lab case #6 `ce_retest` review removed the retest gate). Pullback **wick depth is unrestricted**, but the **close** must stay on the broken side: a PE pullback may wick above the level but must not close above it (CE mirror: must not close below). The Dec 2026 Lab case #5 `pe_reclaim` revision (2026-12-11) retired the old 50-point reclaim tolerance; a close through the level invalidates the setup. `maxWaitTrig = 0` (default) allows unlimited trigger attempts after the pullback until invalidation/EOD; a positive value caps the attempts.
 - **Phase 3** compares `PutOI − CallOI` (CE) or `CallOI − PutOI` (PE), checks the level-to-strike distance, and optionally PCR.
 - `request.security` is used without `lookahead`, so historical higher-timeframe values come from completed periods. The Python port mirrors that with completed daily/weekly bars only.
 - `varip` is used only for the live state machine; historical replay is not affected.
@@ -73,16 +73,16 @@ This is a code review, not a compile: TradingView is the only Pine runtime.
 | # | Finding | Impact | Action |
 |---|---|---|---|
 | P1 | `buildWindow` only builds the ladder for the **last `buildDays` days** of the chart | On a long chart, earlier signals have no levels | Python replay builds all history by default; `respect_build_window=True` reproduces Pine |
-| P2 | `entryTiming = "Intrabar"` alerts on a wick that may close back inside the candle | Repainting alerts | Python research/replay stays on **Bar close**; the live desk exposes an **Intrabar / Bar close** selector (defaults to Intrabar and remembers the choice per browser) |
+| P2 | Pine `entryTiming = "Intrabar"` alerts on a wick that may close back inside the candle | Repainting/early alerts | The Dec 2026 Lab decision removed the Intrabar / Bar close choice: a wick through the pullback high/low is the trigger everywhere, entry is the crossing price, and plans use the fixed 30-point stop / 45-point target. Forming-bar live alerts remain labelled unconfirmed. |
 | P3 | Phase 3 is manual in Pine (ladder or two values); no live option chain | Operationally stale quickly | NIFTY page generates a chain ladder; paste it before the session |
 | P4 | OI unit is **lakh contracts** in the Pine tooltip; Upstox returns raw OI | 100,000× mistakes | `nifty_oi.py` divides by 100,000; the page labels everything “L” |
 | P5 | The dashboard `P3 Put-Call diff` always shows Put−Call, even for PE | Misleading for PE | Treat the page's side-specific diff as authoritative |
 | P6 | The dashboard OI line uses the CE reference strike for both sides | PE reference can differ | Page shows the side-specific gate result |
 | P7 | `oiMode = "Two OI values"` ignores PCR | Expected; documented | No change |
-| P8 | Session is `0920–1500`; Pine can still hold a state after 15:00 | No new entries after 15:00, existing state resets next day | Keep as is; square-off is a broker/trader decision |
+| P8 | Session is `0920–1515` (Lab case #11, Dec 2026; previously `0920–1500`); Pine can still hold a state after 15:15 | No new entries after 15:15, existing state resets next day | Square-off stays a broker/trader decision (Python square-off 15:15) |
 | P9 | No exit engine in Pine — only drawn boxes | Backtest needs explicit assumptions | Fixed stop / R target / 15:15 square-off in Python |
 
-**Pine runtime checklist before trusting it:** load on NIFTY 5m, Asia/Kolkata, extended hours off; verify the first bar of a session rebuilds the ladder once; verify no alert fires outside 09:20–15:00; compare the alert timestamp of a known setup against the Python signal table.
+**Pine runtime checklist before trusting it:** load on NIFTY 5m, Asia/Kolkata, extended hours off; verify the first bar of a session rebuilds the ladder once; verify no alert fires outside 09:20–15:15; compare the alert timestamp of a known setup against the Python signal table.
 
 ---
 
@@ -138,12 +138,15 @@ Scenario tests already encoded:
 |---|---|
 | Green breakout above level → red pullback holds → green trigger breaks pullback high | one CE signal; entry = close; stop = pullback low − `invalBuf`; target = entry + R × risk |
 | Red breakdown → green pullback → red trigger breaks pullback low | one PE signal |
-| Green PE pullback wick/close reclaims above the level by ≤ `pbTol=40` | valid pullback; next red candle can trigger |
-| Green PE pullback closes more than `pbTol=40` above the level | not a pullback; invalidation applies |
+| Green PE pullback wicks above the level but closes back below it | valid pullback; next red candle can trigger |
+| Green PE pullback closes above the level | invalidated; the setup is gone |
+| Red CE pullback wicks below the level but closes back at/above it | valid pullback; next green candle can trigger |
+| Red CE pullback closes below the level | invalidated; the setup is gone |
 | Neutral candle between pullback and trigger with `maxWaitTrig=1` (explicit cap) | no signal |
-| Close back beyond level ± `invalBuf` on a non-pullback candle | state resets; no signal |
-| Pullback stays too far above the level with `requireRetest=True` | no signal |
-| Pattern outside 09:20–15:00 | no signal |
+| Any candle closes through the broken level before a pullback arms | invalidated; no signal |
+| A candle only wicks through the broken level and closes on the broken side | setup stays alive |
+| Pullback stays above the level without retesting it (retest is no longer required — Lab case #6) | valid pullback; arms CE |
+| Pattern outside 09:20–15:15 | no signal (a 15:05 trigger inside the extended window fires — Lab case #11) |
 | A second breakout on the *same* level inside `cooldownBars` | suppressed |
 | A different level's breakout while another level is cooling | detected (per-level cooldown) |
 | A candle crossing two levels where the extreme one is cooling | the eligible level is selected |
@@ -153,27 +156,41 @@ Scenario tests already encoded:
 | Gap through stop | fill at the open, worse than −1R |
 | Entry near 15:15 | square-off at the next bar open |
 
-**Pullback reclaim rule (updated Nov 2026):** `pbTol = 40` allows both the
-pullback **wick** and the pullback **close** to reclaim beyond the broken level
-(`pb_close_tol = pb_tol = 40`); a valid pullback is checked before the
-invalidation reset. `maxWaitTrig = 0` (the new default) removes the one-bar
-trigger deadline: after the pullback, the setup keeps trying until it triggers,
-invalidates or the session ends. Example: 26 Nov 2026, PE breakdown below
-25,942.45 at 11:05; the 11:10 green candle had a low of 25,929.25, a high of
-25,957.15 and a close of 25,956.30 (13.85 above the level, within the 40-point
-reclaim allowance), so it is a valid pullback. The 11:15 red candle triggers
-the PE at 25,928.25 in intrabar mode. The previous
-`min(pb_tol, inval_buf) = 5` close cap invalidated this setup; that cap was
-removed. The `maxWaitTrig=0` change matters when the trigger does not arrive on
-the first candle after the pullback: the setup stays armed until
-invalidation/EOD instead of expiring.
+**Pullback close rule (revised Dec 2026 by the Lab case #5 `pe_reclaim`
+review):** the pullback **wick** may pierce the broken level by any amount; the
+**close** must stay on the broken side. A PE pullback may wick above the level
+but must not close above it (the CE mirror must not close below). `pb_tol` and
+`pb_close_tol` are retired; a close through the level invalidates the setup.
+Example: after a PE breakdown below 25,942.45, a green pullback with a high of
+25,957.15 (wick above the level) but a close of 25,938.10 is still a valid
+pullback because the close held below 25,942.45; the 11:15 red candle triggers
+the PE. The old `min(pb_tol, inval_buf) = 5` close cap is also gone. The
+`maxWaitTrig=0` change matters when the trigger does not arrive on the first
+candle after the pullback: the setup stays armed until invalidation/EOD instead
+of expiring.
+
+**Pullback retest rule (Dec 2026):** the Phase 2 Lab case #6 (`ce_retest`)
+review confirmed that a tight pullback retest is **not required** — a shallow
+red pullback above the broken level (e.g. a low of 102 against level 100) still
+arms CE, and the PE mirror accepts a shallow green pullback below the level.
+The legacy `require_retest` / `retest_dist` settings are retained only so older
+Lab case fixtures still validate; they no longer gate arming.
+
+**Pre-arm invalidation rule (Dec 2026; revised by cases #5 and #9):** before a
+pullback arms, a candle that **closes through** the broken level invalidates the
+setup (PE mirrored); the wick may pierce the level. The old 50-point buffer
+(`preArmInvalBuf`) is retired as a rule input and kept only as a deprecated
+no-op for older saved Lab cases. Case #9 was re-reviewed on 2026-12-11 and
+accepted this close rule: the idea is invalid at 09:25 because it closed below
+100. After the pullback arms, the original `invalBuf = 5` still governs
+invalidation below the pullback low / above the pullback high.
 
 Additional cases to add when the strategy changes:
 
 - Two breakouts on the same candle (highest level for CE, lowest for PE).
 - CE and PE armed at the same time.
 - Pullback candle that is also a doji (`close == open`).
-- A trigger candle that closes exactly at `pbHigh + trigBuf` (strict `>` means no signal).
+- A trigger candle whose wick reaches exactly `pbHigh + trigBuf` (strict `>` means no signal).
 - Session-end `maxWait` boundaries (`i - pbBar == maxWaitTrig` vs `+1`).
 
 ### 6.1 Live desk lifecycle events
@@ -187,22 +204,24 @@ positive value to cap the attempts; the desk then logs
 `setup expired · no trigger within N bar(s)` if the cap is exceeded, rather than
 showing *Idle* with no trace of the setup.
 
-The **trigger basis** is separate from the wait window:
+The **fill rule** is fixed; there is no Intrabar / Bar close setting:
 
-- **Intrabar (wick break)** — fires when the candle's wick trades through
-  `pullbackHigh + trigBuf` / `pullbackLow − trigBuf`; entry is the level. This
-  is the default on the live desk and matches the Pine alert behaviour, but it
-  can be a false break if the candle closes back inside.
-- **Bar close** — fires only when the 5-minute close clears the level (and the
-  candle is green/red when that filter is on). Research and replay use this.
-  When the wick breaks but the close does not confirm, the desk logs a `WICK`
-  event at that bar and keeps the setup armed until it expires or invalidates.
+- A wick through the pullback high/low is the trigger. The entry is that crossing
+  price; no confirming close is required.
+- Every plan uses the fixed **30-point stop** against the entry and **45-point
+  target** (1.5R). These replace the old structural pullback stop and R target.
+- A wick break rejected by the candle-colour filter is logged as a `wick` row,
+  and a signal rejected by the risk/OI gates is logged as `blocked`; a wick
+  break outside the session emits no call or setup event.
+- Live (forming-bar) alerts are a separate switch: with them enabled the ARMED
+  and TRIGGER tickets can be sent while the 5-minute bar is still forming; the
+  closed-bar ticket remains the confirmation path.
 
 Example: 23 Nov 2026, PE armed at 12:30 with `pbLow = 25,501.75`. The 12:35
-candle traded down to 25,497.90 (wick through 25,500.75) but closed at
-25,509.80. Bar-close mode logged `wick broke 25,500.75 but close 25,509.80 did
-not confirm` and expired at 12:40; intrabar mode generated the PE trigger at
-25,500.75 on the 12:35 bar.
+candle traded down to 25,497.90, a wick through the pullback low, so the PE
+trigger fires at that crossing price with the fixed 30/45 plan. Before the Dec
+2026 review the bar-close mode waited for a close beyond the line and often
+expired instead.
 
 ### 6.2 Correlated setup traces
 
@@ -212,7 +231,7 @@ log: it follows one setup end to end.
 | Layer | Trace data |
 |---|---|
 | Phase 1 | broken level, tag, support/resistance context, ladder size, build time |
-| Phase 2 | breakout, pullback, trigger entry, trigger basis, wick-only break, expiry/invalidation |
+| Phase 2 | breakout, pullback, trigger entry, fill rule, wick-only break, expiry/invalidation |
 | Phase 3 | gate PASS/BLOCK, strike, diff, threshold, reason, capture time and source |
 | Paper | entry, exit, R multiple, reason, open/closed state |
 
@@ -345,7 +364,7 @@ No variant clears a credible edge. The grid also shows how sensitive the result 
 
 ### 9.2 What this does not prove
 
-- It does not prove the Pine alerts are wrong; the replay assumes bar-close entries and fixed exits.
+- It does not prove the Pine alerts are wrong; the replay assumes trigger-price entries and fixed exits.
 - It does not model option premiums, bid/ask, IV crush, theta or lot-size granularity.
 - The sample covers one broadly trending year; regime dependence is likely.
 - Phase 3 was off. A gate can only remove trades; it cannot create an edge.
@@ -470,7 +489,7 @@ Do this on 20 sessions with known alerts.
    - **Missing in Pine** → build-window, session, or `maxWait` difference.
    - **Missing in Python** → data gap, anchor difference, or bar timestamp alignment.
    - **Different level** → weekly/daily anchor or snap/merge difference.
-   - **Different entry** → bar-close vs intrabar mode.
+   - **Different entry** → fixed 30/45 plan or trigger-price fill difference.
 5. Acceptance: ≥95% of signals match on timestamp and side; 100% of unmatched signals have a documented cause.
 
 Do not proceed to paper trading with unexplained mismatches.

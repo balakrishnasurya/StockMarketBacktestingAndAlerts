@@ -21,9 +21,11 @@ from services import (
     nifty_levels,
     nifty_notifier,
     phase2_lab,
+    phase3_lab,
     scheduler,
     store,
     telegram,
+    telegram_preview,
     telegram_service,
     theme as theme_service,
 )
@@ -60,6 +62,7 @@ app.jinja_env.lstrip_blocks = True
 NAV = [
     {"id": "nifty", "icon": "📈", "label": "Nifty Live Desk"},
     {"id": "phase2_lab", "icon": "🧪", "label": "Phase 2 Lab"},
+    {"id": "phase3_lab", "icon": "🎯", "label": "Phase 3 Lab"},
     {"id": "telegram", "icon": "✈️", "label": "Telegram Alerts"},
 ]
 # [inactive:nav] The other eight workspaces are documented in
@@ -136,6 +139,12 @@ def inject_globals():
         "token": token_status(),
         "now_ist": ist_now(),
         "telegram": telegram.telegram_status(),
+        # The Telegram page renders its scenario tabs from this same metadata
+        # that the preview API serves, so a new alert family cannot appear in
+        # the API and go missing from the page.
+        "preview_options": telegram_preview.options(),
+        # Read-only strike-selection thresholds shown on the Telegram page.
+        "option_plan_rules": telegram_service.option_plan_rules(),
         "asset": _asset_url,
     }
 
@@ -239,10 +248,6 @@ def api_save_settings():
             patch["nifty_notify_interval_minutes"] = int(payload["nifty_notify_interval_minutes"])
         except (TypeError, ValueError):
             pass
-    if "nifty_notify_basis" in payload:
-        basis = str(payload["nifty_notify_basis"]).strip().lower()
-        if basis in {"intrabar", "close"}:
-            patch["nifty_notify_basis"] = basis
     if "nifty_telegram_enabled" in payload:
         patch["nifty_telegram_enabled"] = bool(payload["nifty_telegram_enabled"])
     if "nifty_level_tracks" in payload:
@@ -330,11 +335,6 @@ def api_nifty_live():
     if isinstance(module, Exception):
         return _error("Nifty desk backend is not available yet.", 503)
     force = str(request.args.get("force") or "") in ("1", "true")
-    trigger_basis = (
-        request.args.get("trigger")
-        or request.args.get("trigger_basis")
-        or "close"
-    )
     oi_threshold = (
         request.args.get("oi_threshold")
         or request.args.get("threshold")
@@ -346,7 +346,6 @@ def api_nifty_live():
             json_safe(
                 module.live_payload(
                     force=force,
-                    trigger_basis=trigger_basis,
                     oi_threshold=oi_threshold,
                     tracks=tracks,
                 )
@@ -418,7 +417,13 @@ def api_phase2_lab_replay_alert():
 @app.post("/api/phase2-lab/cases")
 def api_phase2_lab_save_case():
     try:
-        return jsonify(json_safe(phase2_lab.save_case(_payload())))
+        payload = _payload()
+        if payload.get("id") and not str(payload.get("base_hash") or "").strip():
+            return _error(
+                "This Lab page is out of date. Reload it (Ctrl+Shift+R), then run the case again.",
+                400,
+            )
+        return jsonify(json_safe(phase2_lab.save_case(payload)))
     except phase2_lab.LabError as exc:
         return _error(str(exc), 400)
     except Exception:  # noqa: BLE001
@@ -585,16 +590,88 @@ def api_phase2_lab_send_test():
         return _error(_INTERNAL_ERROR, 500)
 
 
+# ── Phase 3 Lab page ────────────────────────────────────────────────────
+
+
+def _phase3_view(callable_):
+    """Run one Phase 3 Lab service call and translate its errors."""
+    try:
+        return jsonify(json_safe(callable_()))
+    except phase3_lab.RestartRequired as exc:
+        return _error(str(exc), 409)
+    except phase3_lab.LabError as exc:
+        return _error(str(exc), 400)
+    except json.JSONDecodeError:  # pragma: no cover - defensive
+        return _error(_INTERNAL_ERROR, 500)
+    except Exception:  # noqa: BLE001
+        app.logger.exception("phase 3 lab request failed")
+        return _error(_INTERNAL_ERROR, 500)
+
+
+@app.get("/api/phase3-lab")
+def api_phase3_lab_catalog():
+    return _phase3_view(phase3_lab.catalog)
+
+
+@app.get("/api/phase3-lab/cases/<case_id>")
+def api_phase3_lab_case(case_id: str):
+    return _phase3_view(lambda: phase3_lab.case_detail(case_id))
+
+
+@app.post("/api/phase3-lab/cases")
+def api_phase3_lab_save_case():
+    return _phase3_view(lambda: phase3_lab.save_case(_payload()))
+
+
+@app.post("/api/phase3-lab/runs")
+def api_phase3_lab_run():
+    body = _payload()
+    return _phase3_view(
+        lambda: phase3_lab.run_case(
+            str(body.get("case_id") or ""),
+            str(body.get("anchor") or phase3_lab.DEFAULT_ANCHOR),
+            str(body.get("view") or "bar_close"),
+        )
+    )
+
+
+@app.get("/api/phase3-lab/runs/<run_id>")
+def api_phase3_lab_run_detail(run_id: str):
+    return _phase3_view(lambda: phase3_lab.get_run(run_id))
+
+
+@app.get("/api/phase3-lab/runs/<run_id>/prompt")
+def api_phase3_lab_prompt(run_id: str):
+    return _phase3_view(
+        lambda: phase3_lab.build_prompt(
+            run_id, request.args.get("review_id") or None
+        )
+    )
+
+
+@app.post("/api/phase3-lab/reviews")
+def api_phase3_lab_review():
+    return _phase3_view(lambda: phase3_lab.save_review(_payload()))
+
+
+@app.get("/api/phase3-lab/compare")
+def api_phase3_lab_compare():
+    return _phase3_view(
+        lambda: phase3_lab.compare_runs(
+            str(request.args.get("baseline") or ""),
+            str(request.args.get("comparison") or ""),
+        )
+    )
+
+
+# ── NIFTY Live Desk replay ──────────────────────────────────────────────
+
+
 @app.get("/api/nifty/replay")
 def api_nifty_replay():
     module = _nifty_module()
     if isinstance(module, Exception):
         return _error("Nifty desk backend is not available yet.", 503)
-    trigger_basis = (
-        request.args.get("trigger")
-        or request.args.get("trigger_basis")
-        or "close"
-    )
     oi_threshold = (
         request.args.get("oi_threshold")
         or request.args.get("threshold")
@@ -605,7 +682,6 @@ def api_nifty_replay():
             session_date=request.args.get("session") or None,
             character=str(request.args.get("character") or "all"),
             scenario=str(request.args.get("scenario") or "mixed"),
-            trigger_basis=trigger_basis,
             oi_threshold=oi_threshold,
             tracks=request.args.get("tracks") or None,
         )

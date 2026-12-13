@@ -1,0 +1,236 @@
+<section class="page phase3-lab {{ 'is-active' if active == 'phase3_lab' else '' }}" id="page-phase3_lab" data-page="phase3_lab">
+  <header class="page-head lab-heading">
+    <div>
+      <h1 class="page-title">Phase 3 Lab</h1>
+      <p class="page-sub">Put one NIFTY entry on trial: which strike did Phase 3 use for its open-interest check, which strikes were available, and which should the rule have considered?</p>
+    </div>
+    <div class="page-actions">
+      <button class="btn btn-sm" id="p3EditToggle" type="button" aria-expanded="false" aria-controls="p3EditorPanel">Edit practice rule</button>
+      <button class="btn btn-sm" id="p3ExplainToggle" type="button" aria-expanded="false" aria-controls="p3ExplainPanel">How this works</button>
+    </div>
+  </header>
+
+  <div class="lab-engine-banner" id="p3EngineBanner" role="status" hidden>
+    <strong id="p3EngineTitle">Restart required</strong>
+    <span id="p3EngineText"></span>
+    <button class="btn btn-sm" id="p3EngineRefresh" type="button">Refresh engine status</button>
+  </div>
+
+  <div class="lab-disclaimer" role="note">
+    <strong>Lab evidence only.</strong> No order is ever placed and no number is invented. Recorded gate results come from the captured setup trace; missing OI data is shown as a gap.
+  </div>
+
+  <div class="p3-recorded-strip" id="p3RecordedStrip" aria-label="Recorded gate result">
+    <div class="p3-recorded-head">
+      <span class="lab-kicker">Recorded result</span>
+      <span class="p3-recorded-source" id="p3RecordedSource">Captured from the setup-trace archive</span>
+    </div>
+    <div class="p3-recorded-cards">
+      <div class="p3-stat"><span>Gate</span><b id="p3RecordedGate">—</b></div>
+      <div class="p3-stat"><span>Strike used</span><b id="p3RecordedRef">—</b></div>
+      <div class="p3-stat"><span>Put − call</span><b id="p3RecordedDiff">—</b></div>
+      <div class="p3-stat"><span>Threshold</span><b id="p3RecordedThreshold">—</b></div>
+      <div class="p3-stat"><span>Observed</span><b id="p3RecordedObs">—</b></div>
+      <div class="p3-stat"><span>Entry ATM</span><b id="p3RecordedEntryAtm">—</b></div>
+    </div>
+    <p class="p3-recorded-note" id="p3RecordedNote"></p>
+  </div>
+
+  <div class="lab-workspace" id="p3Workspace">
+    <section class="lab-panel lab-playback" aria-labelledby="p3PlaybackTitle">
+      <div class="lab-panel-head">
+        <div>
+          <h2 id="p3PlaybackTitle">The entry under review</h2>
+          <p id="p3RunSummary">Choose a case to load its captured evidence.</p>
+        </div>
+        <div class="p3-playback-actions">
+          <button class="btn btn-sm" id="p3SnapshotBack" type="button" hidden>Back to current case</button>
+          <span class="lab-chip" id="p3CaseStatus">Loading…</span>
+        </div>
+      </div>
+
+      <div class="lab-case-toolbar">
+        <div class="lab-field lab-case-field"><span id="p3CasePickerLabel">Case</span>
+          <details class="lab-case-picker" id="p3CasePicker">
+            <summary aria-labelledby="p3CasePickerLabel p3CaseSelectedTitle p3CaseSelectedRevision p3CaseStatus">
+              <span class="lab-case-selected-number" id="p3CaseSelectedNumber">—</span>
+              <span class="lab-case-selected-title" id="p3CaseSelectedTitle">Loading cases…</span>
+              <span class="lab-case-selected-revision" id="p3CaseSelectedRevision"></span>
+              <span class="lab-chip" id="p3CaseChip">—</span>
+              <span class="lab-case-chevron" aria-hidden="true">⌄</span>
+            </summary>
+            <div class="lab-case-menu">
+              <div class="lab-case-menu-head">
+                <input class="input" id="p3CaseSearch" type="search" aria-label="Find a case" placeholder="Find a case…" autocomplete="off">
+                <span id="p3CaseCount"></span>
+              </div>
+              <div class="lab-case-options" id="p3CaseOptions" role="group" aria-label="Phase 3 test cases"></div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <div class="lab-dialogue" aria-label="Tester and strategy conversation">
+        <div class="lab-dialogue-turn"><span class="lab-speaker">Question</span><p class="lab-case-question" id="p3CaseQuestion"></p></div>
+        <div class="lab-dialogue-turn"><span class="lab-speaker">What the recorded gate did</span><p id="p3CaseAssumption"></p></div>
+        <div class="lab-dialogue-turn is-challenge"><span class="lab-speaker">Tester follows up</span><p id="p3CaseChallenge"></p></div>
+      </div>
+
+      <div class="lab-candle-guide" aria-label="Case timeline">
+        <span class="lab-guide-heading" id="p3CaseFocus">Chart candle times (IST)</span>
+        <div class="lab-guide-list" id="p3CaseTimeline"></div>
+      </div>
+
+      <div class="lab-chart p3-index-chart" id="p3Chart" role="figure" aria-label="NIFTY five-minute candlestick chart with this case's broken level, entry and OI observation"></div>
+      <div class="lab-chart-legend" id="p3ChartLegend" aria-label="Chart levels and markers"></div>
+
+      <div class="lab-controls">
+        <button class="btn btn-sm" id="p3Prev" type="button" aria-label="Previous candle">◀</button>
+        <button class="btn btn-primary btn-sm" id="p3Play" type="button">Play</button>
+        <button class="btn btn-sm" id="p3Next" type="button" aria-label="Next candle">▶</button>
+        <label class="lab-speed">Replay pace
+          <select class="input" id="p3ReplaySpeed" aria-label="Playback gap between candles">
+            <option value="6">6 seconds</option>
+            <option value="12" selected>12 seconds</option>
+            <option value="20">20 seconds</option>
+            <option value="300">5 minutes (real time)</option>
+          </select>
+        </label>
+        <input id="p3Scrub" type="range" min="0" max="0" value="0" aria-label="Candle position">
+        <span id="p3Position">—</span>
+      </div>
+    </section>
+
+    <aside class="lab-panel lab-editor p3-editor" id="p3EditorPanel" aria-labelledby="p3EditorTitle" hidden>
+      <div class="lab-panel-head">
+        <div><h2 id="p3EditorTitle">Practice rule</h2><p>Editing the OI ladder or Phase 3 settings saves a new case revision. Recorded cases are frozen evidence.</p></div>
+        <button class="btn btn-sm" id="p3EditorClose" type="button">Close</button>
+      </div>
+      <p class="p3-note" id="p3EditorFrozen">The recorded 11 December case is frozen and cannot be edited. Open the synthetic case to edit the ladder or settings.</p>
+      <div class="lab-fields-two">
+        <label class="lab-field">OI threshold (lakh)
+          <input class="input" id="p3Threshold" inputmode="decimal" value="12">
+        </label>
+        <label class="lab-field">Strike step
+          <input class="input" id="p3StrikeStep" inputmode="numeric" value="50">
+        </label>
+        <label class="lab-field">Strike offset
+          <input class="input" id="p3StrikeOffset" inputmode="numeric" value="0">
+        </label>
+        <label class="lab-field">Require exact strike
+          <select class="input" id="p3RequireNear">
+            <option value="true" selected>Yes — absent target blocks</option>
+            <option value="false">No — use the closest available strike</option>
+          </select>
+        </label>
+        <label class="lab-field">CE PCR minimum
+          <input class="input" id="p3PcrMin" inputmode="decimal" value="0">
+        </label>
+      </div>
+      <div class="lab-section-head">
+        <div><h3>Input OI ladder</h3><p>Put and call OI in lakh contracts. Leave a leg empty to mark it missing.</p></div>
+        <button class="btn btn-sm" id="p3AddLadderRow" type="button">Add row</button>
+      </div>
+      <div class="lab-table-scroll">
+        <table class="p3-ladder-table" aria-label="Editable OI ladder">
+          <thead><tr><th>Strike</th><th>Put OI (lakh)</th><th>Call OI (lakh)</th><th></th></tr></thead>
+          <tbody id="p3LadderRows"></tbody>
+        </table>
+      </div>
+      <div class="lab-actions">
+        <button class="btn btn-primary" id="p3SaveCase" type="button">Save as new revision</button>
+        <span id="p3EditHint" role="status"></span>
+      </div>
+    </aside>
+  </div>
+
+  <section class="lab-panel p3-review-primary" id="p3ReviewSection" aria-labelledby="p3VerdictTitle">
+    <div class="lab-panel-head">
+      <div>
+        <h2 id="p3VerdictTitle">Give your verdict</h2>
+        <p id="p3ReviewContext">Loading the recorded run…</p>
+      </div>
+      <span class="lab-chip" id="p3ReviewStatus">Unreviewed</span>
+    </div>
+    <div class="p3-quick-facts" id="p3QuickFacts" aria-label="What the gate did at this entry"></div>
+    <div class="p3-review-grid">
+      <label class="lab-field">Verdict
+        <select class="input" id="p3Verdict">
+          <option value="">Choose a verdict…</option>
+          <option value="correct">Correct — the rule did what it should</option>
+          <option value="change_requested">Wrong — change requested</option>
+          <option value="needs_evidence">Need more data</option>
+        </select>
+      </label>
+      <label class="lab-field p3-review-wide">Reason
+        <textarea class="input" id="p3ReviewNotes" rows="4" maxlength="4000" placeholder="What happened, why is the strike choice and gate result right or wrong, and what should happen instead if wrong?"></textarea>
+      </label>
+    </div>
+    <div class="lab-actions">
+      <button class="btn btn-primary" id="p3SaveReview" type="button">Save verdict</button>
+      <button class="btn btn-sm" id="p3PromptPreview" type="button" disabled title="Save a verdict first">Copy agent prompt</button>
+      <span id="p3ReviewHint" role="status"></span>
+    </div>
+    <div class="p3-saved-review" id="p3SavedReview" hidden></div>
+    <details class="p3-prompt-panel" id="p3PromptPanel" hidden>
+      <summary>Agent prompt for this verdict <span class="p3-prompt-meta" id="p3PromptMeta"></span></summary>
+      <textarea class="input p3-prompt-text" id="p3PromptText" rows="18" readonly aria-label="Coding agent prompt generated from the saved verdict"></textarea>
+      <div class="lab-actions">
+        <button class="btn btn-primary btn-sm" id="p3PromptCopy" type="button">Copy prompt</button>
+        <button class="btn btn-sm" id="p3PromptClose" type="button">Close</button>
+        <span id="p3PromptStatus" role="status"></span>
+      </div>
+    </details>
+  </section>
+
+  <details class="lab-disclosure" id="p3HistorySection">
+    <summary>Run history and comparison</summary>
+    <section class="lab-panel p3-history" aria-labelledby="p3HistoryTitle">
+      <div class="lab-panel-head">
+        <div><h2 id="p3HistoryTitle">Run history and comparison</h2><p>Every run stores its frozen case snapshot, settings, strategy fingerprint and input-data hash. A later rerun never overwrites an earlier run.</p></div>
+        <span class="lab-chip" id="p3HistoryCount">0 runs</span>
+      </div>
+      <div class="lab-compare-bar">
+        <label class="lab-field">Baseline run
+          <select class="input" id="p3BaselineSelect" aria-label="Choose a baseline run">
+            <option value="">Run this case at least twice</option>
+          </select>
+        </label>
+        <button class="btn btn-sm" id="p3CompareRun" type="button" disabled>Compare runs</button>
+        <span class="lab-chip" id="p3CompareBadge">No comparison</span>
+      </div>
+      <div class="p3-compare-panel" id="p3ComparePanel" hidden>
+        <div class="lab-compare-head">
+          <div><h3>What changed between the runs</h3><p id="p3CompareSummary"></p></div>
+          <button class="btn btn-sm" id="p3CompareClose" type="button">Hide</button>
+        </div>
+        <div class="lab-compare-cards" id="p3CompareCards"></div>
+        <ul class="p3-notes" id="p3CompareNotes"></ul>
+      </div>
+      <div class="lab-table-scroll">
+        <table class="lab-log-table" aria-label="Phase 3 Lab run history">
+          <thead><tr><th>Run</th><th>Revision</th><th>Anchor</th><th>View</th><th>Gate</th><th>Reference</th><th>Difference</th><th>Evidence</th><th>Verdict</th><th></th></tr></thead>
+          <tbody id="p3HistoryRows"></tbody>
+        </table>
+      </div>
+    </section>
+  </details>
+
+  <details class="lab-disclosure" id="p3ExplainPanel">
+    <summary>How the Lab decides, and where each number comes from</summary>
+    <div class="p3-explain">
+      <section>
+        <h3>Production rule reproduced</h3>
+        <p>The Lab passes the Phase 2 entry price, the setup side, the case settings and the <em>complete</em> captured input ladder to <code>evaluate_oi_gate</code> in <code>nifty_three_phase.py</code>. The gate rounds half-up to the strike grid and applies the configured offset. One reference strike supplies the directional difference: CE is put OI minus call OI, PE is call OI minus put OI, and equality passes the threshold. PCR, when configured, uses every supplied ladder row. An absent target blocks under the exact-match default; with fallback enabled the engine uses the closest available strike and chooses the lower strike on a tie.</p>
+      </section>
+      <section>
+        <h3>Recorded gate versus the reviewed rule</h3>
+        <p>The pinned strip shows the gate the live desk captured, which anchored the strike on the broken Phase 1 level. The run under review resolves the strike from the <b>Phase 2 entry price</b> — that is the current production rule. Only the anchor changes, so a different strike or gate means the strike choice decided the outcome. The captured result stays pinned as historical evidence.</p>
+      </section>
+      <section>
+        <h3>Provenance labels</h3>
+        <p><b>Recorded</b> — live desk gate snapshot from the setup-trace archive. <b>Reconstructed</b> — a gate rerun over captured/reconstructed rows. <b>Synthetic</b> — a labelled practice fixture that exists only in the Lab. A strike without its own captured observation stays unknown; the Lab never invents OI.</p>
+      </section>
+    </div>
+  </details>
+</section>

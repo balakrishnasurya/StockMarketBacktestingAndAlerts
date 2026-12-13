@@ -129,7 +129,6 @@ def build_config(args) -> Nifty3PConfig:
         oi_threshold=float(args.oi_threshold),
         oi_strike_band=float(args.oi_band),
         oi_strike_offset=int(args.oi_offset),
-        entry_timing="Bar close",
         respect_build_window=False,
     )
 

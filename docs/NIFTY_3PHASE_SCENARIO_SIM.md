@@ -10,12 +10,15 @@ edge. Option-premium P&L is dominated by theta and IV, not by the pattern.
 
 > Research only. Nothing here places an order.
 >
-> **Rule update (Nov 2026):** `pbTol = 40` is the maximum pullback reclaim for
-> both the **wick** and the **close** (`pb_close_tol = pb_tol = 40`). A valid
-> pullback is checked before the invalidation reset. `maxWaitTrig` now defaults
-> to `0` (unlimited attempts after the pullback until invalidation/EOD). The
-> numbers below were produced before that change; rerun the simulation before
-> comparing new results.
+> **Rule update (Nov 2026, amended Dec 2026):** pullback **wick depth is
+> unrestricted**, but the **close** must stay on the broken side of the level.
+> A PE pullback may wick above the level but must not close above it (CE mirror:
+> must not close below). The Dec 2026 Phase 2 Lab case #5 (`pe_reclaim`)
+> revision retired the old 50-point reclaim tolerance; a close through the
+> level invalidates the setup. `maxWaitTrig` now defaults to `0` (unlimited
+> attempts after the pullback until invalidation/EOD). The numbers below were
+> produced before these changes; rerun the simulation before comparing new
+> results.
 
 ---
 

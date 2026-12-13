@@ -1,0 +1,176 @@
+diff --git a/nifty_three_phase.py b/nifty_three_phase.py
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -251,6 +251,8 @@
+     # Phase 2 Lab case #19 (1d72a4d759a6): no default breakout buffer is
+     # required — a close strictly above (CE) / below (PE) the level is enough.
+     # Callers can still pass an explicit brk_buf.
++    # Phase 2 Lab case #22 (eb2276445ab2): same decision for the PE side — a
++    # clear close below the level (97.00 vs 100.00) is a breakdown, no buffer.
+     brk_buf: float = 0.0
+     max_break_dist: float = 80.0
+     min_break_body: float = 0.0
+
+diff --git a/tests/test_nifty_three_phase.py b/tests/test_nifty_three_phase.py
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -47,7 +47,8 @@
+ # case 18 (e15e4f2c695a) confirmed a wick crossing the level is not enough;
+ # case 19 (1d72a4d759a6) removed the default 3-point breakout buffer; case 20
+ # (b6990bcbb2c0) confirmed the PE mirror (a wick touch is not a breakdown);
+-# case 21 (213d1743acb5) confirmed a wick crossing is not enough.
++# case 21 (213d1743acb5) confirmed a wick crossing is not enough; case 22
++# (eb2276445ab2) confirmed the zero default buffer on the PE side.
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────────────────
+@@ -1241,6 +1242,30 @@
+     assert pattern.states[1].pe_event["kind"] == "breakout"
+     assert pattern.states[1].pe_level == 100.0
+     print("✅ test_pe_breakout_edge_case_wick_cross_with_close_above_does_not_break_out PASSED")
++
++
++def test_pe_breakout_edge_case_default_buffer_is_zero():
++    """Lab case #22 (`eb2276445ab2`): no 3-point default breakout buffer (PE).
++
++    The reviewer wants a clear close below the level: with the new default
++    ``brk_buf = 0`` a 97.00 close under level 100.00 is a breakdown, while a
++    close exactly at the level is not (the cross stays strict).
++    """
++    assert n3.Nifty3PConfig().brk_buf == 0.0
++    rows = [
++        (101.0, 102.0, 100.0, 100.5),
++        (100.5, 100.6, 97.0, 97.0),   # closes 3 points below the level
++    ]
++    pattern = n3.simulate_patterns(make_candles(rows), base_config(), track_states=True)
++    assert pattern.states[1].pe_event["kind"] == "breakout"
++    assert pattern.states[1].pe_level == 100.0
++    assert n3.run_nifty_three_phase(make_candles(rows), base_config()).signals == []
++
++    # Equality at the level is still not a breakout.
++    equality = rows[:1] + [(100.5, 100.6, 99.8, 100.0)]
++    equality_pattern = n3.simulate_patterns(make_candles(equality), base_config(), track_states=True)
++    assert equality_pattern.states[1].pe_event is None
++    print("✅ test_pe_breakout_edge_case_default_buffer_is_zero PASSED")
+ 
+ 
+ def test_oi_blocked_trigger_arms_no_cooldown():
+@@ -1835,6 +1860,7 @@
+         test_ce_breakout_edge_case_default_buffer_is_zero,
+         test_pe_breakout_edge_case_requires_a_close_below_the_level,
+         test_pe_breakout_edge_case_wick_cross_with_close_above_does_not_break_out,
++        test_pe_breakout_edge_case_default_buffer_is_zero,
+         test_oi_blocked_trigger_arms_no_cooldown,
+         test_min_risk_rejection_arms_no_cooldown,
+         test_cooldown_resets_on_a_new_session,
+
+diff --git a/tests/test_phase2_lab.py b/tests/test_phase2_lab.py
+--- a/tests/test_phase2_lab.py
++++ b/tests/test_phase2_lab.py
+@@ -24,7 +24,8 @@
+ # case 18 (e15e4f2c695a) confirmed a wick crossing the level is not enough;
+ # case 19 (1d72a4d759a6) removed the default 3-point breakout buffer; case 20
+ # (b6990bcbb2c0) confirmed the PE mirror (a wick touch is not a breakdown);
+-# case 21 (213d1743acb5) confirmed a wick crossing is not enough.
++# case 21 (213d1743acb5) confirmed a wick crossing is not enough; case 22
++# (eb2276445ab2) confirmed the zero default buffer on the PE side.
+ 
+ 
+ @pytest.fixture
+@@ -358,6 +359,48 @@
+     assert run["signals"] == []
+     assert run["actual_summary"] == "No call"
+     assert run["suggestion_matches"] is True
++    assert [(check["rule"], check["key"], check["candle_time"]) for check in lab._case_code_checks(case, lab.source_view())] == [
++        ("breakout", "direction", "2026-11-16 09:20"),
++        ("breakout", "cross", "2026-11-16 09:20"),
++    ]
++
++
++def test_edge_pe_buffered_threshold_case_breaks_out_with_zero_buffer(lab_store):
++    """Case 22 (`eb2276445ab2`, revision 1): default breakout buffer removed (PE).
++
++    The reviewed candle closes 3 points below level 100.00; with the new
++    ``brk_buf = 0`` default the PE breakdown event appears (with no call yet).
++    The stored revision-1 suggestion still expects no event until the reviewer
++    saves the new timeline, so this fixture uses the reviewed expectation.
++    """
++    fixture = {
++        "id": "eb2276445ab2",
++        "revision": 1,
++        "title": "Edge: PE close equals buffered breakout threshold",
++        "question": (
++            "At 09:20 the red candle closes exactly at 97.00, level 100.00 minus "
++            "the default 3-point breakout buffer. Does equality count as a PE "
++            "breakout?"
++        ),
++        "rule": "breakout",
++        "side": "PE",
++        "levels": [100.0],
++        "settings": {},
++        "bars": [
++            {"time": "2026-11-16 09:15", "open": 101.0, "high": 102.0, "low": 100.0, "close": 100.5, "expected_ce": "", "expected_pe": ""},
++            {"time": "2026-11-16 09:20", "open": 100.5, "high": 100.6, "low": 97.0, "close": 97.0, "expected_ce": "", "expected_pe": "breakout"},
++        ],
++    }
++    case = lab.validate_case(fixture, case_id="eb2276445ab2", revision=1, origin="custom")
++    run = lab._execute(case)
++    assert [(step["bar"]["time"][-5:], [event["kind"] for event in step["events"]["pe"]]) for step in run["steps"]] == [
++        ("09:15", []),
++        ("09:20", ["breakout"]),
++    ]
++    assert run["signals"] == []
++    assert run["actual_summary"] == "No call"
++    assert run["suggestion_matches"] is True
++    assert lab.catalog()["settings_defaults"]["brk_buf"] == 0.0
+     assert [(check["rule"], check["key"], check["candle_time"]) for check in lab._case_code_checks(case, lab.source_view())] == [
+         ("breakout", "direction", "2026-11-16 09:20"),
+         ("breakout", "cross", "2026-11-16 09:20"),
+
+diff --git a/docs/LAB_CASE_TRACEABILITY.md b/docs/LAB_CASE_TRACEABILITY.md
+--- a/docs/LAB_CASE_TRACEABILITY.md
++++ b/docs/LAB_CASE_TRACEABILITY.md
+@@ -26,6 +26,7 @@
+ | **19** | `1d72a4d759a6` | 1 | Edge: CE close equals buffered breakout threshold | `change_requested`, 2026-12-10, review `00102aecefa24f3d` | `be0e3bff97e1485b` (No call) | — (rerun pending; now CE breakout at 09:20) |
+ | **20** | `b6990bcbb2c0` | 1 | Edge: PE wick touches breakout level | `correct`, 2026-12-10, review `e3ea9ff97cb94145` | `e6d65828b45e41a7` (No call) | `708320c0dc964484` (No call; accepted unchanged) |
+ | **21** | `213d1743acb5` | 1 | Edge: PE wick crosses breakout level, close stays above | `correct`, 2026-12-10, review `66f07f85bbb94270` | `fd362df4f7b347cd` (No call) | `f71dd150a9db4716` (No call; accepted unchanged) |
++| **22** | `eb2276445ab2` | 1 | Edge: PE close equals buffered breakout threshold | `change_requested`, 2026-12-10, review `251d5525ec154ee2` | `bca8643c4e7e4c50` (No call) | — (rerun pending; now PE breakout at 09:20) |
+ 
+ Review wording:
+ 
+@@ -82,6 +83,10 @@
+ - Case 21 confirmed the same strictness for a wick that crosses the level but
+   closes above it: only a strictly-below close is a PE breakout (no code change;
+   comment and regression test only).
++- Case 22 requested the same no-buffer rule on the PE side: a clear close below
++  the level (97.00 vs 100.00) is a breakdown. The default `brk_buf = 0.0` from
++  case 19 already implements it, so only the PE comment, regression tests and
++  traceability were added.
+ 
+ ## Change → Lab case → tests
+ 
+@@ -100,7 +105,7 @@
+ | Accepted 5-bar per-level cooldown (no code change): a confirmed call makes that level ignore a fresh breakout for five bars, then it scans again | 13 (CE reviewed; PE shares the same per-level cooldown code) | `Nifty3PConfig.cooldown_bars = 5`; mark/eligible/scan in `simulate_patterns`; the existing cooldown comment now cites case #13 | `test_ce_cooldown_review_case_keeps_the_five_bar_level_cooldown`; `test_ce_cooldown_case_keeps_the_five_bar_level_cooldown` (Lab) |
+ | Accepted per-level cooldown independence (no code change): a 5-bar cooldown on one level does not block a new setup on another level | 14 (PE reviewed; CE shares the same per-level cooldown code) | `Nifty3PConfig.cooldown_bars = 5`; `_eligible_levels` / `ce_cool` / `pe_cool` in `simulate_patterns`; the existing cooldown comment now cites case #14 | `test_per_level_cooldown_keeps_a_second_level_alive`; `test_pe_other_level_cooldown_case_keeps_the_second_level_alive` (Lab) |
+ | Accepted CE breakout strictness (no code change): a wick touching or crossing the level does not start a breakout — the close must be strictly above `level + brk_buf` | 17, 18 (CE edge; the PE mirror uses the same strict-cross logic) | `_find_break_up` cross condition in `simulate_patterns`; a case-numbered comment only | `test_ce_breakout_edge_case_requires_a_close_beyond_the_level`, `test_ce_breakout_edge_case_wick_cross_with_close_below_does_not_break_out`; `test_edge_ce_wick_touch_case_does_not_break_out`, `test_edge_ce_wick_cross_case_does_not_break_out` (Lab) |
+-| Default breakout buffer removed (`brk_buf` 3.0 → 0.0): a directional close strictly beyond the level starts the breakout; equality at the level is still excluded; explicit overrides honored | 19 (CE reviewed; PE mirrored) | `Nifty3PConfig.brk_buf`; `_find_break_up` / `_find_break_down` cross conditions; Lab settings default + JS fallback; seed edge cases 19/22 updated | `test_ce_breakout_edge_case_default_buffer_is_zero`; `test_edge_ce_buffered_threshold_case_breaks_out_with_zero_buffer` (Lab) |
++| Default breakout buffer removed (`brk_buf` 3.0 → 0.0): a directional close strictly beyond the level starts the breakout; equality at the level is still excluded; explicit overrides honored | 19 (CE) and 22 (PE mirror) | `Nifty3PConfig.brk_buf`; `_find_break_up` / `_find_break_down` cross conditions; Lab settings default + JS fallback; seed edge cases 19/22 updated | `test_ce_breakout_edge_case_default_buffer_is_zero`, `test_pe_breakout_edge_case_default_buffer_is_zero`; `test_edge_ce_buffered_threshold_case_breaks_out_with_zero_buffer`, `test_edge_pe_buffered_threshold_case_breaks_out_with_zero_buffer` (Lab) |
+ | Accepted PE breakout strictness (no code change): a wick touching or crossing the level does not start a breakdown — the close must be strictly below `level - brk_buf` | 20, 21 (PE edge; the CE mirror is covered by cases 17/18) | `_find_break_down` cross condition in `simulate_patterns`; a case-numbered comment only | `test_pe_breakout_edge_case_requires_a_close_below_the_level`, `test_pe_breakout_edge_case_wick_cross_with_close_above_does_not_break_out`; `test_edge_pe_wick_touch_case_does_not_break_out`, `test_edge_pe_wick_cross_case_does_not_break_out` (Lab) |
+ | Explicit settings equal to today's default are preserved across saves (cases 17/18 repair) | 17, 18 (also protects 20, 21, 24, 25) | `collectCase` in `static/phase2_lab.js`; carry-forward in `save_case` (`services/phase2_lab.py`) | `test_saving_case_keeps_an_explicit_setting_equal_to_the_current_default` |
+ | Stale Lab tab cannot overwrite a changed starter case and hide its verdict | case 9 repair; applies to all cases | `_case_content_hash` and save check in `services/phase2_lab.py`; save-route base-hash requirement in `app.py`; `base_hash` round-trip in `static/phase2_lab.js` | `test_save_case_rejects_a_stale_page_hash`, `test_save_route_requires_the_current_page_hash_for_an_existing_case` |
+@@ -135,6 +140,7 @@
+   - `test_ce_breakout_edge_case_default_buffer_is_zero` — case 19 (CE): a 103.00 close over level 100.00 breaks out with the zero default buffer; equality at the level does not.
+   - `test_pe_breakout_edge_case_requires_a_close_below_the_level` — case 20 (PE): a wick touch or an exact close is not a breakdown; a strict close below the level is.
+   - `test_pe_breakout_edge_case_wick_cross_with_close_above_does_not_break_out` — case 21 (PE): a crossing wick with a close above the level is not a breakdown.
++  - `test_pe_breakout_edge_case_default_buffer_is_zero` — case 22 (PE): a 97.00 close under level 100.00 breaks out with the zero default buffer; equality at the level does not.
+ - `tests/test_phase2_lab.py`
+   - `test_wick_cases_trigger_at_the_crossing_price` — cases 3, 4, 15, 16.
+   - `test_decisions_b_ce_case_15_books_the_crossing_price_ticket` — case 15 rev 2: reviewed fixture books entry 104.00 / stop 74.00 / target 149.00 with its source checks.
+@@ -155,6 +161,7 @@
+   - `test_edge_ce_buffered_threshold_case_breaks_out_with_zero_buffer` — case 19 timeline: the reviewed 103.00 close books the breakout with the zero default buffer.
+   - `test_edge_pe_wick_touch_case_does_not_break_out` — case 20 timeline, no call and PE breakout source checks.
+   - `test_edge_pe_wick_cross_case_does_not_break_out` — case 21 timeline, no call and PE breakout source checks.
++  - `test_edge_pe_buffered_threshold_case_breaks_out_with_zero_buffer` — case 22 timeline: the reviewed 97.00 close books the PE breakdown with the zero default buffer.
+   - `test_edge_ce_wick_cross_case_does_not_break_out` — case 18 timeline, no call and breakout source checks.
+   - `test_saving_case_keeps_an_explicit_setting_equal_to_the_current_default` — cases 17/18 repair: explicit default-equal settings survive a save without a revision bump.
+ - `tests/test_nifty_desk.py`

@@ -187,16 +187,15 @@ def test_settings_round_trip_notification_keys(client, isolated_state):
         "/api/settings",
         json={
             "nifty_telegram_enabled": False,
-            "nifty_notify_basis": "close",
             "nifty_notify_interval_minutes": 5,
         },
     )
     assert response.status_code == 200
     settings = response.get_json()["settings"]
     assert settings["nifty_telegram_enabled"] is False
-    assert settings["nifty_notify_basis"] == "close"
     assert settings["nifty_notify_interval_minutes"] == 5
 
+    # The removed Intrabar/Bar close finding (Lab cases 15/16) is no longer a setting.
     client.post("/api/settings", json={"nifty_notify_basis": "nonsense"})
     settings = client.get("/api/settings").get_json()["settings"]
-    assert settings["nifty_notify_basis"] == "close"
+    assert "nifty_notify_basis" not in settings

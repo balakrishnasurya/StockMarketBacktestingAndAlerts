@@ -1,0 +1,237 @@
+diff --git a/services/phase2_lab.py b/services/phase2_lab.py
+index fa90bbd..0e574d5 100644
+--- a/services/phase2_lab.py
++++ b/services/phase2_lab.py
+@@ -363,7 +363,7 @@ PE_PER_LEVEL_COOLDOWN = [
+     (25720.05, 25726.85, 25676.65, 25687.75),
+     (25690.70, 25706.40, 25646.20, 25655.15),
+     (25656.15, 25656.20, 25622.25, 25624.15),
+-    (25627.15, 25661.30, 25622.20, 25640.00),
++    (25627.15, 25661.30, 25622.20, 25653.30),   # 09:55 close above 25,646 (revision-1 fixture)
+     (25654.75, 25654.75, 25606.85, 25611.20),
+ ]
+ STARTERS = [
+@@ -385,7 +385,7 @@ STARTERS = [
+     _starter("ce_outside_session", "CE: late-session trigger", "Should a 15:05 IST trigger fire inside the extended 09:20–15:15 session?", "session", "CE", BASE_CE, ce={1: "breakout", 2: "armed", 3: "trigger"}, start="2026-11-16 14:50"),
+     _starter("ce_two_levels", "CE: two crossed levels", "When one candle closes beyond two levels, should the higher eligible level be selected?", "multi_level", "CE", [(99, 100, 98, 99.5), (99.5, 110, 99, 109), (109, 109.5, 104, 105), (105, 111.6, 104.5, 111.5)], levels=[100, 105], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+     _starter("ce_cooldown", "CE: same-level cooldown", "Should the same level ignore a new breakout immediately after a confirmed call?", "cooldown", "CE", BASE_CE + [(105.5, 106, 98, 99), (99, 105, 99, 104)], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+-    _starter("pe_other_level_cooldown", "PE: other level stays eligible", "After the 25,776.55 PE call at 09:35, should a new breakdown of 25,646 at 09:50 still open a separate PE setup while the first level is cooling?", "cooldown", "PE", PE_PER_LEVEL_COOLDOWN, levels=[25646.0, 25776.55], start="2026-12-03 09:15", pe={1: "breakout", 2: "armed", 4: "trigger", 7: "breakout", 8: "armed", 9: "trigger"}),
++    _starter("pe_other_level_cooldown", "PE: other level stays eligible", "After the 25,776.55 PE call at 09:35, should a new breakdown of 25,646 at 09:50 still open a separate PE setup while the first level is cooling?", "cooldown", "PE", PE_PER_LEVEL_COOLDOWN, levels=[25646.0, 25776.55], start="2026-12-03 09:15", pe={1: "breakout", 2: "armed", 4: "trigger", 7: "breakout", 8: "invalidated", 9: "breakout"}),
+ ]
+ STARTER_BY_ID = {case["id"]: case for case in STARTERS}
+ 
+
+diff --git a/tests/test_phase2_lab.py b/tests/test_phase2_lab.py
+index e7b1195..9dda6e9 100644
+--- a/tests/test_phase2_lab.py
++++ b/tests/test_phase2_lab.py
+@@ -3,6 +3,7 @@ from __future__ import annotations
+ 
+ import copy
+ import io
++from datetime import datetime, timedelta
+ 
+ import pytest
+ from openpyxl import load_workbook
+@@ -21,11 +22,13 @@ from services import phase2_lab as lab
+ # active session to
+ # 09:20–15:15 IST; case 12 (ce_two_levels) accepted the highest crossed CE
+ # level; case 13 (ce_cooldown) kept the 5-bar per-level cooldown; case 14
+-# (pe_other_level_cooldown) confirmed one level's cooldown does not block
+-# another level's setup; case 17 (7d45d13a8b0d) kept the strict-close breakout
+-# (a wick touch is not one); case 18 (e15e4f2c695a) confirmed a wick crossing
+-# the level is not enough; case 19 (1d72a4d759a6) removed the default 3-point
+-# breakout buffer; case 20 (b6990bcbb2c0) confirmed the PE mirror (a wick touch
++# (pe_other_level_cooldown) revision 2 (2026-12-11): revision 1 was restored to
++# its reviewed fixture (09:55 close 25,653.30), where the close rule invalidates
++# the second setup, and the rebuilt 09:55 close 25,640.00 restores the accepted
++# two-call cooldown timeline; case 17 (7d45d13a8b0d) kept the strict-close
++# breakout (a wick touch is not one); case 18 (e15e4f2c695a) confirmed a wick
++# crossing the level is not enough; case 19 (1d72a4d759a6) removed the default
++# 3-point breakout buffer; case 20 (b6990bcbb2c0) confirmed the PE mirror (a wick touch
+ # is not a breakdown); case 21 (213d1743acb5) confirmed a wick crossing is not
+ # enough; case 22 (eb2276445ab2) confirmed the zero default buffer on the PE
+ # side; case 23 (0a25640921e6) confirmed exact-touch pullbacks arm despite
+@@ -59,9 +62,11 @@ def test_starter_cases_are_unreviewed_and_exercise_the_engine(lab_store):
+     cool = lab._execute(lab.STARTER_BY_ID["ce_cooldown"])
+     assert "cooldown" in cool["steps"][-1]["explain"]["ce"]["text"]
+     other_level = lab._execute(lab.STARTER_BY_ID["pe_other_level_cooldown"])
+-    assert [(signal["time"][-5:], signal["level"]) for signal in other_level["signals"]] == [("09:35", 25776.55), ("10:00", 25646.0)]
++    assert [(signal["time"][-5:], signal["level"]) for signal in other_level["signals"]] == [("09:35", 25776.55)]
+     assert other_level["steps"][7]["events"]["pe"][0]["kind"] == "breakout"
+     assert other_level["steps"][7]["events"]["pe"][0]["level"] == 25646.0
++    assert other_level["steps"][8]["events"]["pe"][0]["kind"] == "invalidated"
++    assert other_level["steps"][9]["events"]["pe"][0]["kind"] == "breakout"
+ 
+ 
+ def test_wick_cases_trigger_at_the_crossing_price(lab_store):
+@@ -858,14 +863,88 @@ def test_ce_cooldown_case_keeps_the_five_bar_level_cooldown(lab_store):
+     ]
+ 
+ 
+-def test_pe_other_level_cooldown_case_keeps_the_second_level_alive(lab_store):
+-    """Case 14 (pe_other_level_cooldown) rev 1: per-level cooldown, accepted."""
++def test_pe_other_level_cooldown_case_revision_1_shows_the_close_rule(lab_store):
++    """Case 14 (pe_other_level_cooldown) rev 1: restored reviewed fixture.
++
++    The 09:55 pullback closes 25,653.30, back above the broken 25,646.00 level,
++    so under the case #5 close rule the second setup invalidates instead of
++    arming: revision 1 makes only the 09:35 call. Revision 2 rebuilds the 09:55
++    close to 25,640.00 and restores the accepted two-call cooldown timeline.
++    """
+     run = lab.run_case("pe_other_level_cooldown")["run"]
+     assert run["case_revision"] == 1
+     assert run["case_snapshot"]["settings"] == {}
+     assert run["case_snapshot"]["levels"] == [25646.0, 25776.55]
+-    # The 09:55 pullback must close below 25,646 for the second setup to arm.
+-    assert run["case_snapshot"]["bars"][8]["close"] == 25640.0
++    assert run["case_snapshot"]["bars"][8]["close"] == 25653.30
++    assert [(step["bar"]["time"][-5:], [event["kind"] for event in step["events"]["pe"]]) for step in run["steps"][1:]] == [
++        ("09:20", ["breakout"]),
++        ("09:25", ["armed"]),
++        ("09:30", []),
++        ("09:35", ["trigger"]),
++        ("09:40", []),
++        ("09:45", []),
++        ("09:50", ["breakout"]),
++        ("09:55", ["invalidated"]),
++        ("10:00", ["breakout"]),
++    ]
++    assert [(signal["side"], signal["time"], signal["level"], signal["entry"], signal["stop"], signal["target"]) for signal in run["signals"]] == [
++        ("PE", "09:35", 25776.55, 25726.5, 25756.5, 25681.5),
++    ]
++    assert run["suggestion_matches"] is True
++    assert [(check["rule"], check["key"], check["candle_time"]) for check in run["code_checks"]] == [
++        ("trigger", "entry", "2026-12-03 09:35"),
++        ("cooldown", "mark", "2026-12-03 09:35"),
++        ("cooldown", "eligible", "2026-12-03 10:00"),
++        ("cooldown", "scan", "2026-12-03 10:00"),
++    ]
++
++
++def test_pe_other_level_cooldown_case_revision_2_restores_both_calls(lab_store):
++    """Case 14 (pe_other_level_cooldown) rev 2: rebuilt 09:55 close 25,640.00.
++
++    The reviewed revision-2 fixture keeps the 09:55 high 25,661.30 but closes at
++    25,640.00, below the broken 25,646.00 level, so the second PE setup arms at
++    09:55 and triggers at 10:00 while the 25,776.55 level is still cooling. The
++    accepted timeline has both per-level cooldown calls.
++    """
++    rows = [
++        (25779.85, 25820.00, 25754.65, 25776.55),
++        (25778.75, 25791.95, 25723.10, 25727.05),
++        (25729.65, 25764.95, 25726.50, 25764.40),
++        (25766.65, 25785.10, 25751.60, 25753.90),
++        (25756.00, 25760.45, 25711.95, 25717.40),
++        (25720.05, 25726.85, 25676.65, 25687.75),
++        (25690.70, 25706.40, 25646.20, 25655.15),
++        (25656.15, 25656.20, 25622.25, 25624.15),
++        (25627.15, 25661.30, 25622.20, 25640.00),
++        (25654.75, 25654.75, 25606.85, 25611.20),
++    ]
++    expected_pe = {1: "breakout", 2: "armed", 4: "trigger", 7: "breakout", 8: "armed", 9: "trigger"}
++    fixture = {
++        "id": "pe_other_level_cooldown",
++        "revision": 2,
++        "title": "PE: other level stays eligible",
++        "question": (
++            "After the 25,776.55 PE call at 09:35, should a new breakdown of "
++            "25,646 at 09:50 still open a separate PE setup while the first "
++            "level is cooling?"
++        ),
++        "rule": "cooldown",
++        "side": "PE",
++        "levels": [25646.0, 25776.55],
++        "settings": {},
++        "bars": [
++            {
++                "time": (datetime(2026, 12, 3, 9, 15) + timedelta(minutes=5 * index)).strftime("%Y-%m-%d %H:%M"),
++                "open": o, "high": h, "low": l, "close": c,
++                "expected_ce": "",
++                "expected_pe": expected_pe.get(index, ""),
++            }
++            for index, (o, h, l, c) in enumerate(rows)
++        ],
++    }
++    case = lab.validate_case(fixture, case_id="pe_other_level_cooldown", revision=2, origin="starter")
++    run = lab._execute(case)
+     assert [(step["bar"]["time"][-5:], [event["kind"] for event in step["events"]["pe"]]) for step in run["steps"][1:]] == [
+         ("09:20", ["breakout"]),
+         ("09:25", ["armed"]),
+@@ -882,7 +961,7 @@ def test_pe_other_level_cooldown_case_keeps_the_second_level_alive(lab_store):
+         ("PE", "10:00", 25646.0, 25622.2, 25652.2, 25577.2),
+     ]
+     assert run["suggestion_matches"] is True
+-    assert [(check["rule"], check["key"], check["candle_time"]) for check in run["code_checks"]] == [
++    assert [(check["rule"], check["key"], check["candle_time"]) for check in lab._case_code_checks(case, lab.source_view())] == [
+         ("trigger", "entry", "2026-12-03 09:35"),
+         ("cooldown", "mark", "2026-12-03 09:35"),
+         ("cooldown", "eligible", "2026-12-03 09:50"),
+@@ -1045,7 +1124,7 @@ def test_review_log_maps_case_candles_to_source_lines(lab_store):
+     assert "ce_pb_high" in rearm["source"]
+     other_level = cases["pe_other_level_cooldown"]
+     assert [(check["key"], check["candle_time"]) for check in other_level["code_checks"] if check["rule"] == "cooldown"] == [
+-        ("mark", "2026-12-03 09:35"), ("eligible", "2026-12-03 09:50"), ("scan", "2026-12-03 09:50")
++        ("mark", "2026-12-03 09:35"), ("eligible", "2026-12-03 10:00"), ("scan", "2026-12-03 10:00")
+     ]
+ 
+ 
+
+diff --git a/docs/LAB_CASE_TRACEABILITY.md b/docs/LAB_CASE_TRACEABILITY.md
+index 920016b..4f6c1c0 100644
+--- a/docs/LAB_CASE_TRACEABILITY.md
++++ b/docs/LAB_CASE_TRACEABILITY.md
+@@ -18,7 +18,7 @@ can trace a condition or regression test back to its originating review.
+ | **11** | `ce_outside_session` | 1 | CE: late-session trigger | `change_requested`, 2026-12-08, review `bce69f4cee214315` | `e272106e146948a1` (No call) | — (rerun pending) |
+ | **12** | `ce_two_levels` | 1 | CE: two crossed levels | `correct`, 2026-12-08, review `108c463b820c4543` | `4988d83e8d9a4cc3` (CE trigger at 09:30) | — (rerun pending) |
+ | **13** | `ce_cooldown` | 1 | CE: same-level cooldown | `correct`, 2026-12-06, review `a0bfa9bac73a43be` | `b6af290cc1de4be1` (CE trigger at 09:30) | — (rerun pending) |
+-| **14** | `pe_other_level_cooldown` | 1 | PE: other level stays eligible | `correct`, 2026-12-06, review `57c19446030e47f7` | `b5dbae9dd048472b` (PE trigger at 09:35 + 10:00) | `b5dbae9dd048472b` is pre-revision: the 09:55 close was re-based from 25,653.30 to 25,640.00 so the second setup still arms under the close rule; **re-review pending** |
++| **14** | `pe_other_level_cooldown` | 2 | PE: other level stays eligible | `correct`, 2026-12-11, review `561d2f39012042af` (earlier revision-1 verdict `57c19446030e47f7`, 2026-12-06, kept in history) | `b5dbae9dd048472b` (revision 1 accepted: PE trigger at 09:35 + 10:00) | `3bbef33cfadf4677` (PE trigger at 09:35 + 10:00). Revision 1 was restored to its reviewed fixture (09:55 close 25,653.30): under the case-#5 close rule it invalidates at 09:55 and yields one call (evidence run `4695c22796be495c`: PE trigger at 09:35; would be `change_requested` as fixtured). Revision 2 rebuilds the 09:55 close to 25,640.00 (high 25,661.30) and restores the accepted two-call timeline. |
+ | **15** | `6b828d493ecb` | 2 | Decision B · CE wick, trigger-level fill | `change_requested`, 2026-12-09, review `162849192d554c02` | `ee5a4e6b5bec43db` (entry 105.0, structural stop) | `fc7e4c17a6e54170` (entry 104.0, stop 74.0, target 149.0) |
+ | **16** | `b4ac290657d9` | 2 | Decision B · PE wick, trigger-level fill | `change_requested`, 2026-12-09, review `a03deda7f1c54019` | `5647082d2a764288` (entry 95.2, structural stop) | `57405995734c4d23` (entry 96.2, stop 126.2, target 51.2) |
+ | **17** | `7d45d13a8b0d` | 1 | Edge: CE wick touches breakout level | `correct`, 2026-12-10, review `5c4a4fcf8a924af1` | `4e0c954994814eb6` (No call) | `f3f8f77616bf4d47` (No call; compared with the baseline) |
+@@ -79,9 +79,13 @@ Review wording:
+   (no code change; comment and regression test only).
+ - Case 14 accepted the existing per-level cooldown independence: the 25,776.55
+   PE call's five-bar cooldown does not block the 25,646 setup at 09:50
+-  (no code change; comment and strengthened regression test only). Its 09:55
+-  close was re-based from 25,653.30 to 25,640.00 so the second setup still arms
+-  under the case #5 close rule; the verdict needs a fresh review.
++  (no code change; comment and strengthened regression test only). Revision 1
++  was restored to its reviewed fixture (09:55 close 25,653.30); under the
++  case #5 close rule that close invalidates the second setup and makes one call
++  (run `4695c22796be495c`; would be change_requested as fixtured). Revision 2
++  (2026-12-11, review `561d2f39012042af`) rebuilds the 09:55 close to 25,640.00
++  (high 25,661.30) and restores the accepted two-call timeline; the earlier
++  revision-1 verdict `57c19446030e47f7` stays in history.
+ - Cases 15/16 asked to enter at the crossing price with no trigger buffer, a
+   fixed 30-point stop and a fixed 45-point target; that decision also removed
+   the Intrabar / Bar close choice globally. The 2026-12-10 replays of cases
+@@ -126,7 +130,7 @@ Review wording:
+ | Active session extended to 09:20–15:15 IST (`trade_session` 0920-1500 → 0920-1515); a 15:05 trigger fires, 15:15 stays outside | 11 (CE reviewed; PE mirrors the same window) | `Nifty3PConfig.trade_session`; trigger `session_ok` gate in `simulate_patterns`; Lab starter case #11 expectation | `test_ce_outside_session_review_case_triggers_inside_the_extended_window`; `test_ce_outside_session_case_triggers_inside_the_extended_window` (Lab) |
+ | Accepted CE multi-level selection (no code change): one candle closing beyond several eligible levels arms the highest level | 12 (CE only; the PE mirror selects the lowest level and was not reviewed) | `_find_break_up` selection in `simulate_patterns`; a case-numbered comment only | `test_ce_two_levels_review_case_selects_the_highest_level`; `test_ce_two_levels_case_selects_the_highest_level` (Lab) |
+ | Accepted 5-bar per-level cooldown (no code change): a confirmed call makes that level ignore a fresh breakout for five bars, then it scans again | 13 (CE reviewed; PE shares the same per-level cooldown code) | `Nifty3PConfig.cooldown_bars = 5`; mark/eligible/scan in `simulate_patterns`; the existing cooldown comment now cites case #13 | `test_ce_cooldown_review_case_keeps_the_five_bar_level_cooldown`; `test_ce_cooldown_case_keeps_the_five_bar_level_cooldown` (Lab) |
+-| Accepted per-level cooldown independence (no code change): a 5-bar cooldown on one level does not block a new setup on another level | 14 (PE reviewed; CE shares the same per-level cooldown code) | `Nifty3PConfig.cooldown_bars = 5`; `_eligible_levels` / `ce_cool` / `pe_cool` in `simulate_patterns`; the existing cooldown comment now cites case #14; starter #14's 09:55 close re-based from 25,653.30 to 25,640.00 so the second setup arms under the case #5 close rule (re-review pending) | `test_per_level_cooldown_keeps_a_second_level_alive`; `test_pe_other_level_cooldown_case_keeps_the_second_level_alive` (Lab) |
++| Accepted per-level cooldown independence (no code change): a 5-bar cooldown on one level does not block a new setup on another level | 14 (PE reviewed; CE shares the same per-level cooldown code) | `Nifty3PConfig.cooldown_bars = 5`; `_eligible_levels` / `ce_cool` / `pe_cool` in `simulate_patterns`; the existing cooldown comment now cites case #14; revision 1 restored to its reviewed fixture and the case moved to revision 2 with the 09:55 close 25,640.00, re-reviewed `correct` on 2026-12-11 | `test_per_level_cooldown_keeps_a_second_level_alive`; `test_pe_other_level_cooldown_case_revision_1_shows_the_close_rule`, `test_pe_other_level_cooldown_case_revision_2_restores_both_calls` (Lab) |
+ | Accepted CE breakout strictness (no code change): a wick touching or crossing the level does not start a breakout — the close must be strictly above `level + brk_buf` | 17, 18 (CE edge; the PE mirror uses the same strict-cross logic) | `_find_break_up` cross condition in `simulate_patterns`; a case-numbered comment only | `test_ce_breakout_edge_case_requires_a_close_beyond_the_level`, `test_ce_breakout_edge_case_wick_cross_with_close_below_does_not_break_out`; `test_edge_ce_wick_touch_case_does_not_break_out`, `test_edge_ce_wick_cross_case_does_not_break_out` (Lab) |
+ | Default breakout buffer removed (`brk_buf` 3.0 → 0.0): a directional close strictly beyond the level starts the breakout; equality at the level is still excluded; explicit overrides honored | 19 (CE) and 22 (PE mirror) | `Nifty3PConfig.brk_buf`; `_find_break_up` / `_find_break_down` cross conditions; Lab settings default + JS fallback; seed edge cases 19/22 updated | `test_ce_breakout_edge_case_default_buffer_is_zero`, `test_pe_breakout_edge_case_default_buffer_is_zero`; `test_edge_ce_buffered_threshold_case_breaks_out_with_zero_buffer`, `test_edge_pe_buffered_threshold_case_breaks_out_with_zero_buffer` (Lab) |
+ | Accepted PE breakout strictness (no code change): a wick touching or crossing the level does not start a breakdown — the close must be strictly below `level - brk_buf` | 20, 21 (PE edge; the CE mirror is covered by cases 17/18) | `_find_break_down` cross condition in `simulate_patterns`; a case-numbered comment only | `test_pe_breakout_edge_case_requires_a_close_below_the_level`, `test_pe_breakout_edge_case_wick_cross_with_close_above_does_not_break_out`; `test_edge_pe_wick_touch_case_does_not_break_out`, `test_edge_pe_wick_cross_case_does_not_break_out` (Lab) |
+@@ -163,7 +167,7 @@ Review wording:
+   - `test_ce_outside_session_review_case_triggers_inside_the_extended_window` — case 11 (CE): session ends 15:15, 15:15 boundary excluded.
+   - `test_ce_two_levels_review_case_selects_the_highest_level` — case 12 (CE): highest crossed level wins.
+   - `test_ce_cooldown_review_case_keeps_the_five_bar_level_cooldown` — case 13 (CE): five-bar per-level cooldown, then a fresh breakout.
+-  - `test_per_level_cooldown_keeps_a_second_level_alive` — case 14 (PE): one level's cooldown does not block another level's setup.
++  - `test_per_level_cooldown_keeps_a_second_level_alive` — case 14 (PE): one level's cooldown does not block another level's setup; the accepted revision-2 fixture keeps the 09:55 close 25,640.00.
+   - `test_ce_breakout_edge_case_requires_a_close_beyond_the_level` — case 17 (CE): a wick touch or an exact close is not a breakout; a strict close is.
+   - `test_ce_breakout_edge_case_wick_cross_with_close_below_does_not_break_out` — case 18 (CE): a crossing wick with a close below the level is not a breakout.
+   - `test_ce_breakout_edge_case_default_buffer_is_zero` — case 19 (CE): a 103.00 close over level 100.00 breaks out with the zero default buffer; equality at the level does not.
+@@ -189,7 +193,8 @@ Review wording:
+   - `test_ce_outside_session_case_triggers_inside_the_extended_window` — case 11 timeline, 15:05 call and session source checks.
+   - `test_ce_two_levels_case_selects_the_highest_level` — case 12 timeline, level-105 setup and multi-level source checks.
+   - `test_ce_cooldown_case_keeps_the_five_bar_level_cooldown` — case 13 timeline, single call and cooldown source checks.
+-  - `test_pe_other_level_cooldown_case_keeps_the_second_level_alive` — case 14 timeline, both PE calls and per-level cooldown source checks.
++  - `test_pe_other_level_cooldown_case_revision_1_shows_the_close_rule` — case 14 revision 1 restored fixture: the 09:55 close 25,653.30 invalidates the second setup, one PE call and cooldown source checks.
++  - `test_pe_other_level_cooldown_case_revision_2_restores_both_calls` — case 14 revision 2: the rebuilt 09:55 close 25,640.00 arms and triggers the second PE setup; both calls and cooldown source checks.
+   - `test_edge_ce_wick_touch_case_does_not_break_out` — case 17 timeline, no call and breakout source checks.
+   - `test_edge_ce_buffered_threshold_case_breaks_out_with_zero_buffer` — case 19 timeline: the reviewed 103.00 close books the breakout with the zero default buffer.
+   - `test_edge_pe_wick_touch_case_does_not_break_out` — case 20 timeline, no call and PE breakout source checks.

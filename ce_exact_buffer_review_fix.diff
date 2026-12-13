@@ -1,0 +1,240 @@
+diff --git a/nifty_three_phase.py b/nifty_three_phase.py
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -260,7 +260,7 @@
+     # callers can still pass them; arming no longer depends on a pullback retest.
+     require_retest: bool = False
+     retest_dist: float = 15.0
+-    trig_buf: float = 0.0  # Lab cases 15/16: trigger is the pullback high/low itself
++    trig_buf: float = 0.0  # Lab cases 10/15/16: trigger is the pullback high/low itself (no +1 buffer)
+     require_green_trig: bool = True
+     require_red_trig: bool = True
+     max_wait_pb: int = 6
+@@ -1392,9 +1392,11 @@
+         if ce_state == 2 and i > ce_pb_bar and ce_in_trig_window:
+             trigger_level = ce_pb_high + float(cfg.trig_buf)
+             wick_break = bar_high > trigger_level
+-            # Lab cases 3 (ce_wick) and 15 (fill rule, reviewed 2026-12-09): the
+-            # wick at the pullback high is the trigger, entry is the crossing
+-            # price, and the plan uses the fixed stop/target from cfg.stop_pts.
++            # Lab cases 3 (ce_wick), 10 (ce_exact_buffer: a break above the
++            # pullback high fires with no +1 trigger buffer) and 15 (fill rule,
++            # reviewed 2026-12-09): the wick at the pullback high is the trigger,
++            # entry is the crossing price, and the plan uses the fixed
++            # stop/target from cfg.stop_pts.
+             trig = wick_break
+             entry = trigger_level
+             if cfg.require_green_trig:
+
+diff --git a/services/phase2_lab.py b/services/phase2_lab.py
+--- a/services/phase2_lab.py
++++ b/services/phase2_lab.py
+@@ -371,7 +371,7 @@
+     _starter("ce_rearm", "CE: lower pullback high", "Should a second lower-high red pullback update the trigger line before the green trigger?", "pullback", "CE", BASE_CE[:3] + [(101.5, 102.5, 100.8, 101.2), (101.2, 104.6, 101, 104.2)], ce={1: "breakout", 2: "armed", 3: "armed", 4: "trigger"}),
+     _starter("ce_expiry", "CE: pullback never arrives", "Should a breakout expire after the configured pullback wait?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 105, 103, 104), (104, 106, 103.5, 105)], ce={1: "breakout", 3: "expired"}, settings={"max_wait_pb": 1}),
+     _starter("ce_invalidated", "CE: failed breakout", "A close lands exactly 50 points below the broken level. Should the CE setup stay valid?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 104, 49, 50)], ce={1: "breakout"}),
+-    _starter("ce_exact_buffer", "CE: equal to pullback high", "Does a wick exactly at the pullback high stay untriggered under the strict greater-than rule?", "trigger", "CE", BASE_CE[:3] + [(101.5, 104.0, 101.2, 104.0)], ce={1: "breakout", 2: "armed"}),
++    _starter("ce_exact_buffer", "CE: break above the pullback high", "Should the CE call be valid as soon as price breaks above the pullback candle's high?", "trigger", "CE", BASE_CE[:3] + [(101.5, 105.0, 101.2, 105.0)], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+     _starter("ce_outside_session", "CE: trigger after session", "Should a trigger outside 09:20–15:00 be suppressed?", "session", "CE", BASE_CE, ce={1: "breakout", 2: "armed"}, start="2026-11-16 14:50"),
+     _starter("ce_two_levels", "CE: two crossed levels", "When one candle closes beyond two levels, should the higher eligible level be selected?", "multi_level", "CE", [(99, 100, 98, 99.5), (99.5, 110, 99, 109), (109, 109.5, 104, 105), (105, 111.6, 104.5, 111.5)], levels=[100, 105], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+     _starter("ce_cooldown", "CE: same-level cooldown", "Should the same level ignore a new breakout immediately after a confirmed call?", "cooldown", "CE", BASE_CE + [(105.5, 106, 98, 99), (99, 105, 99, 104)], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+
+diff --git a/static/phase2_lab.js b/static/phase2_lab.js
+--- a/static/phase2_lab.js
++++ b/static/phase2_lab.js
+@@ -151,9 +151,9 @@
+         challenge: 'Would you cancel at this close, or does the idea stay valid until it falls further?',
+       }),
+       ce_exact_buffer: () => ({
+-        tester: `At ${at(3)} the high is exactly ${num(bar(3).high)}, the pullback high. Is equality enough for a CE call?`,
+-        assumption: 'The code uses a strict greater-than comparison against the pullback high. Touching it exactly does not fire a call.',
+-        challenge: 'Should a touch count, or must price move beyond the level? This boundary decides the regression test.',
++        tester: `At ${at(3)} the high reaches ${num(bar(3).high)}, above the ${num(bar(2).high)} pullback high. Should the CE call fire with no +1 trigger buffer?`,
++        assumption: 'The wick above the pullback high is the trigger with no +1 buffer; a wick that only touches the pullback high exactly stays untriggered (strict greater-than).',
++        challenge: 'Should the break fire the call immediately, and should an exact touch still be excluded?',
+       }),
+       ce_outside_session: () => ({
+         tester: `The CE setup is armed at ${at(2)}, then ${at(3)} crosses the trigger after the session window. Should any call go out?`,
+
+diff --git a/tests/test_nifty_three_phase.py b/tests/test_nifty_three_phase.py
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -36,7 +36,8 @@
+ # 6 (ce_retest) removed the pullback retest gate (require_retest/retest_dist);
+ # case 7 (ce_rearm) accepted the existing re-arm rule; case 8 (ce_expiry)
+ # accepted the existing pullback-wait expiry; case 9 (ce_invalidated) set the
+-# pre-arm invalidation buffer to 50 points.
++# pre-arm invalidation buffer to 50 points; case 10 (ce_exact_buffer) confirmed
++# the wick above the pullback high triggers with no +1 buffer.
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────────────────
+@@ -757,6 +758,41 @@
+     print("✅ test_ce_invalidated_review_case_keeps_the_setup_valid_at_fifty_points PASSED")
+ 
+ 
++def test_ce_exact_buffer_review_case_triggers_above_the_pullback_high():
++    """Lab case #10 (ce_exact_buffer): no +1 trigger buffer on the pullback high.
++
++    The reviewer asked for the CE call to be valid as soon as price breaks above
++    the pullback candle's high, without the old +1 trigger buffer.
++    """
++    rows = [
++        (99.0, 100.0, 98.0, 99.5),
++        (99.5, 104.0, 99.0, 103.5),    # 09:20 CE breakout above 100
++        (103.5, 104.0, 101.0, 101.5),  # 09:25 red pullback, high 104.0
++        (101.5, 105.0, 101.2, 105.0),  # 09:30 trades above 104.0
++    ]
++    df = make_candles(rows)
++    pattern = n3.simulate_patterns(df, base_config(), track_states=True)
++    assert [state.ce_event["kind"] if state.ce_event else None for state in pattern.states[1:]] == [
++        "breakout", "armed", "trigger",
++    ]
++    assert pattern.states[3].ce_signal is True
++
++    result = n3.run_nifty_three_phase(df, base_config())
++    assert [(signal.side, signal.signal_idx) for signal in result.signals] == [(n3.CE, 3)]
++    assert math.isclose(result.signals[0].entry, 104.0)   # trigger line is the pullback high
++    assert math.isclose(result.signals[0].stop, 74.0)
++    assert math.isclose(result.signals[0].target, 149.0)
++
++    # No +1 buffer: a 0.01 break above the pullback high fires ...
++    small_break = make_candles(rows[:3] + [(101.5, 104.01, 101.2, 104.0)])
++    assert [(signal.side, signal.signal_idx) for signal in n3.run_nifty_three_phase(small_break, base_config()).signals] == [(n3.CE, 3)]
++
++    # ... while a wick that only touches 104.00 exactly does not (strict break).
++    touch = make_candles(rows[:3] + [(101.5, 104.0, 101.2, 104.0)])
++    assert n3.run_nifty_three_phase(touch, base_config()).signals == []
++    print("✅ test_ce_exact_buffer_review_case_triggers_above_the_pullback_high PASSED")
++
++
+ def test_breakout_invalidation():
+     rows = [
+         (99.0, 100.0, 98.0, 99.5),
+@@ -1519,6 +1555,7 @@
+         test_wick_breach_kept_when_same_bar_expires,
+         test_ce_expiry_review_case_expires_after_the_pullback_wait,
+         test_ce_invalidated_review_case_keeps_the_setup_valid_at_fifty_points,
++        test_ce_exact_buffer_review_case_triggers_above_the_pullback_high,
+         test_breakout_invalidation,
+         test_session_filter_blocks_entries,
+         test_cooldown_blocks_back_to_back_signals,
+
+diff --git a/tests/test_phase2_lab.py b/tests/test_phase2_lab.py
+--- a/tests/test_phase2_lab.py
++++ b/tests/test_phase2_lab.py
+@@ -14,7 +14,8 @@
+ # case 5 (pe_reclaim) raised the pullback reclaim tolerance from 40 to 50 points;
+ # case 6 (ce_retest) removed the pullback retest gate; cases 7 (ce_rearm) and 8
+ # (ce_expiry) were accepted as correct; case 9 (ce_invalidated) raised the
+-# pre-arm invalidation buffer to 50 points.
++# pre-arm invalidation buffer to 50 points; case 10 (ce_exact_buffer) confirmed
++# the wick above the pullback high triggers with no +1 buffer.
+ 
+ 
+ @pytest.fixture
+@@ -34,7 +35,8 @@
+         assert result["suggestion_matches"], case["id"]
+     multi = lab._execute(lab.STARTER_BY_ID["ce_two_levels"])
+     assert multi["steps"][1]["events"]["ce"][0]["level"] == 105
+-    assert lab._execute(lab.STARTER_BY_ID["ce_exact_buffer"])["signals"] == []
++    exact = lab._execute(lab.STARTER_BY_ID["ce_exact_buffer"])
++    assert [(signal["side"], signal["time"]) for signal in exact["signals"]] == [("CE", "09:30")]
+     late = lab._execute(lab.STARTER_BY_ID["ce_outside_session"])
+     assert late["signals"] == []
+     assert "outside" in late["steps"][-1]["explain"]["ce"]["text"]
+@@ -212,6 +214,31 @@
+     assert [(check["rule"], check["key"], check["candle_time"]) for check in run["code_checks"]] == [
+         ("breakout", "cross", "2026-11-16 09:20"),
+         ("invalidation", "before_arm", "2026-11-16 09:25"),
++    ]
++
++
++def test_ce_exact_buffer_case_triggers_above_the_pullback_high(lab_store):
++    """Case 10 (ce_exact_buffer) rev 1: no +1 buffer; a break above 104 fires."""
++    run = lab.run_case("ce_exact_buffer")["run"]
++    assert run["case_revision"] == 1
++    assert run["case_snapshot"]["settings"] == {}
++    assert [(step["bar"]["time"][-5:], [event["kind"] for event in step["events"]["ce"]], step["state"]["ce"]) for step in run["steps"]] == [
++        ("09:15", [], 0),
++        ("09:20", ["breakout"], 1),
++        ("09:25", ["armed"], 2),
++        ("09:30", ["trigger"], 0),
++    ]
++    assert [(signal["side"], signal["time"], signal["entry"], signal["stop"], signal["target"]) for signal in run["signals"]] == [
++        ("CE", "09:30", 104.0, 74.0, 149.0),
++    ]
++    assert run["suggestion_matches"] is True
++    assert [(check["rule"], check["key"], check["candle_time"]) for check in run["code_checks"]] == [
++        ("breakout", "cross", "2026-11-16 09:20"),
++        ("pullback", "tolerance", "2026-11-16 09:25"),
++        ("trigger", "wick", "2026-11-16 09:30"),
++        ("trigger", "entry", "2026-11-16 09:30"),
++        ("trigger", "stop", "2026-11-16 09:30"),
++        ("trigger", "target", "2026-11-16 09:30"),
+     ]
+ 
+ 
+
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -556,7 +556,9 @@
+ **Fill update (Dec 2026):** after the Phase 2 Lab `ce_wick`/`pe_wick` reviews, the Intrabar / Bar
+ close choice was removed. A wick through the pullback high/low is the trigger, the entry is that
+ crossing price, and every plan uses a fixed 30-point stop and 45-point target. This changes signals
+-and fills the baselines above would produce — rerun them before comparing.
++and fills the baselines above would produce — rerun them before comparing. Phase 2 Lab case #10
++(`ce_exact_buffer`) confirmed the rule: the CE call is valid as soon as price breaks above the
++pullback candle's high, with **no +1 trigger buffer**.
+ 
+ **Invalidation update (Dec 2026):** the Phase 2 Lab case #9 (`ce_invalidated`)
+ review raised the **pre-arm** invalidation buffer to 50 points
+
+diff --git a/docs/LAB_CASE_TRACEABILITY.md b/docs/LAB_CASE_TRACEABILITY.md
+--- a/docs/LAB_CASE_TRACEABILITY.md
++++ b/docs/LAB_CASE_TRACEABILITY.md
+@@ -14,6 +14,7 @@
+ | **7** | `ce_rearm` | 1 | CE: lower pullback high | `correct`, 2026-12-06, review `b774ffb3586b44bf` | `13eef0a31d6a43a3` (CE trigger at 09:35) | `1a821d68743641a7` (CE trigger at 09:35; accepted unchanged) |
+ | **8** | `ce_expiry` | 1 | CE: pullback never arrives | `correct`, 2026-12-06, review `eaed185f9d974656` | `53d83733fa874cf3` (No call) | — (rerun pending) |
+ | **9** | `ce_invalidated` | 1 | CE: failed breakout | `change_requested`, 2026-12-08, review `fa070bcb4a91421f` | `5f91760e4d1c4d5d` (invalidated at 09:25; No call) | `6e5975fa67784c82` (no invalidation at exactly −50; No call) — compared with the baseline |
++| **10** | `ce_exact_buffer` | 1 | CE: break above the pullback high | `change_requested`, 2026-12-08, review `75ea468d228f467d` | `cfa0a69c4c22454f` (No call) | — (rerun pending) |
+ | **15** | `6b828d493ecb` | 2 | Decision B · CE wick, trigger-level fill | `change_requested`, 2026-12-09, review `162849192d554c02` | `ee5a4e6b5bec43db` (entry 105.0, structural stop) | `fc7e4c17a6e54170` (entry 104.0, stop 74.0, target 149.0) |
+ | **16** | `b4ac290657d9` | 2 | Decision B · PE wick, trigger-level fill | `change_requested`, 2026-12-09, review `a03deda7f1c54019` | `5647082d2a764288` (entry 95.2, structural stop) | `57405995734c4d23` (entry 96.2, stop 126.2, target 51.2) |
+ 
+@@ -33,6 +34,11 @@
+ - Case 9 asked for the pre-arm invalidation buffer to rise from 5 to at least
+   50 points: a close exactly 50 points below the level keeps the CE idea valid
+   (PE mirrored).
++- Case 10 asked for no +1 trigger buffer: the CE call should be valid as soon
++  as price breaks above the pullback candle's high. That rule was already in
++  effect from the cases 15/16 decision (`trig_buf = 0`, wick trigger); the
++  starter case was restored to its reviewed revision-1 fixture so the Lab rerun
++  can pair with its baseline and show the trigger being added.
+ - Cases 15/16 asked to enter at the crossing price with no trigger buffer, a
+   fixed 30-point stop and a fixed 45-point target; that decision also removed
+   the Intrabar / Bar close choice globally.
+@@ -48,6 +54,7 @@
+ | Accepted CE re-arm behavior (no code change): a second lower-high red pullback trails the trigger line | 7 (CE only; PE mirror untouched and not reviewed) | CE state-2 re-arm branch in `simulate_patterns`; a case-numbered comment only | `test_ce_rearm_review_case_trails_trigger_to_the_lower_high`; `test_ce_rearm_case_trails_the_trigger_line_to_the_lower_high` (Lab) |
+ | Accepted CE expiry behavior (no code change): a breakout expires after `max_wait_pb` bars without a qualifying pullback | 8 (CE only; PE mirror untouched and not reviewed) | CE state-1 `wait_pullback` branch in `simulate_patterns`; a case-numbered comment only | `test_ce_expiry_review_case_expires_after_the_pullback_wait`; `test_ce_expiry_case_expires_after_the_pullback_wait` (Lab) |
+ | Pre-arm invalidation buffer 5 → 50 points (`pre_arm_inval_buf`); a close exactly 50 past the level keeps the setup valid | 9 (CE reviewed; PE mirrored) | `Nifty3PConfig.pre_arm_inval_buf`; CE/PE state-1 invalidation branches in `simulate_patterns`; Lab anchors and settings | `test_ce_invalidated_review_case_keeps_the_setup_valid_at_fifty_points`, `test_breakout_invalidation`; `test_ce_invalidated_case_keeps_the_setup_valid_at_fifty_points` (Lab) |
++| Wick above the pullback high triggers with **no +1 buffer** (already in effect from cases 15/16; case 10 confirmed it and the starter fixture was restored to the reviewed one) | 10 (CE reviewed; PE mirror already covered by case 16) | `Nifty3PConfig.trig_buf = 0.0`; `wick_break = bar_high > trigger_level` in the CE trigger block; Lab starter case #10 bars/expectation | `test_ce_exact_buffer_review_case_triggers_above_the_pullback_high`; `test_ce_exact_buffer_case_triggers_above_the_pullback_high` (Lab) |
+ | Stale Lab tab cannot overwrite a changed starter case and hide its verdict | case 9 repair; applies to all cases | `_case_content_hash` and save check in `services/phase2_lab.py`; save-route base-hash requirement in `app.py`; `base_hash` round-trip in `static/phase2_lab.js` | `test_save_case_rejects_a_stale_page_hash`, `test_save_route_requires_the_current_page_hash_for_an_existing_case` |
+ | Entry = crossing price; close-fill deleted | 15, 16 | `entry = trigger_level`; `Signal.entry_timing` removed | `test_wick_break_triggers_at_crossing_price`, both reviewed-case tests, `test_wick_cases_trigger_at_the_crossing_price` |
+ | Fixed 30-point stop / 45-point target (1.5R) | 15, 16 | `Nifty3PConfig.stop_pts`, `rr_target`; stop/target in both trigger blocks | `test_ce_pattern_signal_and_target`, `test_pe_pattern_signal_and_target`, both reviewed-case tests |
+@@ -70,6 +77,7 @@
+   - `test_ce_rearm_review_case_trails_trigger_to_the_lower_high` — case 7 (CE), accepted re-arm.
+   - `test_ce_expiry_review_case_expires_after_the_pullback_wait` — case 8 (CE), accepted expiry.
+   - `test_ce_invalidated_review_case_keeps_the_setup_valid_at_fifty_points` — case 9 (CE), new pre-arm buffer; `test_breakout_invalidation` — pre-arm invalidation still fires beyond 50.
++  - `test_ce_exact_buffer_review_case_triggers_above_the_pullback_high` — case 10 (CE): no +1 buffer, strict break above the pullback high.
+ - `tests/test_phase2_lab.py`
+   - `test_wick_cases_trigger_at_the_crossing_price` — cases 3, 4, 15, 16.
+   - `test_review_log_maps_case_candles_to_source_lines` — cases 3/4 source checks.
+@@ -79,6 +87,7 @@
+   - `test_ce_rearm_case_trails_the_trigger_line_to_the_lower_high` — case 7 timeline and accepted re-arm.
+   - `test_ce_expiry_case_expires_after_the_pullback_wait` — case 8 timeline and accepted expiry.
+   - `test_ce_invalidated_case_keeps_the_setup_valid_at_fifty_points` — case 9 timeline, 50-point default and before_arm source check.
++  - `test_ce_exact_buffer_case_triggers_above_the_pullback_high` — case 10 timeline, trigger signal and source checks.
+ - `tests/test_nifty_desk.py`
+   - `test_live_payload_has_no_fill_basis_selector`, `test_replay_honours_the_oi_threshold`, preview tests — cases 15/16 decision.
+ - `tests/test_nifty_notifier.py`, `tests/test_nifty_routes.py`, `tests/test_nifty_ui.py`, `tests/test_nifty_trace.py`, `tests/test_telegram_api.py`, `tests/test_scheduler.py` — global selector/settings removal from cases 15/16.

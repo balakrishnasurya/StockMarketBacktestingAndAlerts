@@ -37,12 +37,12 @@ MAX_FIX_RECORDS = 1000
 # Files whose exact bytes can influence a Lab run. A run is only trustworthy
 # if the module the process loaded still matches the bytes on disk.
 ALLOWLIST = ("nifty_three_phase.py", "services/nifty_notifier.py")
-CASE_FIXTURE_FIELDS = ("id", "revision", "rule", "side", "levels", "basis", "settings", "bars")
+CASE_FIXTURE_FIELDS = ("id", "revision", "rule", "side", "levels", "settings", "bars")
 EVENTS = {"breakout", "armed", "trigger", "wick", "invalidated", "expired", "blocked"}
 VERDICTS = {"correct", "change_requested", "needs_evidence"}
 RULES = {
     "breakout": ("Breakout across a manual level", "_find_break_up / _find_break_down"),
-    "pullback": ("Pullback shape, reclaim tolerance, and retest", "simulate_patterns · state 1"),
+    "pullback": ("Pullback shape and close side", "simulate_patterns · state 1"),
     "trigger": ("Break of the pullback candle", "simulate_patterns · trigger blocks"),
     "invalidation": ("Setup invalidation and expiry", "simulate_patterns · state transitions"),
     "cooldown": ("Per-level cooldown after a signal", "_eligible_levels / simulate_patterns"),
@@ -51,19 +51,30 @@ RULES = {
 }
 CODE_CHECK_LABELS = {
     "breakout": {"direction": "Check candle direction and body", "cross": "Close must cross the buffered level", "select": "Choose the eligible crossed level"},
-    "pullback": {"shape": "Check the pullback candle color", "tolerance": "Keep the pullback inside the reclaim tolerance", "retest": "Require a retest close enough to the level", "rearm": "Replace the armed pullback with a lower or higher one"},
-    "trigger": {"wick": "Check whether the wick crossed the line", "intrabar": "Use the wick as the trigger basis", "close": "Require the close beyond the trigger line", "color": "Apply the trigger candle color filter", "session": "Allow a call only inside the session", "risk": "Require the minimum risk distance", "oi": "Evaluate the OI gate"},
+    "pullback": {"shape": "Check the pullback candle color", "tolerance": "Keep the pullback close on the correct side of the level", "rearm": "Replace the armed pullback with a lower or higher one"},
+    "trigger": {"wick": "Check whether the wick crossed the line", "entry": "Enter at the crossing price", "stop": "Fixed 30-point stop", "target": "Fixed 45-point target (1.5R)", "color": "Apply the trigger candle color filter", "session": "Allow a call only inside the session", "risk": "Require the minimum risk distance", "oi": "Evaluate the OI gate"},
     "invalidation": {"wait_pullback": "Expire after the pullback wait", "before_arm": "Invalidate before a pullback arms", "after_arm": "Invalidate an armed setup", "wait_trigger": "Expire after the trigger wait"},
     "cooldown": {"eligible": "Exclude a level still on cooldown", "mark": "Start cooldown after a confirmed call", "scan": "Scan only eligible levels"},
     "session": {"window": "Check the trading session end boundary", "guard": "Gate the trigger by session"},
     "multi_level": {"select": "Select one crossed level"},
 }
 PARAMETERS = {
-    "brk_buf", "max_break_dist", "min_break_body", "pb_tol", "require_retest",
-    "retest_dist", "trig_buf", "require_green_trig", "require_red_trig",
-    "max_wait_pb", "max_wait_trig", "inval_buf", "cooldown_bars", "min_risk_pts",
+    "brk_buf", "max_break_dist", "min_break_body",
+    "require_green_trig", "require_red_trig",
+    "max_wait_pb", "max_wait_trig", "inval_buf",
+    "cooldown_bars", "min_risk_pts",
     "trade_session",
 }
+# Phase 2 Lab case #6 (ce_retest): a tight pullback retest is not required, so
+# these older settings no longer gate arming. They stay accepted (and are kept
+# in a saved case's settings) so revision-1 fixtures still validate and pair
+# with their baseline runs; they are no longer offered in the Lab settings UI.
+# Phase 2 Lab cases #5 (pe_reclaim) and #9 (ce_invalidated), both revised
+# 2026-12-11: pullback depth is no longer capped and a close through the broken
+# level invalidates before arming (#9 accepted the close-through invalidation),
+# so pb_tol and pre_arm_inval_buf are no longer rule inputs either. They stay
+# accepted for the same revision-1 compatibility reason.
+LEGACY_PARAMETERS = {"require_retest", "retest_dist", "pb_tol", "pre_arm_inval_buf"}
 BOOL_PARAMETERS = {"require_retest", "require_green_trig", "require_red_trig"}
 INT_PARAMETERS = {"max_wait_pb", "max_wait_trig", "cooldown_bars"}
 FIX_STATUSES = {
@@ -331,11 +342,11 @@ def _rows(values: list[tuple[float, float, float, float]], *, start: str = "2026
     ]
 
 
-def _starter(key: str, title: str, question: str, rule: str, side: str, values, *, levels=None, ce=None, pe=None, settings=None, basis="close", start="2026-11-16 09:15") -> dict:
+def _starter(key: str, title: str, question: str, rule: str, side: str, values, *, levels=None, ce=None, pe=None, settings=None, start="2026-11-16 09:15") -> dict:
     return {
         "id": key, "revision": 1, "title": title, "question": question,
         "rule": rule, "side": side, "levels": levels or [100.0],
-        "basis": basis, "settings": settings or {},
+        "settings": settings or {},
         "bars": _rows(values, start=start, ce=ce, pe=pe),
         "review_status": "unreviewed", "origin": "starter",
     }
@@ -352,24 +363,29 @@ PE_PER_LEVEL_COOLDOWN = [
     (25720.05, 25726.85, 25676.65, 25687.75),
     (25690.70, 25706.40, 25646.20, 25655.15),
     (25656.15, 25656.20, 25622.25, 25624.15),
-    (25627.15, 25661.30, 25622.20, 25653.30),
+    (25627.15, 25661.30, 25622.20, 25653.30),   # 09:55 close above 25,646 (revision-1 fixture)
     (25654.75, 25654.75, 25606.85, 25611.20),
 ]
 STARTERS = [
     _starter("ce_clean", "CE: clean breakout to trigger", "Should a green breakout, red pullback and green break above the pullback high produce one CE call?", "trigger", "CE", BASE_CE, ce={1: "breakout", 2: "armed", 3: "trigger"}),
     _starter("pe_clean", "PE: clean breakdown to trigger", "Should the matching bearish sequence produce one PE call?", "trigger", "PE", BASE_PE, pe={1: "breakout", 2: "armed", 3: "trigger"}),
-    _starter("ce_wick", "CE: wick without close", "If the wick breaks the pullback high but the close returns below it, should a bar-close call wait?", "trigger", "CE", BASE_CE[:3] + [(101.5, 105.6, 101.2, 104.0)], ce={1: "breakout", 2: "armed", 3: "wick"}),
-    _starter("pe_wick", "PE: wick without close", "If the wick breaks the pullback low but the close returns above it, should a bar-close call wait?", "trigger", "PE", BASE_PE[:3] + [(98.5, 98.8, 94.6, 96.0)], pe={1: "breakout", 2: "armed", 3: "wick"}),
-    _starter("pe_reclaim", "PE: pullback reclaims the level", "Can a green pullback close above the broken level while remaining inside the 40-point reclaim tolerance?", "pullback", "PE", BASE_PE[:2] + [(96.5, 109, 96.2, 108.5), (108.5, 108.8, 92.5, 93.0)], pe={1: "breakout", 2: "armed", 3: "trigger"}, basis="intrabar"),
-    _starter("ce_retest", "CE: required retest is missed", "When retest is required, should a red candle that stays too far above the level leave the setup waiting?", "pullback", "CE", BASE_CE[:2] + [(103.5, 105, 102.0, 102.5)], ce={1: "breakout"}, settings={"require_retest": True, "retest_dist": 1.0}),
-    _starter("ce_rearm", "CE: lower pullback high", "Should a second lower-high red pullback update the trigger line before the green trigger?", "pullback", "CE", BASE_CE[:3] + [(101.5, 102.5, 100.8, 101.2), (101.2, 104.6, 101, 104.2)], ce={1: "breakout", 2: "armed", 3: "armed", 4: "trigger"}, basis="intrabar"),
+    _starter("ce_wick", "CE: wick without close", "If the wick breaks the pullback high but the close returns below it, should a bar-close call wait?", "trigger", "CE", BASE_CE[:3] + [(101.5, 105.6, 101.2, 104.0)], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+    _starter("pe_wick", "PE: wick without close", "If the wick breaks the pullback low but the close returns above it, should a bar-close call wait?", "trigger", "PE", BASE_PE[:3] + [(98.5, 98.8, 94.6, 96.0)], pe={1: "breakout", 2: "armed", 3: "trigger"}),
+    _starter("pe_reclaim", "PE: pullback closes above the broken level",
+             "The 09:25 green pullback closes at 108.50, back above the broken 100.00 level. "
+             "Should the PE setup still arm, or does the close invalidate the idea?",
+             "pullback", "PE",
+             BASE_PE[:2] + [(96.5, 109, 96.2, 108.5), (108.5, 108.8, 92.5, 93.0)],
+             pe={1: "breakout", 2: "invalidated", 3: "breakout"}),
+    _starter("ce_retest", "CE: required retest is missed", "A red pullback stays above the level (low 102 against 100). Should it still arm the CE setup?", "pullback", "CE", BASE_CE[:2] + [(103.5, 105, 102.0, 102.5)], ce={1: "breakout", 2: "armed"}, settings={"require_retest": True, "retest_dist": 1.0}),
+    _starter("ce_rearm", "CE: lower pullback high", "Should a second lower-high red pullback update the trigger line before the green trigger?", "pullback", "CE", BASE_CE[:3] + [(101.5, 102.5, 100.8, 101.2), (101.2, 104.6, 101, 104.2)], ce={1: "breakout", 2: "armed", 3: "armed", 4: "trigger"}),
     _starter("ce_expiry", "CE: pullback never arrives", "Should a breakout expire after the configured pullback wait?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 105, 103, 104), (104, 106, 103.5, 105)], ce={1: "breakout", 3: "expired"}, settings={"max_wait_pb": 1}),
-    _starter("ce_invalidated", "CE: failed breakout", "Should a close far below the broken level invalidate the setup?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 104, 49, 50)], ce={1: "breakout", 2: "invalidated"}),
-    _starter("ce_exact_buffer", "CE: equal to trigger line", "Does a close exactly equal to pullback high plus trigger buffer stay untriggered under the strict greater-than rule?", "trigger", "CE", BASE_CE[:3] + [(101.5, 105, 101.2, 105)], ce={1: "breakout", 2: "armed"}),
-    _starter("ce_outside_session", "CE: trigger after session", "Should a trigger outside 09:20–15:00 be suppressed?", "session", "CE", BASE_CE, ce={1: "breakout", 2: "armed"}, start="2026-11-16 14:50"),
+    _starter("ce_invalidated", "CE: failed breakout", "The 09:25 candle closes 50 points below the broken level. Does the close invalidate the CE idea?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 104, 49, 50)], ce={1: "breakout", 2: "invalidated"}),
+    _starter("ce_exact_buffer", "CE: break above the pullback high", "Should the CE call be valid as soon as price breaks above the pullback candle's high?", "trigger", "CE", BASE_CE[:3] + [(101.5, 105.0, 101.2, 105.0)], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+    _starter("ce_outside_session", "CE: late-session trigger", "Should a 15:05 IST trigger fire inside the extended 09:20–15:15 session?", "session", "CE", BASE_CE, ce={1: "breakout", 2: "armed", 3: "trigger"}, start="2026-11-16 14:50"),
     _starter("ce_two_levels", "CE: two crossed levels", "When one candle closes beyond two levels, should the higher eligible level be selected?", "multi_level", "CE", [(99, 100, 98, 99.5), (99.5, 110, 99, 109), (109, 109.5, 104, 105), (105, 111.6, 104.5, 111.5)], levels=[100, 105], ce={1: "breakout", 2: "armed", 3: "trigger"}),
     _starter("ce_cooldown", "CE: same-level cooldown", "Should the same level ignore a new breakout immediately after a confirmed call?", "cooldown", "CE", BASE_CE + [(105.5, 106, 98, 99), (99, 105, 99, 104)], ce={1: "breakout", 2: "armed", 3: "trigger"}),
-    _starter("pe_other_level_cooldown", "PE: other level stays eligible", "After the 25,776.55 PE call at 09:35, should a new breakdown of 25,646 at 09:50 still open a separate PE setup while the first level is cooling?", "cooldown", "PE", PE_PER_LEVEL_COOLDOWN, levels=[25646.0, 25776.55], start="2026-12-03 09:15", pe={1: "breakout", 2: "armed", 4: "trigger", 7: "breakout", 8: "armed", 9: "trigger"}),
+    _starter("pe_other_level_cooldown", "PE: other level stays eligible", "After the 25,776.55 PE call at 09:35, should a new breakdown of 25,646 at 09:50 still open a separate PE setup while the first level is cooling?", "cooldown", "PE", PE_PER_LEVEL_COOLDOWN, levels=[25646.0, 25776.55], start="2026-12-03 09:15", pe={1: "breakout", 2: "armed", 4: "trigger", 7: "breakout", 8: "invalidated", 9: "breakout"}),
 ]
 STARTER_BY_ID = {case["id"]: case for case in STARTERS}
 
@@ -473,7 +489,7 @@ def _present_review(review: dict | None) -> dict | None:
         "reason": review.get("reason") or review.get("notes") or "",
         "desired": review.get("desired") or (view if verdict == "change_requested" else ""),
         "comment_intent": review.get("comment_intent") or "",
-        "legacy": bool(not structured),
+        "legacy": bool(review.get("legacy")) if "legacy" in review else bool(not structured),
     }
 
 
@@ -519,6 +535,7 @@ def _summary(case: dict, data: dict, source: dict | None = None) -> dict:
     return {
         **case,
         "case_number": case_number,
+        "content_hash": _case_content_hash(case),
         "review_status": decision["verdict"] if decision else "unreviewed",
         "last_run": latest,
         "last_review": _present_review(decision),
@@ -665,16 +682,16 @@ def _source_view_impl() -> dict:
             "PE": {"direction": anchor(definitions["_find_break_down"], "if close >= open_"), "cross": anchor(definitions["_find_break_down"], "and close < level - float(cfg.brk_buf)"), "select": anchor(definitions["_find_break_down"], "if best is None or level < best:")},
         },
         "pullback": {
-            "CE": {"shape": anchor(ce_pullback, "bar_close < bar_open"), "tolerance": anchor(ce_pullback, "and bar_low >= ce_level - float(cfg.pb_tol)"), "retest": anchor(ce_pullback, "or bar_low <= ce_level + float(cfg.retest_dist)"), "rearm": anchor(ce_armed, "and bar_high <= ce_pb_high")},
-            "PE": {"shape": anchor(pe_pullback, "bar_close > bar_open"), "tolerance": anchor(pe_pullback, "and bar_high <= pe_level + float(cfg.pb_tol)"), "retest": anchor(pe_pullback, "or bar_high >= pe_level - float(cfg.retest_dist)"), "rearm": anchor(pe_armed, "and bar_low >= pe_pb_low")},
+            "CE": {"shape": anchor(ce_pullback, "bar_close < bar_open"), "tolerance": anchor(ce_pullback, "and bar_close >= ce_level"), "rearm": anchor(ce_armed, "and bar_high <= ce_pb_high")},
+            "PE": {"shape": anchor(pe_pullback, "bar_close > bar_open"), "tolerance": anchor(pe_pullback, "and bar_close <= pe_level"), "rearm": anchor(pe_armed, "and bar_low >= pe_pb_low")},
         },
         "trigger": {
-            "CE": {"wick": anchor(ce_trigger, "wick_break = bar_high > trigger_level"), "intrabar": anchor(ce_trigger, "trig = wick_break"), "close": anchor(ce_trigger, "trig = bar_close > trigger_level"), "color": anchor(ce_trigger, "trig = trig and bar_close > bar_open"), "session": anchor(ce_trigger, "if trig and session_ok and cfg.enable_ce:"), "risk": anchor(ce_trigger, "if risk >= float(cfg.min_risk_pts):"), "oi": anchor(ce_trigger, "oi = evaluate_oi_gate(CE,")},
-            "PE": {"wick": anchor(pe_trigger, "wick_break = bar_low < trigger_level"), "intrabar": anchor(pe_trigger, "trig = wick_break"), "close": anchor(pe_trigger, "trig = bar_close < trigger_level"), "color": anchor(pe_trigger, "trig = trig and bar_close < bar_open"), "session": anchor(pe_trigger, "if trig and session_ok and cfg.enable_pe:"), "risk": anchor(pe_trigger, "if risk >= float(cfg.min_risk_pts):"), "oi": anchor(pe_trigger, "oi = evaluate_oi_gate(PE,")},
+            "CE": {"wick": anchor(ce_trigger, "wick_break = bar_high > trigger_level"), "entry": anchor(ce_trigger, "entry = trigger_level"), "stop": anchor(ce_trigger, "stop = entry - risk"), "target": anchor(ce_trigger, "target=float(entry + float(cfg.rr_target) * risk)"), "color": anchor(ce_trigger, "trig = trig and bar_close > bar_open"), "session": anchor(ce_trigger, "if trig and session_ok and cfg.enable_ce:"), "risk": anchor(ce_trigger, "if risk >= float(cfg.min_risk_pts):"), "oi": anchor(ce_trigger, "oi = evaluate_oi_gate(CE,")},
+            "PE": {"wick": anchor(pe_trigger, "wick_break = bar_low < trigger_level"), "entry": anchor(pe_trigger, "entry = trigger_level"), "stop": anchor(pe_trigger, "stop = entry + risk"), "target": anchor(pe_trigger, "target=float(entry - float(cfg.rr_target) * risk)"), "color": anchor(pe_trigger, "trig = trig and bar_close < bar_open"), "session": anchor(pe_trigger, "if trig and session_ok and cfg.enable_pe:"), "risk": anchor(pe_trigger, "if risk >= float(cfg.min_risk_pts):"), "oi": anchor(pe_trigger, "oi = evaluate_oi_gate(PE,")},
         },
         "invalidation": {
-            "CE": {"wait_pullback": anchor(ce_pullback, "(i - ce_brk_bar) > int(cfg.max_wait_pb)"), "before_arm": anchor(ce_pullback, "elif bar_close < ce_level - float(cfg.inval_buf):"), "after_arm": anchor(ce_armed, "if bar_close < ce_pb_low - float(cfg.inval_buf):"), "wait_trigger": anchor(ce_armed, "and (i - ce_pb_bar) >= int(cfg.max_wait_trig)")},
-            "PE": {"wait_pullback": anchor(pe_pullback, "(i - pe_brk_bar) > int(cfg.max_wait_pb)"), "before_arm": anchor(pe_pullback, "elif bar_close > pe_level + float(cfg.inval_buf):"), "after_arm": anchor(pe_armed, "if bar_close > pe_pb_high + float(cfg.inval_buf):"), "wait_trigger": anchor(pe_armed, "and (i - pe_pb_bar) >= int(cfg.max_wait_trig)")},
+            "CE": {"wait_pullback": anchor(ce_pullback, "(i - ce_brk_bar) > int(cfg.max_wait_pb)"), "before_arm": anchor(ce_pullback, "elif bar_close < ce_level:"), "after_arm": anchor(ce_armed, "if bar_close < ce_pb_low - float(cfg.inval_buf):"), "wait_trigger": anchor(ce_armed, "and (i - ce_pb_bar) >= int(cfg.max_wait_trig)")},
+            "PE": {"wait_pullback": anchor(pe_pullback, "(i - pe_brk_bar) > int(cfg.max_wait_pb)"), "before_arm": anchor(pe_pullback, "elif bar_close > pe_level:"), "after_arm": anchor(pe_armed, "if bar_close > pe_pb_high + float(cfg.inval_buf):"), "wait_trigger": anchor(pe_armed, "and (i - pe_pb_bar) >= int(cfg.max_wait_trig)")},
         },
         "cooldown": {
             "CE": {"eligible": anchor(definitions["_eligible_levels"], "if idx >= int(cooldowns.get(_level_key(price), 0))"), "mark": anchor(ce_trigger, "ce_cool[_level_key(ce_level)] ="), "scan": anchor(ce_breakout, "_eligible_levels(ladder.prices(), ce_cool, i)")},
@@ -737,7 +754,6 @@ def _case_code_checks(case: dict, source: dict) -> list[dict]:
             matches = [bar["time"] for bar in bars if event in str(bar.get(expected_key) or "").split(",")]
             return (matches[-1] if last else matches[0]) if matches else bars[-1]["time"]
 
-        basis = "intrabar" if case["basis"] == "intrabar" else "close"
         plan: list[tuple[str, str, str]] = []
         rule = case["rule"]
         if rule in {"breakout", "trigger", "pullback", "invalidation"}:
@@ -746,17 +762,24 @@ def _case_code_checks(case: dict, source: dict) -> list[dict]:
             plan.insert(0, ("breakout", "direction", at("breakout")))
         elif rule == "trigger":
             plan.append(("pullback", "tolerance", at("armed")))
-            if case["settings"].get("require_retest"):
-                plan.append(("pullback", "retest", at("armed")))
-            if any("wick" in str(bar.get(expected_key) or "").split(",") for bar in bars):
-                plan.append(("trigger", "wick", at("wick")))
-            plan.append(("trigger", basis, at("trigger") if any("trigger" in str(bar.get(expected_key) or "").split(",") for bar in bars) else bars[-1]["time"]))
+            has_trigger = any("trigger" in str(bar.get(expected_key) or "").split(",") for bar in bars)
+            trigger_time = at("trigger") if has_trigger else bars[-1]["time"]
+            wick_expected = any("wick" in str(bar.get(expected_key) or "").split(",") for bar in bars)
+            plan.append(("trigger", "wick", at("wick") if wick_expected else trigger_time))
+            plan.append(("trigger", "entry", trigger_time))
+            plan.append(("trigger", "stop", trigger_time))
+            plan.append(("trigger", "target", trigger_time))
         elif rule == "pullback":
-            plan.append(("pullback", "tolerance", at("armed")))
-            if case["settings"].get("require_retest"):
-                plan.append(("pullback", "retest", at("armed")))
-            if sum("armed" in str(bar.get(expected_key) or "").split(",") for bar in bars) > 1:
-                plan.append(("pullback", "rearm", at("armed", last=True)))
+            has_armed = any("armed" in str(bar.get(expected_key) or "").split(",") for bar in bars)
+            if has_armed:
+                plan.append(("pullback", "tolerance", at("armed")))
+                if sum("armed" in str(bar.get(expected_key) or "").split(",") for bar in bars) > 1:
+                    plan.append(("pullback", "rearm", at("armed", last=True)))
+            elif any("invalidated" in str(bar.get(expected_key) or "").split(",") for bar in bars):
+                # Case #5 revision: the reviewed pullback did not arm; it closed
+                # through the level and invalidated. Show both reviewed conditions.
+                plan.append(("pullback", "tolerance", at("invalidated")))
+                plan.append(("invalidation", "before_arm", at("invalidated")))
         elif rule == "invalidation":
             has_armed = any("armed" in str(bar.get(expected_key) or "").split(",") for bar in bars)
             if any("expired" in str(bar.get(expected_key) or "").split(",") for bar in bars):
@@ -764,11 +787,11 @@ def _case_code_checks(case: dict, source: dict) -> list[dict]:
             else:
                 plan.append(("invalidation", "after_arm" if has_armed else "before_arm", at("invalidated")))
         elif rule == "session":
-            plan.extend([("trigger", basis, bars[-1]["time"]), ("session", "window", bars[-1]["time"]), ("trigger", "session", bars[-1]["time"])])
+            plan.extend([("trigger", "entry", bars[-1]["time"]), ("session", "window", bars[-1]["time"]), ("trigger", "session", bars[-1]["time"])])
         elif rule == "cooldown":
             breakouts = [bar for bar in bars if "breakout" in str(bar.get(expected_key) or "").split(",")]
             later_breakout = breakouts[-1]["time"] if len(breakouts) > 1 else bars[-1]["time"]
-            plan.extend([("trigger", basis, at("trigger")), ("cooldown", "mark", at("trigger")), ("cooldown", "eligible", later_breakout), ("cooldown", "scan", later_breakout)])
+            plan.extend([("trigger", "entry", at("trigger")), ("cooldown", "mark", at("trigger")), ("cooldown", "eligible", later_breakout), ("cooldown", "scan", later_breakout)])
         elif rule == "multi_level":
             plan.extend([("breakout", "cross", at("breakout")), ("multi_level", "select", at("breakout"))])
 
@@ -825,9 +848,6 @@ def validate_case(raw: dict, *, case_id: str, revision: int, origin: str) -> dic
     side = str(raw.get("side") or "").upper()
     if side not in {"CE", "PE", "BOTH"}:
         raise LabError("Side must be CE, PE, or BOTH.")
-    basis = str(raw.get("basis") or "close").lower()
-    if basis not in {"close", "intrabar"}:
-        raise LabError("Trigger basis must be close or intrabar.")
     raw_levels = raw.get("levels")
     if not isinstance(raw_levels, list) or not 1 <= len(raw_levels) <= 12:
         raise LabError("Enter 1–12 manual levels.")
@@ -835,7 +855,7 @@ def validate_case(raw: dict, *, case_id: str, revision: int, origin: str) -> dic
     if len(levels) != len(raw_levels):
         raise LabError("Manual levels must be distinct.")
     raw_settings = raw.get("settings") or {}
-    if not isinstance(raw_settings, dict) or set(raw_settings) - PARAMETERS:
+    if not isinstance(raw_settings, dict) or set(raw_settings) - (PARAMETERS | LEGACY_PARAMETERS):
         raise LabError("One or more Phase 2 settings are unknown.")
     settings = {}
     for key, value in raw_settings.items():
@@ -880,7 +900,7 @@ def validate_case(raw: dict, *, case_id: str, revision: int, origin: str) -> dic
         if h < max(o, c, l) or l > min(o, c, h):
             raise LabError(f"Candle {i+1} high/low do not contain open and close.")
         bars.append({"time": stamp.strftime("%Y-%m-%d %H:%M"), "open": o, "high": h, "low": l, "close": c, "expected_ce": _events(row.get("expected_ce")), "expected_pe": _events(row.get("expected_pe"))})
-    return {"id": case_id, "revision": revision, "title": title, "question": question, "rule": rule, "side": side, "levels": levels, "basis": basis, "settings": settings, "bars": bars, "review_status": "unreviewed", "origin": origin}
+    return {"id": case_id, "revision": revision, "title": title, "question": question, "rule": rule, "side": side, "levels": levels, "settings": settings, "bars": bars, "review_status": "unreviewed", "origin": origin}
 
 
 def save_case(raw: dict) -> dict:
@@ -892,9 +912,31 @@ def save_case(raw: dict) -> dict:
             raise LabError("Case no longer exists.")
         if existing and int(raw.get("revision") or 0) != existing["revision"]:
             raise LabError("This case changed in another tab. Reload it before saving.")
+        base_hash = str(raw.get("base_hash") or "").strip()
+        if existing and base_hash and base_hash != _case_content_hash(existing):
+            raise LabError(
+                "This Lab page is out of date: the case changed since the page loaded. "
+                "Reload it, then run the case again."
+            )
+        # Keep settings a client omitted when dropping them would not be a real
+        # change: deprecated no-ops (no longer rendered) and explicit values
+        # that match today's default. Otherwise a default-value change makes
+        # those settings look removable, bumps the revision, and orphans the
+        # review and baseline attached to the previous revision.
+        raw_settings = raw.get("settings") or {}
+        if existing and isinstance(raw_settings, dict):
+            defaults = {key: getattr(Nifty3PConfig(), key) for key in PARAMETERS}
+            carried = {
+                key: value
+                for key, value in (existing.get("settings") or {}).items()
+                if key not in raw_settings
+                and (key in LEGACY_PARAMETERS or (key in defaults and value == defaults[key]))
+            }
+            if carried:
+                raw = {**raw, "settings": {**carried, **raw_settings}}
         case_id = existing_id or uuid.uuid4().hex[:12]
         proposed = validate_case(raw, case_id=case_id, revision=(existing["revision"] + 1 if existing else 1), origin=(existing["origin"] if existing else "custom"))
-        if existing and all(proposed[key] == existing[key] for key in ("title", "question", "rule", "side", "levels", "basis", "settings", "bars")):
+        if existing and all(proposed[key] == existing[key] for key in ("title", "question", "rule", "side", "levels", "settings", "bars")):
             return {"ok": True, "case": _summary(existing, data), "unchanged": True}
         data["cases"][case_id] = proposed
         _write(data)
@@ -902,7 +944,7 @@ def save_case(raw: dict) -> dict:
 
 
 def _config(case: dict) -> Nifty3PConfig:
-    values = {**case["settings"], "oi_mode": OI_MODE_OFF, "entry_timing": "Intrabar" if case["basis"] == "intrabar" else "Bar close", "enable_ce": case["side"] in {"CE", "BOTH"}, "enable_pe": case["side"] in {"PE", "BOTH"}}
+    values = {**case["settings"], "oi_mode": OI_MODE_OFF, "enable_ce": case["side"] in {"CE", "BOTH"}, "enable_pe": case["side"] in {"PE", "BOTH"}}
     return Nifty3PConfig(**values)
 
 
@@ -930,7 +972,7 @@ def _explain(side: str, previous: Any, state: Any, bar: dict, previous_close: fl
             measured = f"close {bar['close']:.2f}; level {last['level']:.2f} ± buffer {cfg.brk_buf:g}"
             code = RULES["breakout"][1]
         elif kind == "armed":
-            measured = f"{'low' if side == 'CE' else 'high'} {bar['low' if side == 'CE' else 'high']:.2f}; level {last['level']:.2f}; tolerance {cfg.pb_tol:g}"
+            measured = f"close {bar['close']:.2f}; level {last['level']:.2f}"
             code = RULES["pullback"][1]
         elif kind in {"trigger", "blocked", "wick"}:
             threshold = (pb + cfg.trig_buf) if side == "CE" and pb is not None else ((pb - cfg.trig_buf) if pb is not None else None)
@@ -939,27 +981,24 @@ def _explain(side: str, previous: Any, state: Any, bar: dict, previous_close: fl
         else:
             measured = f"close {bar['close']:.2f}; level {level:.2f}" if level is not None else f"close {bar['close']:.2f}"
             code = RULES["invalidation"][1]
-        detail = last.get("reason") or {"breakout": f"Price crossed the {'highest' if side == 'CE' else 'lowest'} eligible configured level with the required candle direction.", "armed": "The pullback met its shape and tolerance checks.", "trigger": "The pullback trigger line was broken and the signal passed the risk check.", "wick": "The wick crossed, but the selected trigger rule did not confirm."}.get(kind, kind.title())
+        detail = last.get("reason") or {"breakout": f"Price crossed the {'highest' if side == 'CE' else 'lowest'} eligible configured level with the required candle direction.", "armed": "The pullback met its shape and close-side checks.", "trigger": "The wick crossed the pullback level; entry is the crossing price with the fixed stop/target.", "wick": "The wick crossed, but the candle-colour filter rejected it."}.get(kind, kind.title())
         return {"text": detail, "measured": measured, "code": code, "state": current}
     if prior == 1 and level is not None:
         color = "red" if side == "CE" else "green"
-        measured = f"open {bar['open']:.2f}, close {bar['close']:.2f}; {'low' if side == 'CE' else 'high'} {bar['low' if side == 'CE' else 'high']:.2f}; level {level:.2f}; reclaim ±{cfg.pb_tol:g}"
+        measured = f"open {bar['open']:.2f}, close {bar['close']:.2f}; level {level:.2f}"
         correct_color = bar["close"] < bar["open"] if side == "CE" else bar["close"] > bar["open"]
-        inside_tol = (bar["low"] >= level - cfg.pb_tol and bar["close"] >= level - cfg.pb_tol) if side == "CE" else (bar["high"] <= level + cfg.pb_tol and bar["close"] <= level + cfg.pb_tol)
-        retested = (bar["low"] <= level + cfg.retest_dist) if side == "CE" else (bar["high"] >= level - cfg.retest_dist)
+        close_side_ok = bar["close"] >= level if side == "CE" else bar["close"] <= level
         if not correct_color:
             reason = f"This is not a {color} pullback candle."
-        elif not inside_tol:
-            reason = f"The pullback exceeded the {cfg.pb_tol:g}-point reclaim tolerance."
-        elif cfg.require_retest and not retested:
-            reason = f"The pullback did not retest within {cfg.retest_dist:g} points of the level."
+        elif not close_side_ok:
+            reason = "The pullback closed on the wrong side of the level."
         else:
             reason = "Waiting for a qualifying pullback."
         return {"text": reason, "measured": measured, "code": RULES["pullback"][1], "state": current}
     if prior == 2 and pb is not None:
         threshold = pb + cfg.trig_buf if side == "CE" else pb - cfg.trig_buf
-        basis = "wick" if cfg.entry_timing.lower().startswith("intrabar") else "close"
-        crossed = (bar["high"] > threshold if side == "CE" else bar["low"] < threshold) if basis == "wick" else (bar["close"] > threshold if side == "CE" else bar["close"] < threshold)
+        # The wick is the trigger; entry is the crossing price.
+        crossed = bar["high"] > threshold if side == "CE" else bar["low"] < threshold
         color_required = cfg.require_green_trig if side == "CE" else cfg.require_red_trig
         color_ok = bar["close"] > bar["open"] if side == "CE" else bar["close"] < bar["open"]
         session_ok = in_session(pd.Timestamp(bar["time"], tz=IST), cfg.trade_session)
@@ -968,7 +1007,7 @@ def _explain(side: str, previous: Any, state: Any, bar: dict, previous_close: fl
         elif crossed and not session_ok:
             reason = f"The trigger price was reached outside the {cfg.trade_session} trading session; no call was emitted."
         else:
-            reason = f"Still armed. Waiting for the {basis} to {'rise above' if side == 'CE' else 'fall below'} {threshold:.2f} and satisfy the candle-color filter."
+            reason = f"Still armed. Waiting for the wick to {'rise above' if side == 'CE' else 'fall below'} {threshold:.2f} and satisfy the candle-color filter."
         return {"text": reason, "measured": f"high {bar['high']:.2f}, low {bar['low']:.2f}, close {bar['close']:.2f}; trigger line {threshold:.2f}", "code": RULES["trigger"][1], "state": current}
     for held in cooling:
         crossing = previous_close is not None and ((bar["close"] > bar["open"] and previous_close <= held + cfg.brk_buf and bar["close"] > held + cfg.brk_buf and bar["close"] - held <= cfg.max_break_dist) if side == "CE" else (bar["close"] < bar["open"] and previous_close >= held - cfg.brk_buf and bar["close"] < held - cfg.brk_buf and held - bar["close"] <= cfg.max_break_dist))
@@ -1072,7 +1111,19 @@ def get_run(run_id: str) -> dict:
 
 
 def _fixture_signature(case: dict) -> dict:
-    return {key: case.get(key) for key in CASE_FIXTURE_FIELDS}
+    """Identity of the replayed market scenario, not of its suggested answer.
+
+    Suggested/reviewed events are evidence, not fixture data: they live in
+    ``reviewed_expectations`` and may be edited without invalidating a saved
+    before/after pair. Pairing therefore compares the case revision, candles,
+    levels, rule, side, and settings.
+    """
+    signature = {key: case.get(key) for key in CASE_FIXTURE_FIELDS if key != "bars"}
+    signature["bars"] = [
+        {key: bar.get(key) for key in ("time", "open", "high", "low", "close")}
+        for bar in case.get("bars") or []
+    ]
+    return signature
 
 
 def _canonical(value: Any) -> Any:
@@ -1096,6 +1147,21 @@ def _canonical(value: Any) -> Any:
 def _fixture_hash(case: dict) -> str:
     payload = json.dumps(_canonical(_fixture_signature(case)), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _case_content_hash(case: dict) -> str:
+    """Hash of the editable case content a browser loaded.
+
+    Starter content can change without a revision bump, so an old tab could
+    otherwise overwrite it and create a misleading new revision. The catalog
+    hands this value to the browser; a save must echo the value it loaded.
+    """
+    payload = _canonical({
+        key: case.get(key)
+        for key in ("title", "question", "rule", "side", "levels", "settings", "bars")
+    })
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def _expectation_key(case_id: str, revision: int) -> str:
@@ -1515,7 +1581,7 @@ def _change_request(run: dict, verdict: str, notes: str, desired: str) -> str:
     expected_signals = [side for bar in case["bars"] for side in ("CE", "PE") if "trigger" in bar[f"expected_{side.lower()}"].split(",")]
     fixture = json.dumps({"case": case, "expected_signals": expected_signals}, indent=2)
     review_text = f"My view: {notes}" if notes and notes == desired else f"My reasoning: {notes or '—'}\nDesired behavior: {desired or '—'}"
-    return f"# Phase 2 change request: {case['title']}\n\nCase: {case['id']} revision {case['revision']} · run {run['id']} · code {run['code_fingerprint']}\nRule: {RULES[case['rule']][0]} ({RULES[case['rule']][1]} in nifty_three_phase.py)\nQuestion: {case['question']}\nLevels: {', '.join(str(level) for level in case['levels'])}\nTrigger basis: {case['basis']} · settings: {case['settings']}\nActual: {run['actual_summary']} · suggested event timeline matches: {run['suggestion_matches']}\nVerdict: {verdict}\n{review_text}\n\nCode checks ({line_origin}):\n{code_lines}\n\nCandles and expected events:\n{candles}\n\nReproducible case data:\n```json\n{fixture}\n```\n\nAcceptance: reproduce this case with the production Phase 2 engine; assert the reviewed events and signal/no-signal outcome, then run the existing Phase 2 regression suite.\n"
+    return f"# Phase 2 change request: {case['title']}\n\nCase: {case['id']} revision {case['revision']} · run {run['id']} · code {run['code_fingerprint']}\nRule: {RULES[case['rule']][0]} ({RULES[case['rule']][1]} in nifty_three_phase.py)\nQuestion: {case['question']}\nLevels: {', '.join(str(level) for level in case['levels'])} · settings: {case['settings']}\nActual: {run['actual_summary']} · suggested event timeline matches: {run['suggestion_matches']}\nVerdict: {verdict}\n{review_text}\n\nCode checks ({line_origin}):\n{code_lines}\n\nCandles and expected events:\n{candles}\n\nReproducible case data:\n```json\n{fixture}\n```\n\nAcceptance: reproduce this case with the production Phase 2 engine; assert the reviewed events and signal/no-signal outcome, then run the existing Phase 2 regression suite.\n"
 
 
 def review_run(run_id: str, raw: dict) -> dict:
@@ -1526,7 +1592,7 @@ def review_run(run_id: str, raw: dict) -> dict:
     legacy_notes = "notes" in raw and not any(key in raw for key in ("observed", "reason"))
     legacy = legacy_view or legacy_notes
     if legacy_view:
-        view = _text(raw.get("view"), "My view", 2000, required=False)
+        view = _text(raw.get("view"), "My view", 8000, required=False)
         observed = reason = view
         desired = _text(raw.get("desired"), "Desired behavior", 2000, required=False) if "desired" in raw else ""
         if verdict == "change_requested" and not desired:
@@ -1940,7 +2006,12 @@ def compare_runs(baseline_id: str, comparison_id: str) -> dict:
                 "files": files,
                 "available": all(item["hunks"] or item["status"] == "unchanged" for item in files) and any(item["status"] == "changed" for item in files),
                 "snippet_only": any(item["snippet_only"] for item in files),
-                "note": "A full source snapshot is unavailable for at least one run; only captured line snippets can be compared." if any(item["snippet_only"] for item in files) else None,
+                "note": (
+                    "A full source snapshot is unavailable for "
+                    + ", ".join(item["file"] for item in files if item["snippet_only"])
+                    + "; only captured line snippets can be compared for that file. "
+                    "Other changed files still show full diffs."
+                ) if any(item["snippet_only"] for item in files) else None,
             },
             "expectation": expectation,
             "expectation_mismatches": mismatches,
@@ -1959,23 +2030,25 @@ def source_snapshot(sha256: str) -> dict:
         return {"ok": True, "snapshot": {**entry, "lines": entry["content"].splitlines(), "content": entry["content"]}}
 
 
-PROMPT_TEMPLATE = """Task: Address my Phase 2 Lab review for test case {{CASE_ID}} (revision {{CASE_REVISION}}).
+PROMPT_TEMPLATE = """Task: Address my Phase 2 Lab review for test case #{{CASE_NUMBER}} (ID {{CASE_ID}}, revision {{CASE_REVISION}}).
 
 Review verdict: {{REVIEW_VERDICT}}                 # correct | change_requested
 Case title: {{CASE_TITLE}}
 Question being tested: {{CASE_QUESTION}}
-Side/rule/trigger basis: {{SIDE}} / {{RULE}} / {{TRIGGER_BASIS}}
+Side / rule: {{SIDE}} / {{RULE}}
 Manual levels: {{LEVELS}}
 Case settings: {{CASE_SETTINGS_JSON}}
 Baseline run: {{BASELINE_RUN_ID}} at {{BASELINE_RUN_TIME_IST}}
 Baseline source files and SHA-256 hashes: {{BASELINE_FILE_HASHES}}
 Current source files and SHA-256 hashes when prompt was generated: {{CURRENT_FILE_HASHES}}
 
-My observed behavior: {{REVIEW_OBSERVED}}
-My expected behavior at the relevant candle(s): {{REVIEW_DESIRED}}
-My reason: {{REVIEW_REASON}}
-Comment I want at the condition (edit wording only for clarity, keep my reasoning):
-{{COMMENT_INTENT}}
+My review and reasoning:
+{{REVIEW_TEXT}}
+Change goal: {{REVIEW_GOAL}}
+
+Use this format for an in-code comment beside each reviewed condition you change or confirm:
+# TestCase#{{CASE_NUMBER}} ({{CASE_ID}}): <my reason for this condition>
+Replace the placeholder with a concise version of the reason from my review; never leave the placeholder in code. Keep the exact TestCase#<number> spelling and stable ID together so I can search for the comment. Repeat the full tag for every case in a grouped reference; never abbreviate a list or range.
 
 Baseline engine result: {{BASELINE_ACTUAL_SUMMARY}}
 Reviewed expected event timeline and signal/no-signal result:
@@ -1995,25 +2068,25 @@ Exact reproducible case fixture:
 
 Instructions:
 1. Inspect the current repository and confirm the file hashes. If they differ from the prompt, identify the changed condition before editing. Treat line numbers as navigation hints; find the condition by function, rule key, and source text.
-2. If verdict is change_requested: make the smallest strategy change that produces my reviewed expected events and signal/no-signal result for this exact fixture. Add a concise comment beside the changed condition explaining my reason and linking this case ID. Check adjacent branches, CE/PE symmetry when applicable, session, cooldown, and notifier behavior touched by the edit.
-3. If verdict is correct: preserve the condition and behavior. Add only a concise comment beside that condition explaining why I reviewed it as correct for this case. Do not assert that this single case proves all market behavior. If the existing comment already says this clearly, report that and avoid a duplicate.
+2. If verdict is change_requested: use my reasoning and any reviewer-approved expected timeline to make the smallest strategy change for this exact fixture. The starter timeline alone is only a suggestion. If my note does not specify the desired outcome clearly, ask before changing code. Add the case-numbered comment beside the changed condition using my stated reason. Check adjacent branches, CE/PE symmetry when applicable, session, cooldown, and notifier behavior touched by the edit.
+3. If verdict is correct: preserve the condition and behavior. Add the case-numbered comment beside the accepted condition using my stated reason. Do not invent reasoning or claim that this single case proves all market behavior. If an existing comment already says this clearly, add the case number and ID there instead of duplicating it.
 4. Add or update a focused regression test that exercises the reviewed condition and asserts the relevant event timeline and signal/no-signal outcome. Run the Phase 2 tests and any other affected tests. Do not send test alerts or modify live notification settings.
 5. Return the exact files and conditions changed, a unified diff, tests and results, any behavior outside this fixture that changed, and any unresolved uncertainty. I will rerun the case and inspect the before/after comparison in the Lab before marking it verified.
 """
 
-EVIDENCE_PROMPT_TEMPLATE = """Task: Gather evidence for my Phase 2 Lab case {{CASE_ID}} (revision {{CASE_REVISION}}).
+EVIDENCE_PROMPT_TEMPLATE = """Task: Gather evidence for my Phase 2 Lab case #{{CASE_NUMBER}} (ID {{CASE_ID}}, revision {{CASE_REVISION}}).
 
 Review verdict: needs_evidence
 Case title: {{CASE_TITLE}}
 Question being tested: {{CASE_QUESTION}}
-Side/rule/trigger basis: {{SIDE}} / {{RULE}} / {{TRIGGER_BASIS}}
+Side / rule: {{SIDE}} / {{RULE}}
 Manual levels: {{LEVELS}}
 Case settings: {{CASE_SETTINGS_JSON}}
 Baseline run: {{BASELINE_RUN_ID}} at {{BASELINE_RUN_TIME_IST}}
 Baseline source files and SHA-256 hashes: {{BASELINE_FILE_HASHES}}
 
-My observed behavior: {{REVIEW_OBSERVED}}
-What I still need to know: {{REVIEW_REASON}}
+My review and evidence question:
+{{REVIEW_TEXT}}
 Current source files and SHA-256 hashes: {{CURRENT_FILE_HASHES}}
 
 Baseline engine result: {{BASELINE_ACTUAL_SUMMARY}}
@@ -2107,6 +2180,19 @@ def _render_prompt(template: str, values: dict[str, str]) -> str:
     return re.sub(r"\{\{([A-Z0-9_]+)\}\}", lambda match: values.get(match.group(1)) or "— (missing)", template)
 
 
+def _prompt_review_text(review: dict) -> str:
+    """Use one note for new reviews while preserving older structured detail."""
+    if review.get("legacy") or not any(review.get(key) for key in ("observed", "reason", "comment_intent")):
+        return _review_view(review)
+    parts = [
+        ("Observed", review.get("observed")),
+        ("Reason", review.get("reason")),
+        ("What should happen", review.get("desired")),
+        ("Code comment", review.get("comment_intent")),
+    ]
+    return "\n".join(f"{label}: {value}" for label, value in parts if value)
+
+
 def build_prompt(run_id: str, review_id: str | None = None) -> dict:
     """Render the coding-agent prompt from a saved review and its baseline run."""
     with _LOCK:
@@ -2124,12 +2210,9 @@ def build_prompt(run_id: str, review_id: str | None = None) -> dict:
         current_checks = _case_code_checks(case, source_view())
         verdict = review.get("verdict")
         baseline_files = _run_files(run)
-        reviewed = _present_review(review)
-        desired = reviewed.get("desired") or ""
-        if verdict == "correct":
-            desired = "— (not applicable: the condition is accepted; preserve behavior)"
-        comment = reviewed.get("comment_intent") or ""
+        case_number = list(_catalog(data)).index(case["id"]) + 1
         values = {
+            "CASE_NUMBER": str(case_number),
             "CASE_ID": case["id"],
             "CASE_REVISION": str(case["revision"]),
             "REVIEW_VERDICT": verdict,
@@ -2137,17 +2220,14 @@ def build_prompt(run_id: str, review_id: str | None = None) -> dict:
             "CASE_QUESTION": case["question"],
             "SIDE": case["side"],
             "RULE": case["rule"],
-            "TRIGGER_BASIS": case["basis"],
             "LEVELS": ", ".join(str(item) for item in case["levels"]),
             "CASE_SETTINGS_JSON": json.dumps(case.get("settings") or {}, ensure_ascii=False),
             "BASELINE_RUN_ID": run["id"],
             "BASELINE_RUN_TIME_IST": f"{str(run.get('at') or '').replace('T', ' ')[:19]} IST",
             "BASELINE_FILE_HASHES": _hash_lines(baseline_files),
             "CURRENT_FILE_HASHES": _hash_lines([_snapshot_ref(item) for item in current_files]),
-            "REVIEW_OBSERVED": reviewed.get("observed") or "— (missing)",
-            "REVIEW_DESIRED": desired or "— (missing)",
-            "REVIEW_REASON": reviewed.get("reason") or "— (missing)",
-            "COMMENT_INTENT": comment or "— (none supplied; base the comment on My reason)",
+            "REVIEW_TEXT": _prompt_review_text(review) or "— (missing)",
+            "REVIEW_GOAL": "not applicable: preserve the accepted behavior" if verdict == "correct" else "Apply the desired rule in my reasoning and any reviewer-approved expected timeline.",
             "BASELINE_ACTUAL_SUMMARY": run.get("actual_summary") or "— (missing)",
             "REVIEWED_EXPECTED_TIMELINE": _render_expected_timeline(expectation, case),
             "BASELINE_ACTUAL_TIMELINE": _render_run_timeline(run),
@@ -2359,7 +2439,7 @@ def export_workbook() -> bytes:
     wb = Workbook()
     log = wb.active
     log.title = "Case Log"
-    log.append(["Case ID", "Revision", "Title", "Rule", "Side", "Question", "Levels", "Basis", "Last run", "Code fingerprint", "Actual outcome", "Suggested events match", "Verdict", "Reasoning", "Desired behavior", "Reviewed at", "Telegram result", "Telegram message ID", "Tested code lines", "Line map source", "Line map fingerprint", "My view", "Case #", "Fix status", "Fix state", "Baseline run", "Comparison run", "Source hashes", "Reviewer note", "Review checklist", "Fix updated"])
+    log.append(["Case ID", "Revision", "Title", "Rule", "Side", "Question", "Levels", "Last run", "Code fingerprint", "Actual outcome", "Suggested events match", "Verdict", "Reasoning", "Desired behavior", "Reviewed at", "Telegram result", "Telegram message ID", "Tested code lines", "Line map source", "Line map fingerprint", "My view", "Case #", "Fix status", "Fix state", "Baseline run", "Comparison run", "Source hashes", "Reviewer note", "Review checklist", "Fix updated"])
     code_sheet = wb.create_sheet("Code Checks")
     code_sheet.append(["Case ID", "Revision", "Run ID", "Side", "Chart candle IST", "Rule", "Line number", "What the line checks", "Source statement", "Source file", "Line map source", "Code fingerprint", "Case #"])
     events = wb.create_sheet("Bar Events")
@@ -2409,7 +2489,7 @@ def export_workbook() -> bytes:
         review_notes = (review.get("notes") or review.get("reason") or review.get("observed")) if review else ""
         log.append([
             case["id"], case["revision"], case["title"], case["rule"], case["side"], case["question"],
-            ", ".join(str(x) for x in case["levels"]), case["basis"], run["at"] if run else "",
+            ", ".join(str(x) for x in case["levels"]), run["at"] if run else "",
             run["code_fingerprint"] if run else "", run["actual_summary"] if run else "",
             run["suggestion_matches"] if run else "", review["verdict"] if review else "unreviewed",
             review_notes, review.get("desired") if review else "", review["at"] if review else "",

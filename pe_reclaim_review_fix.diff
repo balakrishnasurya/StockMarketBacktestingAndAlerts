@@ -1,0 +1,325 @@
+diff --git a/nifty_three_phase.py b/nifty_three_phase.py
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -249,7 +249,11 @@
+     brk_buf: float = 3.0
+     max_break_dist: float = 80.0
+     min_break_body: float = 0.0
+-    pb_tol: float = 40.0  # max pullback reclaim beyond the level (wick and close)
++    # Phase 2 Lab case #5 (pe_reclaim): the reviewer approved raising the
++    # pullback reclaim tolerance from 40 to 50 points. A PE pullback may
++    # reclaim up to 50 points above the broken level and still arm; the CE
++    # pullback mirrors the same limit below its level.
++    pb_tol: float = 50.0  # max pullback reclaim beyond the level (wick and close)
+     require_retest: bool = False
+     retest_dist: float = 15.0
+     trig_buf: float = 0.0  # Lab cases 15/16: trigger is the pullback high/low itself
+
+diff --git a/services/phase2_lab.py b/services/phase2_lab.py
+--- a/services/phase2_lab.py
++++ b/services/phase2_lab.py
+@@ -360,7 +360,7 @@
+     _starter("pe_clean", "PE: clean breakdown to trigger", "Should the matching bearish sequence produce one PE call?", "trigger", "PE", BASE_PE, pe={1: "breakout", 2: "armed", 3: "trigger"}),
+     _starter("ce_wick", "CE: wick without close", "If the wick breaks the pullback high but the close returns below it, should a bar-close call wait?", "trigger", "CE", BASE_CE[:3] + [(101.5, 105.6, 101.2, 104.0)], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+     _starter("pe_wick", "PE: wick without close", "If the wick breaks the pullback low but the close returns above it, should a bar-close call wait?", "trigger", "PE", BASE_PE[:3] + [(98.5, 98.8, 94.6, 96.0)], pe={1: "breakout", 2: "armed", 3: "trigger"}),
+-    _starter("pe_reclaim", "PE: pullback reclaims the level", "Can a green pullback close above the broken level while remaining inside the 40-point reclaim tolerance?", "pullback", "PE", BASE_PE[:2] + [(96.5, 109, 96.2, 108.5), (108.5, 108.8, 92.5, 93.0)], pe={1: "breakout", 2: "armed", 3: "trigger"}),
++    _starter("pe_reclaim", "PE: pullback reclaims the level", "Can a green pullback close above the broken level while remaining inside the 50-point reclaim tolerance?", "pullback", "PE", BASE_PE[:2] + [(96.5, 109, 96.2, 108.5), (108.5, 108.8, 92.5, 93.0)], pe={1: "breakout", 2: "armed", 3: "trigger"}),
+     _starter("ce_retest", "CE: required retest is missed", "When retest is required, should a red candle that stays too far above the level leave the setup waiting?", "pullback", "CE", BASE_CE[:2] + [(103.5, 105, 102.0, 102.5)], ce={1: "breakout"}, settings={"require_retest": True, "retest_dist": 1.0}),
+     _starter("ce_rearm", "CE: lower pullback high", "Should a second lower-high red pullback update the trigger line before the green trigger?", "pullback", "CE", BASE_CE[:3] + [(101.5, 102.5, 100.8, 101.2), (101.2, 104.6, 101, 104.2)], ce={1: "breakout", 2: "armed", 3: "armed", 4: "trigger"}),
+     _starter("ce_expiry", "CE: pullback never arrives", "Should a breakout expire after the configured pullback wait?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 105, 103, 104), (104, 106, 103.5, 105)], ce={1: "breakout", 3: "expired"}, settings={"max_wait_pb": 1}),
+
+diff --git a/static/phase2_lab.js b/static/phase2_lab.js
+--- a/static/phase2_lab.js
++++ b/static/phase2_lab.js
+@@ -181,7 +181,7 @@
+     if (title.startsWith('Edge: ')) {
+       const side = caseData.side || 'CE';
+       const buffer = num(caseData.settings?.brk_buf ?? state.defaults.brk_buf ?? 3);
+-      const tolerance = num(caseData.settings?.pb_tol ?? state.defaults.pb_tol ?? 40);
++      const tolerance = num(caseData.settings?.pb_tol ?? state.defaults.pb_tol ?? 50);
+       const distance = num(caseData.settings?.retest_dist ?? state.defaults.retest_dist ?? 15);
+       let assumption;
+       let challenge;
+
+diff --git a/tests/test_nifty_three_phase.py b/tests/test_nifty_three_phase.py
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -31,7 +31,8 @@
+ 
+ # Lab-case traceability (see docs/LAB_CASE_TRACEABILITY.md): wick-trigger
+ # reviews are Lab cases 3 (CE) and 4 (PE); cases 15/16 fixed the crossing-price
+-# fill with the 30/45 plan and removed the Intrabar / Bar close choice.
++# fill with the 30/45 plan and removed the Intrabar / Bar close choice; case 5
++# (pe_reclaim) raised the pullback reclaim tolerance from 40 to 50 points.
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────────────────
+@@ -557,11 +558,87 @@
+     print("✅ test_armed_pullback_can_update_within_max_wait_pb PASSED")
+ 
+ 
++def test_pe_reclaim_review_case_uses_fifty_point_tolerance():
++    """Lab case #5 (pe_reclaim): the reviewed PE fixture still arms and triggers.
++
++    The reviewer accepted the existing arm/trigger sequence and asked for the
++    pullback reclaim tolerance to move from 40 to 50 points.
++    """
++    rows = [
++        (101.0, 102.0, 100.0, 100.5),   # 09:15 base
++        (100.5, 101.0, 96.0, 96.5),     # 09:20 PE breakdown below 100
++        (96.5, 109.0, 96.2, 108.5),     # 09:25 green pullback closes 8.5 above level
++        (108.5, 108.8, 92.5, 93.0),     # 09:30 red trigger below the pullback low
++    ]
++    df = make_candles(rows)
++    config = base_config()
++    assert math.isclose(n3.Nifty3PConfig().pb_tol, 50.0)
++
++    pattern = n3.simulate_patterns(df, config, track_states=True)
++    assert [state.pe_event["kind"] for state in pattern.states[1:]] == [
++        "breakout", "armed", "trigger",
++    ]
++    assert pattern.states[2].pe_state == 2
++    assert math.isclose(pattern.states[2].pe_pb_low, 96.2)
++    assert pattern.states[3].pe_signal is True
++
++    result = n3.run_nifty_three_phase(df, config)
++    assert [(signal.side, signal.signal_idx) for signal in result.signals] == [(n3.PE, 3)]
++    assert math.isclose(result.signals[0].entry, 96.2)
++    assert math.isclose(result.signals[0].stop, 126.2)
++    assert math.isclose(result.signals[0].target, 51.2)
++    print("✅ test_pe_reclaim_review_case_uses_fifty_point_tolerance PASSED")
++
++
++def test_reclaim_tolerance_boundary_moved_to_fifty_points():
++    """Lab case #5 boundary: 45 points now arms, beyond 50 still rejects.
++
++    The old default was 40 points, so a 45-point reclaim was rejected; the
++    reviewer raised the limit to 50 for both the PE wick above the level and
++    the mirrored CE wick below it.
++    """
++    default = base_config()
++    previous = base_config(pb_tol=40.0)
++
++    def pe_rows(reclaim: float) -> pd.DataFrame:
++        return [
++            (101.0, 102.0, 100.0, 100.5),
++            (100.5, 101.0, 96.0, 96.5),          # PE breakout below 100
++            (96.5, 100.0 + reclaim, 96.0, 98.5),  # green pullback reclaims the level
++            (98.5, 98.8, 95.9, 96.0),             # red trigger below the pullback low
++        ]
++
++    def ce_rows(reclaim: float) -> pd.DataFrame:
++        return [
++            (99.0, 100.0, 98.0, 99.5),
++            (99.5, 104.0, 99.0, 103.5),           # CE breakout above 100
++            (103.5, 104.0, 100.0 - reclaim, 102.0),  # red pullback dips below the level
++            (102.0, 104.5, 101.8, 104.2),         # green trigger above the pullback high
++        ]
++
++    def signals_at_trigger(rows: pd.DataFrame, config: n3.Nifty3PConfig) -> tuple[bool, bool]:
++        states = n3.simulate_patterns(make_candles(rows), config, track_states=True).states
++        return states[3].ce_signal, states[3].pe_signal
++
++    # 45 points: inside the reviewed 50-point limit, outside the old 40-point one.
++    assert signals_at_trigger(pe_rows(45.0), default) == (False, True)
++    assert signals_at_trigger(pe_rows(45.0), previous) == (False, False)
++    assert signals_at_trigger(ce_rows(45.0), default) == (True, False)
++    assert signals_at_trigger(ce_rows(45.0), previous) == (False, False)
++
++    # 50 points is exactly the limit; 50.01 points is still rejected.
++    assert signals_at_trigger(pe_rows(50.0), default) == (False, True)
++    assert signals_at_trigger(pe_rows(50.01), default) == (False, False)
++    assert signals_at_trigger(ce_rows(50.0), default) == (True, False)
++    assert signals_at_trigger(ce_rows(50.01), default) == (False, False)
++    print("✅ test_reclaim_tolerance_boundary_moved_to_fifty_points PASSED")
++
++
+ def test_breakout_invalidation():
+     rows = [
+         (99.0, 100.0, 98.0, 99.5),
+         (99.5, 104.0, 99.0, 103.5),
+-        (103.5, 104.0, 49.0, 50.0),  # far below level - 40, not a pullback
++        (103.5, 104.0, 49.0, 50.0),  # far below the level: outside the reclaim tolerance and invalidation
+         (50.0, 52.0, 49.5, 51.0),
+         (51.0, 55.0, 50.0, 54.0),
+     ]
+
+diff --git a/tests/test_phase2_lab.py b/tests/test_phase2_lab.py
+--- a/tests/test_phase2_lab.py
++++ b/tests/test_phase2_lab.py
+@@ -10,7 +10,8 @@
+ from services import phase2_lab as lab
+ 
+ # Lab-case traceability (see docs/LAB_CASE_TRACEABILITY.md): cases 3/4 are the
+-# wick-trigger reviews; cases 15/16 supplied the fixed crossing-price fill rule.
++# wick-trigger reviews; cases 15/16 supplied the fixed crossing-price fill rule;
++# case 5 (pe_reclaim) raised the pullback reclaim tolerance from 40 to 50 points.
+ 
+ 
+ @pytest.fixture
+@@ -65,6 +66,27 @@
+         ("PE", "09:30", 96.2, 126.2, 51.2)
+     ]
+     assert pe["suggestion_matches"] is True
++
++
++def test_pe_reclaim_case_timeline_and_fifty_point_default(lab_store):
++    """Case 5 (pe_reclaim) rev 1: accepted PE arm/trigger timeline at 50 points.
++
++    The reviewer kept the existing event sequence and raised the reclaim
++    tolerance from 40 to 50 points, so the reviewed fixture is unchanged.
++    """
++    case = lab.STARTER_BY_ID["pe_reclaim"]
++    assert "50-point" in case["question"]
++    run = lab._execute(lab.validate_case(case, case_id="pe_reclaim", revision=1, origin="starter"))
++    assert [(step["bar"]["time"][-5:], [event["kind"] for event in step["events"]["pe"]]) for step in run["steps"][1:]] == [
++        ("09:20", ["breakout"]),
++        ("09:25", ["armed"]),
++        ("09:30", ["trigger"]),
++    ]
++    assert run["suggestion_matches"] is True
++    assert [(signal["side"], signal["time"], signal["entry"], signal["stop"], signal["target"]) for signal in run["signals"]] == [
++        ("PE", "09:30", 96.2, 126.2, 51.2)
++    ]
++    assert lab.catalog()["settings_defaults"]["pb_tol"] == 50.0
+ 
+ 
+ def test_case_numbers_follow_catalog_order_across_revisions(lab_store):
+
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -522,7 +522,7 @@
+ | Phase | What it does | Module |
+ |---|---|---|
+ | **1 · Levels** | Weekly / daily / micro geometric bisection trees, pivot snapping, confluence merge, exact pins, AUX midpoints | `LadderBuilder` |
+-| **2 · Pattern** | Green breakout → red pullback whose **wick and close** may reclaim up to `pbTol=40` beyond the level → wick through the pullback high (CE); mirror for PE. Entry is the crossing price, with a fixed **30-point stop** and **45-point target (1.5R)**. `maxWaitTrig=0` = unlimited attempts after the pullback. A confirmed trigger cools **only its own level** for `cooldownBars=5`; other levels keep scanning, and OI-blocked / min-risk-rejected triggers arm no cooldown | `simulate_patterns` |
++| **2 · Pattern** | Green breakout → red pullback whose **wick and close** may reclaim up to `pbTol=50` beyond the level → wick through the pullback high (CE); mirror for PE. Entry is the crossing price, with a fixed **30-point stop** and **45-point target (1.5R)**. `maxWaitTrig=0` = unlimited attempts after the pullback. A confirmed trigger cools **only its own level** for `cooldownBars=5`; other levels keep scanning, and OI-blocked / min-risk-rejected triggers arm no cooldown | `simulate_patterns` |
+ | **3 · OI gate** | Manual ladder or two OI values; Put−Call (CE) / Call−Put (PE) threshold at the **nearest strike** from `oi_strike_step`; optional PCR filter. `oi_strike_band` is deprecated | `evaluate_oi_gate` |
+ 
+ **Replay assumptions**: trigger-price entries (optimistic because the intrabar path is unknown),
+@@ -544,12 +544,13 @@
+ Over the full 2.7-year live cache (47,715 bars, 640 sessions): **491 trades, 37.3% win rate,
+ −43.40R, PF 0.852**.
+ 
+-**Rule update (Nov 2026):** `pbTol = 40` is the maximum pullback reclaim for
+-both the **wick** and the **close** (`pb_close_tol = pb_tol = 40`); a valid
+-pullback is checked before the `invalBuf` reset. `maxWaitTrig` now defaults to
+-`0` (unlimited attempts after the pullback until invalidation/EOD). These
+-baseline numbers were produced before that change; rerun the research before
+-comparing new results.
++**Rule update (Nov 2026, amended Dec 2026):** `pbTol = 50` is the maximum
++pullback reclaim for both the **wick** and the **close**
++(`pb_close_tol = pb_tol = 50`); the Phase 2 Lab case #5 (`pe_reclaim`) review
++raised it from 40 to 50. A valid pullback is checked before the `invalBuf`
++reset. `maxWaitTrig` now defaults to `0` (unlimited attempts after the pullback
++until invalidation/EOD). These baseline numbers were produced before these
++changes; rerun the research before comparing new results.
+ 
+ **Fill update (Dec 2026):** after the Phase 2 Lab `ce_wick`/`pe_wick` reviews, the Intrabar / Bar
+ close choice was removed. A wick through the pullback high/low is the trigger, the entry is that
+
+diff --git a/docs/NIFTY_3PHASE_TESTING_PLAN.md b/docs/NIFTY_3PHASE_TESTING_PLAN.md
+--- a/docs/NIFTY_3PHASE_TESTING_PLAN.md
++++ b/docs/NIFTY_3PHASE_TESTING_PLAN.md
+@@ -62,7 +62,7 @@
+ ### 3.1 Confirmed logic
+ 
+ - **Phase 1** builds a geometric bisection tree for weekly/daily/micro anchors, snaps nodes to a pivot histogram, merges confluences inside `mergeTol`, keeps the strongest nodes at least `minGap` apart, then adds pins and AUX midpoints.
+-- **Phase 2** implements the intended sequence: breakout → pullback that retests the level → break of the pullback candle. `pbTol = 40` is the maximum pullback reclaim for both the **wick** and the **close** (`pb_close_tol = pb_tol = 40`). A valid pullback is evaluated before the `invalBuf` reset. `maxWaitTrig = 0` (default) allows unlimited trigger attempts after the pullback until invalidation/EOD; a positive value caps the attempts.
++- **Phase 2** implements the intended sequence: breakout → pullback that retests the level → break of the pullback candle. `pbTol = 50` is the maximum pullback reclaim for both the **wick** and the **close** (`pb_close_tol = pb_tol = 50`); the Phase 2 Lab case #5 (`pe_reclaim`) review raised it from 40 to 50. A valid pullback is evaluated before the `invalBuf` reset. `maxWaitTrig = 0` (default) allows unlimited trigger attempts after the pullback until invalidation/EOD; a positive value caps the attempts.
+ - **Phase 3** compares `PutOI − CallOI` (CE) or `CallOI − PutOI` (PE), checks the level-to-strike distance, and optionally PCR.
+ - `request.security` is used without `lookahead`, so historical higher-timeframe values come from completed periods. The Python port mirrors that with completed daily/weekly bars only.
+ - `varip` is used only for the live state machine; historical replay is not affected.
+@@ -138,8 +138,8 @@
+ |---|---|
+ | Green breakout above level → red pullback holds → green trigger breaks pullback high | one CE signal; entry = close; stop = pullback low − `invalBuf`; target = entry + R × risk |
+ | Red breakdown → green pullback → red trigger breaks pullback low | one PE signal |
+-| Green PE pullback wick/close reclaims above the level by ≤ `pbTol=40` | valid pullback; next red candle can trigger |
+-| Green PE pullback closes more than `pbTol=40` above the level | not a pullback; invalidation applies |
++| Green PE pullback wick/close reclaims above the level by ≤ `pbTol=50` | valid pullback; next red candle can trigger |
++| Green PE pullback closes more than `pbTol=50` above the level | not a pullback; invalidation applies |
+ | Neutral candle between pullback and trigger with `maxWaitTrig=1` (explicit cap) | no signal |
+ | Close back beyond level ± `invalBuf` on a non-pullback candle | state resets; no signal |
+ | Pullback stays too far above the level with `requireRetest=True` | no signal |
+@@ -153,14 +153,15 @@
+ | Gap through stop | fill at the open, worse than −1R |
+ | Entry near 15:15 | square-off at the next bar open |
+ 
+-**Pullback reclaim rule (updated Nov 2026):** `pbTol = 40` allows both the
++**Pullback reclaim rule (updated Nov 2026; tolerance raised to 50 by the Dec
++2026 Lab case #5 `pe_reclaim` review):** `pbTol = 50` allows both the
+ pullback **wick** and the pullback **close** to reclaim beyond the broken level
+-(`pb_close_tol = pb_tol = 40`); a valid pullback is checked before the
++(`pb_close_tol = pb_tol = 50`); a valid pullback is checked before the
+ invalidation reset. `maxWaitTrig = 0` (the new default) removes the one-bar
+ trigger deadline: after the pullback, the setup keeps trying until it triggers,
+ invalidates or the session ends. Example: 26 Nov 2026, PE breakdown below
+ 25,942.45 at 11:05; the 11:10 green candle had a low of 25,929.25, a high of
+-25,957.15 and a close of 25,956.30 (13.85 above the level, within the 40-point
++25,957.15 and a close of 25,956.30 (13.85 above the level, within the
+ reclaim allowance), so it is a valid pullback. The 11:15 red candle triggers
+ the PE at 25,928.25 in intrabar mode. The previous
+ `min(pb_tol, inval_buf) = 5` close cap invalidated this setup; that cap was
+
+diff --git a/docs/NIFTY_3PHASE_SCENARIO_SIM.md b/docs/NIFTY_3PHASE_SCENARIO_SIM.md
+--- a/docs/NIFTY_3PHASE_SCENARIO_SIM.md
++++ b/docs/NIFTY_3PHASE_SCENARIO_SIM.md
+@@ -10,11 +10,13 @@
+ 
+ > Research only. Nothing here places an order.
+ >
+-> **Rule update (Nov 2026):** `pbTol = 40` is the maximum pullback reclaim for
+-> both the **wick** and the **close** (`pb_close_tol = pb_tol = 40`). A valid
++> **Rule update (Nov 2026, amended Dec 2026):** `pbTol = 50` is the maximum
++> pullback reclaim for both the **wick** and the **close**
++> (`pb_close_tol = pb_tol = 50`); the Dec 2026 Phase 2 Lab case #5
++> (`pe_reclaim`) review raised it from 40 to 50. A valid
+ > pullback is checked before the invalidation reset. `maxWaitTrig` now defaults
+ > to `0` (unlimited attempts after the pullback until invalidation/EOD). The
+-> numbers below were produced before that change; rerun the simulation before
++> numbers below were produced before these changes; rerun the simulation before
+ > comparing new results.
+ 
+ ---
+
+diff --git a/docs/LAB_CASE_TRACEABILITY.md b/docs/LAB_CASE_TRACEABILITY.md
+--- a/docs/LAB_CASE_TRACEABILITY.md
++++ b/docs/LAB_CASE_TRACEABILITY.md
+@@ -9,12 +9,15 @@
+ |---|---|---|---|---|---|---|
+ | **3** | `ce_wick` | 1 | CE: wick without close | `change_requested`, 2026-12-06, review `d88af49a213c42af` | `438e9e6d7b4f40e1` (No call) | `2aae95cec3c24eb2` (new rule) |
+ | **4** | `pe_wick` | 1 | PE: wick without close | `change_requested`, 2026-12-06, review `62fa08a47f2849b6` | `8faa3ee222144ff6` (No call) | `afd895c0ad3d4fef` — **predates the fill-rule change; rerun before comparing** |
++| **5** | `pe_reclaim` | 1 | PE: pullback reclaims the level | `change_requested`, 2026-12-06, review `f6684ca1fb604fc0` | `d13d45ab66504f2b` (PE trigger at 09:30) | — (rerun pending) |
+ | **15** | `6b828d493ecb` | 2 | Decision B · CE wick, trigger-level fill | `change_requested`, 2026-12-09, review `162849192d554c02` | `ee5a4e6b5bec43db` (entry 105.0, structural stop) | `fc7e4c17a6e54170` (entry 104.0, stop 74.0, target 149.0) |
+ | **16** | `b4ac290657d9` | 2 | Decision B · PE wick, trigger-level fill | `change_requested`, 2026-12-09, review `a03deda7f1c54019` | `5647082d2a764288` (entry 95.2, structural stop) | `57405995734c4d23` (entry 96.2, stop 126.2, target 51.2) |
+ 
+ Review wording:
+ 
+ - Cases 3/4 asked for the wick to be the trigger without a confirming close.
++- Case 5 kept the PE arm/trigger sequence and asked for the pullback reclaim
++  tolerance to rise from 40 to 50 points (wick and close, both sides).
+ - Cases 15/16 asked to enter at the crossing price with no trigger buffer, a
+   fixed 30-point stop and a fixed 45-point target; that decision also removed
+   the Intrabar / Bar close choice globally.
+@@ -25,6 +28,7 @@
+ |---|---|---|---|
+ | Wick is the trigger; no close confirmation | 3 (CE), 4 (PE mirror) | `nifty_three_phase.py` CE/PE trigger blocks | `test_ce_wick_review_case_triggers_at_crossing_price`, `test_pe_wick_review_case_triggers_at_crossing_price`, `test_wick_break_triggers_at_crossing_price`, `test_wick_breach_logged_when_colour_filter_rejects`, `test_wick_breach_kept_when_same_bar_expires` |
+ | No trigger buffer (`trig_buf` 1.0 → 0.0; trigger is pullback high/low) | 15 (CE), 16 (PE) | `Nifty3PConfig.trig_buf`, `trigger_level` in both trigger blocks | same wick tests above; `test_wick_cases_trigger_at_the_crossing_price` (Lab) |
++| Pullback reclaim tolerance 40 → 50 points, wick and close | 5 (PE reviewed; CE mirrored) | `Nifty3PConfig.pb_tol` | `test_pe_reclaim_review_case_uses_fifty_point_tolerance`, `test_reclaim_tolerance_boundary_moved_to_fifty_points`; `test_pe_reclaim_case_timeline_and_fifty_point_default` (Lab) |
+ | Entry = crossing price; close-fill deleted | 15, 16 | `entry = trigger_level`; `Signal.entry_timing` removed | `test_wick_break_triggers_at_crossing_price`, both reviewed-case tests, `test_wick_cases_trigger_at_the_crossing_price` |
+ | Fixed 30-point stop / 45-point target (1.5R) | 15, 16 | `Nifty3PConfig.stop_pts`, `rr_target`; stop/target in both trigger blocks | `test_ce_pattern_signal_and_target`, `test_pe_pattern_signal_and_target`, both reviewed-case tests |
+ | Remove Intrabar / Bar close selector, `entry_timing`, `nifty_notify_basis`, API/trace fields | 15, 16 decision | `services/nifty_desk.py`, `services/nifty_notifier.py`, `app.py`, `services/store.py`, `services/telegram_service.py`, `services/nifty_trace.py`, `static/dashboard.js`, `static/telegram.js`, templates | `test_replay_honours_the_oi_threshold`, `test_live_payload_has_no_fill_basis_selector`, preview tests, trace migration tests, route/UI/settings tests |
+@@ -39,9 +43,12 @@
+   - `test_pe_wick_review_case_triggers_at_crossing_price` — cases 4/16.
+   - `test_wick_breach_logged_when_colour_filter_rejects`, `test_wick_breach_kept_when_same_bar_expires` — case 3/15.
+   - `test_ce_pattern_signal_and_target`, `test_pe_pattern_signal_and_target` — fill rule from cases 15/16.
++  - `test_pe_reclaim_review_case_uses_fifty_point_tolerance` — case 5 (PE).
++  - `test_reclaim_tolerance_boundary_moved_to_fifty_points` — case 5 boundary, CE/PE mirrors.
+ - `tests/test_phase2_lab.py`
+   - `test_wick_cases_trigger_at_the_crossing_price` — cases 3, 4, 15, 16.
+   - `test_review_log_maps_case_candles_to_source_lines` — cases 3/4 source checks.
++  - `test_pe_reclaim_case_timeline_and_fifty_point_default` — case 5 timeline and 50-point default.
+ - `tests/test_nifty_desk.py`
+   - `test_live_payload_has_no_fill_basis_selector`, `test_replay_honours_the_oi_threshold`, preview tests — cases 15/16 decision.
+ - `tests/test_nifty_notifier.py`, `tests/test_nifty_routes.py`, `tests/test_nifty_ui.py`, `tests/test_nifty_trace.py`, `tests/test_telegram_api.py`, `tests/test_scheduler.py` — global selector/settings removal from cases 15/16.

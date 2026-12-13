@@ -4,7 +4,7 @@
   const root = document.getElementById('page-phase2_lab');
   if (!root) return;
   const $ = (selector) => root.querySelector(selector);
-  const state = { initialized: false, cases: [], rules: {}, defaults: {}, selected: null, caseData: null, draft: null, run: null, position: 0, previewFocus: null, timer: null, countdown: null, playing: false, playbackId: null, replayComplete: false, replaySendingId: null, replaySeen: new Set(), replayRows: [], replaySettings: null, chart: null, series: null, priceLines: [], chartViewportKey: null, dirty: false, source: null, codeFocusLine: null, codeView: 'full', engine: null, fixLabels: {}, comparison: null, baselineId: null, prompt: null, fixBusy: false, coverage: null, coverageFile: 'nifty_three_phase.py', coverageFilter: 'all', checkedHunks: new Set(), reviewedLines: new Set(), expectations: null };
+  const state = { initialized: false, cases: [], rules: {}, defaults: {}, selected: null, caseData: null, draft: null, run: null, position: 0, previewFocus: null, timer: null, countdown: null, playing: false, playbackId: null, replayComplete: false, replaySendingId: null, replaySeen: new Set(), replayRows: [], replaySettings: null, chart: null, series: null, priceLines: [], chartViewportKey: null, dirty: false, source: null, codeFocusLine: null, codeView: 'full', engine: null, fixLabels: {}, comparison: null, baselineId: null, baselineManual: false, prompt: null, fixBusy: false, coverage: null, coverageFile: 'nifty_three_phase.py', coverageFilter: 'all', checkedHunks: new Set(), reviewedLines: new Set(), expectations: null };
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const show = (message, kind = 'info') => window.DeskToast ? window.DeskToast(message, kind) : ($('#labEditHint').textContent = message);
   async function api(url, method = 'GET', body) {
@@ -71,6 +71,8 @@
     $('#labPromptPreview').disabled = true;
     $('#labCompareRun').disabled = true;
     $('#labFixStatus').disabled = true;
+    $('#labSendTest').disabled = true;
+    ['#labConfirmSuggestion', '#labMarkIncorrect', '#labAddNote'].forEach((selector) => { $(selector).disabled = true; });
     $('#labSignals').querySelectorAll('[data-send]').forEach((button) => { button.disabled = true; });
     if (state.comparison) $('#labCompareNotice').textContent = 'Unsaved case edits are not part of the compared fixture. Save the case and run it again before trusting this comparison.';
     renderCodeFocus();
@@ -104,41 +106,40 @@
     const bar = (index) => bars[index] || {};
     const level = num(caseData.levels?.[0] ?? 0);
     const setting = (key) => caseData.settings?.[key] ?? state.defaults[key];
-    const triggerBuffer = Number(setting('trig_buf') ?? 1);
     const stories = {
       ce_clean: () => ({
-        tester: `At ${at(1)} the green candle breaks ${level}; ${at(2)} pulls back in red; ${at(3)} closes green above that pullback. Is ${at(3)} the first valid CE call?`,
-        assumption: `The code waits for a level breakout, a qualifying red pullback, then a later green close strictly above the pullback high plus ${num(triggerBuffer)}.`,
+        tester: `At ${at(1)} the green candle breaks ${level}; ${at(2)} pulls back in red; ${at(3)} trades above that pullback high. Is ${at(3)} the first valid CE call?`,
+        assumption: 'The code waits for a level breakout, a qualifying red pullback, then a wick through the pullback high. Entry is that crossing price with the fixed 30-point stop and 45-point target.',
         challenge: 'Does this sequence match your entry rule? Compare the ARMED moment with the later TRIGGER alert in Play.',
       }),
       pe_clean: () => ({
-        tester: `At ${at(1)} the red candle breaks below ${level}; ${at(2)} pulls back in green; ${at(3)} closes red below that pullback. Is ${at(3)} the first valid PE call?`,
-        assumption: `The code waits for a level breakdown, a qualifying green pullback, then a later red close strictly below the pullback low minus ${num(triggerBuffer)}.`,
+        tester: `At ${at(1)} the red candle breaks below ${level}; ${at(2)} pulls back in green; ${at(3)} trades below that pullback low. Is ${at(3)} the first valid PE call?`,
+        assumption: 'The code waits for a level breakdown, a qualifying green pullback, then a wick through the pullback low. Entry is that crossing price with the fixed 30-point stop and 45-point target.',
         challenge: 'Does the PE sequence mirror your intended rule, including when ARMED and TRIGGER alerts would arrive?',
       }),
       ce_wick: () => ({
-        tester: `At ${at(3)} the high reaches ${num(bar(3).high)}, above the CE trigger line, but the close falls back to ${num(bar(3).close)}. Would you call this a trigger?`,
-        assumption: 'This case uses bar-close entry. A wick across the line is noted, but the code keeps the setup armed unless the close confirms.',
-        challenge: 'Is waiting for the close correct? A five-minute candle cannot tell us when its high happened.',
+        tester: `At ${at(3)} the high reaches ${num(bar(3).high)}, above the ${num(bar(2).high)} pullback high, but the close falls back to ${num(bar(3).close)}. Would you call this a trigger?`,
+        assumption: 'The wick through the pullback high is the trigger. Entry is that crossing price with the fixed 30-point stop and 45-point target; no closing price is required.',
+        challenge: 'Does the wick alone define the trigger, with the fixed stop/target plan?',
       }),
       pe_wick: () => ({
-        tester: `At ${at(3)} the low reaches ${num(bar(3).low)}, below the PE trigger line, but the close returns to ${num(bar(3).close)}. Would you call this a trigger?`,
-        assumption: 'This case uses bar-close entry. A wick below the line is noted, but the code keeps the setup armed unless the close confirms.',
-        challenge: 'Would your live rule act on that wick, or wait for a red close below the line?',
+        tester: `At ${at(3)} the low reaches ${num(bar(3).low)}, below the ${num(bar(2).low)} pullback low, but the close returns to ${num(bar(3).close)}. Would you call this a trigger?`,
+        assumption: 'The wick through the pullback low is the trigger. Entry is that crossing price with the fixed 30-point stop and 45-point target; no closing price is required.',
+        challenge: 'Does the wick alone define the trigger, with the fixed stop/target plan?',
       }),
       pe_reclaim: () => ({
-        tester: `At ${at(2)} the green pullback closes at ${num(bar(2).close)}, back above the broken ${level} level. Should it still arm a PE setup?`,
-        assumption: `The code allows a pullback to reclaim the level within ${num(setting('pb_tol'))} points. This case uses an intrabar trigger basis.`,
-        challenge: 'Is that reclaim allowance intentional, or could it arm a setup you would reject on the chart?',
+        tester: `At ${at(2)} the green pullback closes at ${num(bar(2).close)}, back above the broken ${level} level. Should the PE setup still arm, or does that close invalidate the idea?`,
+        assumption: `A PE pullback may wick above ${level} by any amount, but a close back above ${level} invalidates the idea at ${at(2)}; the setup does not arm.`,
+        challenge: 'Should a close back above the broken level cancel the setup, even when the wick goes much higher?',
       }),
       ce_retest: () => ({
         tester: `At ${at(2)} the red candle looks like a pullback, but its low is ${num(bar(2).low)} against the ${level} level. Should it arm CE?`,
-        assumption: `Retest is required here: the low must come within ${num(setting('retest_dist'))} point(s) above the level. This candle stays farther away.`,
-        challenge: 'Does your setup require that touch, or should a shallow pullback qualify?',
+        assumption: 'A pullback retest is not required: a shallow red candle that stays above the level still arms CE (Phase 2 Lab case #6).',
+        challenge: 'Does the shallow pullback qualify, even though it never comes back to the level?',
       }),
       ce_rearm: () => ({
         tester: `At ${at(2)} a red pullback arms CE. At ${at(3)} another red candle makes a lower high (${num(bar(3).high)}). Should the trigger line move before ${at(4)}?`,
-        assumption: `The code replaces the pullback high with the lower high and uses high + ${num(triggerBuffer)} for the next trigger. If enabled, the same breakout gets one TEST ARMED ticket.`,
+        assumption: 'The code replaces the pullback high with the lower high and uses that pullback high as the next trigger line. If enabled, the same breakout gets one TEST ARMED ticket.',
         challenge: 'Check whether the moved line and single ARMED alert reflect how you would manage this setup live.',
       }),
       ce_expiry: () => ({
@@ -148,18 +149,18 @@
       }),
       ce_invalidated: () => ({
         tester: `After the ${at(1)} breakout, the ${at(2)} candle closes at ${num(bar(2).close)}, far below ${level}. Is the CE idea already invalid?`,
-        assumption: `Before a pullback arms, the code invalidates when the close falls below the level minus ${num(setting('inval_buf'))}.`,
-        challenge: 'Would you cancel at this close, or does your rule use a different failure point?',
+        assumption: `Before a pullback arms, a close through ${level} invalidates the setup; the wick may pierce the level but the close may not cross it.`,
+        challenge: 'This close cancels the CE idea immediately — no deeper close is required (case #9 revised 2026-12-11).',
       }),
       ce_exact_buffer: () => ({
-        tester: `At ${at(3)} the close is exactly ${num(bar(3).close)}, the pullback high plus the trigger buffer. Is equality enough for a CE call?`,
-        assumption: 'The code uses a strict greater-than comparison. Touching the trigger line exactly does not fire a call.',
-        challenge: 'Should a touch count, or must price move beyond the line? This boundary decides the regression test.',
+        tester: `At ${at(3)} the high reaches ${num(bar(3).high)}, above the ${num(bar(2).high)} pullback high. Should the CE call fire with no +1 trigger buffer?`,
+        assumption: 'The wick above the pullback high is the trigger with no +1 buffer; a wick that only touches the pullback high exactly stays untriggered (strict greater-than).',
+        challenge: 'Should the break fire the call immediately, and should an exact touch still be excluded?',
       }),
       ce_outside_session: () => ({
-        tester: `The CE setup is armed at ${at(2)}, then ${at(3)} crosses the trigger after the session window. Should any call go out?`,
-        assumption: `The code permits calls only inside ${String(setting('trade_session') || '0920-1500')} IST; this case's final candle is outside that window.`,
-        challenge: 'Should the setup simply stay silent after the cutoff, or should it expire as soon as the session ends?',
+        tester: `The CE setup is armed at ${at(2)}, then ${at(3)} crosses the trigger inside the extended session. Should the call go out?`,
+        assumption: `The code permits calls inside ${String(setting('trade_session') || '0920-1515')} IST; this case's final candle is inside that window, so it triggers.`,
+        challenge: 'Should a 15:05 trigger count, and should the session cut off at 15:15 instead of 15:00?',
       }),
       ce_two_levels: () => ({
         tester: `At ${at(1)} one green candle closes at ${num(bar(1).close)}, above both ${caseData.levels.map(num).join(' and ')}. Which level should own this CE setup?`,
@@ -178,11 +179,32 @@
       }),
     };
     if (caseData.origin === 'starter' && caseData.revision === 1 && stories[caseData.id]) return stories[caseData.id]();
+    const title = String(caseData.title || '');
+    if (title.startsWith('Edge: ')) {
+      const side = caseData.side || 'CE';
+      const buffer = num(caseData.settings?.brk_buf ?? state.defaults.brk_buf ?? 0);
+      let assumption;
+      let challenge;
+      if (title.includes('breakout')) {
+        assumption = `The current ${side} breakout rule requires a directional close strictly ${side === 'CE' ? 'above' : 'below'} level ${num(caseData.levels?.[0])} ${side === 'CE' ? 'plus' : 'minus'} the ${buffer}-point buffer. A wick touch or cross alone is not a breakout; equality at the close is also excluded.`;
+        challenge = 'Should a forming-bar touch or wick cross start the setup, or should the completed candle close beyond the threshold? Where should equality fall?';
+      } else if (title.includes('retest')) {
+        assumption = `A tight ${side} pullback retest is not required (Phase 2 Lab cases #6 and #23). This exact-touch pullback arms, and the retest settings are retained only for older saved cases.`;
+        challenge = 'This case was already reviewed. Case #6 covers the broader shallow-pullback rule; case #23 confirms an exact level touch still arms.';
+      } else if (title.includes('one candle late')) {
+        assumption = `The current ${side} setup can remain armed after the first post-pullback candle. With max_wait_trig = 0, a later wick cross can still trigger until another rule ends the setup (Phase 2 Lab cases #24 and #25 accepted the delayed CE/PE trigger).`;
+        challenge = 'Cases #24/#25 confirmed a later cross still counts when max_wait_trig = 0 (CE and its PE mirror).';
+      } else if (title.includes('trigger wick equals')) {
+        assumption = 'The current PE trigger uses a strict low-below-pullback-low check. A wick that only touches the pullback low leaves the setup armed (Phase 2 Lab case #26 confirmed the strict check).';
+        challenge = 'Case #26 confirmed an exact touch does not count; the wick must move below the pullback low.';
+      }
+      if (assumption) return { tester: caseData.question, assumption, challenge };
+    }
     const focus = focusCandleIndex(caseData);
     const assumptions = {
       breakout: 'A directional close must cross an eligible manual level plus the breakout buffer.',
-      pullback: 'The candle must have the required color and remain within the reclaim tolerance; a retest may also be required.',
-      trigger: `The ${caseData.basis === 'intrabar' ? 'wick' : 'close'} must pass the pullback line plus the trigger buffer, with the required candle color and risk.`,
+      pullback: 'The candle must have the required color and must not close through the broken level (a wick through the level is fine).',
+      trigger: `The wick must cross the pullback level, with the required candle color. Entry is the crossing price with the fixed 30-point stop and 45-point target.`,
       invalidation: 'The setup expires after its wait limit or invalidates after a close past the failure threshold.',
       session: 'Calls require the trigger candle to fall inside the configured trading session.',
       cooldown: 'A confirmed call temporarily blocks another setup on the same level.',
@@ -208,7 +230,7 @@
     const bars = caseData?.bars || [];
     const focus = focusCandleIndex(caseData || {});
     const focused = bars[focus];
-    $('#labCaseFocus').textContent = focused ? `Focus candle on chart: ${focused.time} IST · times mark candle starts` : 'Chart candle times (IST)';
+    $('#labCaseFocus').textContent = focused ? `Focus Candle on Chart: ${focused.time} IST - times mark candle starts` : 'Focus Candle on Chart: times mark candle starts';
     const multipleDates = new Set(bars.map((bar) => String(bar.time).slice(0, 10))).size > 1;
     const selected = bars.map((bar, index) => index).filter((index) => bars.length <= 14 || index === 0 || index === focus || index === bars.length - 1 || suggestedEvents(bars[index]).length);
     $('#labCaseTimeline').innerHTML = selected.map((index) => {
@@ -216,7 +238,7 @@
       const stamp = String(bar.time || '');
       const label = suggestedEvents(bar).join(', ') || (index === focus ? 'test candle' : index === 0 ? 'start' : 'no suggested event');
       const clock = multipleDates ? stamp.slice(5, 16) : stamp.slice(11, 16);
-      return `<button type="button" class="lab-guide-candle ${index === focus ? 'is-key' : ''}" data-candle-index="${index}" title="${escapeHtml(stamp)} IST · ${escapeHtml(label)}"><time>${escapeHtml(clock)} IST</time><span>${escapeHtml(label)}</span></button>`;
+      return `<button type="button" class="lab-guide-candle ${index === focus ? 'is-key' : ''}" data-candle-index="${index}" title="${escapeHtml(stamp)} IST · ${escapeHtml(label)}"><time>${escapeHtml(clock)}</time><small>IST</small><span>${escapeHtml(label)}</span></button>`;
     }).join('');
     state.previewFocus = focus;
     markGuideCurrent();
@@ -243,7 +265,6 @@
     $('#labQuestion').value = caseData.question || '';
     $('#labSide').value = caseData.side || 'CE';
     $('#labRule').value = caseData.rule || 'trigger';
-    $('#labBasis').value = caseData.basis || 'close';
     $('#labLevels').value = (caseData.levels || []).join(', ');
     renderSettings(caseData);
     renderBars(caseData.bars || []);
@@ -253,10 +274,27 @@
     $('#labCaseSelectedNumber').textContent = caseData.case_number || '—';
     $('#labCaseSelectedTitle').textContent = caseData.title || 'Untitled case';
     $('#labCaseSelectedRevision').textContent = `r${caseData.revision || 1}`;
+    $('#labCasePickerLabel').textContent = caseData.case_number ? `Case ${caseData.case_number}` : 'Case';
     $('#labCaseStatus').textContent = verdictLabel(verdict);
     $('#labCaseStatus').className = `lab-chip ${verdictClass(verdict)}`;
+    renderSetupTitle(caseData.title || '');
     renderFixControls();
     renderExpectations(caseData);
+  }
+  function renderSetupTitle(title) {
+    const value = String(title || '').trim();
+    const heading = $('#labPlaybackTitle');
+    if (!heading) return;
+    if (value) {
+      heading.innerHTML = '';
+      heading.append('The setup under review: ');
+      const span = document.createElement('span');
+      span.className = 'lab-setup-case';
+      span.textContent = value;
+      heading.append(span);
+    } else {
+      heading.textContent = 'The setup under review';
+    }
   }
   function renderFixControls() {
     const caseData = state.caseData || currentCase() || {};
@@ -320,9 +358,8 @@
       <td><input type="checkbox" data-exp-signal="ce" ${item.signal_ce ? 'checked' : ''} aria-label="Expected CE signal at ${escapeHtml(item.time)}"></td>
       <td><input type="checkbox" data-exp-signal="pe" ${item.signal_pe ? 'checked' : ''} aria-label="Expected PE signal at ${escapeHtml(item.time)}"></td>
     </tr>`).join('');
-    $('#labExpectationNote').value = usable ? (saved.note || '') : '';
     $('#labExpectationMeta').textContent = usable
-      ? `Saved ${String(saved.saved_at || '').replace('T', ' ').slice(0, 16)} · ${saved.expectations.length} candles · fixture ${shortHash(saved.fixture_hash)}`
+      ? `Saved ${String(saved.saved_at || '').replace('T', ' ').slice(0, 16)} · ${saved.expectations.length} candles · fixture ${shortHash(saved.fixture_hash)}${saved.note ? ` · Note: ${saved.note}` : ''}`
       : saved?.stale
         ? `Your earlier expectation is stale: ${saved.stale_reason || 'the case fixture changed'}. Review the timeline again.`
         : 'Starter suggestions are shown as a starting point only. Saving this table records your approval.';
@@ -338,13 +375,24 @@
   function collectCase() {
     const original = state.draft || {};
     const settings = {};
+    // Keep settings the editor does not render (deprecated no-ops) and values
+    // the loaded case made explicit even when they equal today's default. A
+    // default can change between visits, so dropping an explicit-but-equal
+    // value would still change the saved fixture, bump the revision, and orphan
+    // the review and baseline run that belong to the previous revision.
+    const loadedSettings = original.settings || {};
+    Object.assign(settings, loadedSettings);
     $('#labSettings').querySelectorAll('[data-setting]').forEach((input) => {
       const key = input.dataset.setting;
       const baseline = state.defaults[key];
       const value = typeof baseline === 'boolean' ? input.value === 'true' : typeof baseline === 'number' ? Number(input.value) : input.value.trim();
-      if (value !== baseline) settings[key] = value;
+      if (key in loadedSettings) {
+        if (value !== loadedSettings[key]) settings[key] = value;
+      } else if (value !== baseline) {
+        settings[key] = value;
+      }
     });
-    return { id: original.id || '', revision: original.revision || 0, title: $('#labTitle').value.trim(), question: $('#labQuestion').value.trim(), side: $('#labSide').value, rule: $('#labRule').value, basis: $('#labBasis').value, levels: $('#labLevels').value.split(',').map((part) => part.trim()).filter(Boolean), settings, bars: collectBars() };
+    return { id: original.id || '', revision: original.revision || 0, base_hash: original.content_hash || '', title: $('#labTitle').value.trim(), question: $('#labQuestion').value.trim(), side: $('#labSide').value, rule: $('#labRule').value, levels: $('#labLevels').value.split(',').map((part) => part.trim()).filter(Boolean), settings, bars: collectBars() };
   }
   function updateRuleCode() {
     const rule = state.rules[$('#labRule').value];
@@ -354,7 +402,9 @@
   function setEditorOpen(open) {
     $('#labEditorPanel').hidden = !open;
     $('#labEditToggle').setAttribute('aria-expanded', String(open));
-    $('#labEditToggle').textContent = open ? 'Close editor' : 'Edit case';
+    const label = $('#labEditToggle span');
+    if (label) label.textContent = open ? 'Close Editor' : 'Edit Case';
+    if (open) $('#labEditorPanel').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
   function codeContext() {
     const caseData = state.run?.case_snapshot || state.draft || currentCase() || {};
@@ -386,14 +436,12 @@
     return { rule, side };
   }
   function codeAnchorKey(rule, side) {
-    const caseData = state.run?.case_snapshot || state.draft || currentCase() || {};
     const step = state.dirty ? null : state.run?.steps?.[state.position];
     const prior = state.dirty ? null : state.run?.steps?.[state.position - 1];
     const lower = side.toLowerCase();
     const event = step?.events?.[lower]?.at(-1)?.kind;
     const reason = String(step?.explain?.[lower]?.text || '').toLowerCase();
     const priorState = prior?.state?.[lower] || 0;
-    const basis = (state.dirty ? $('#labBasis').value : caseData.basis) === 'intrabar' ? 'intrabar' : 'close';
     if (rule === 'session') return 'window';
     if (rule === 'cooldown') return event === 'trigger' ? 'mark' : event === 'breakout' ? 'scan' : 'eligible';
     if (rule === 'multi_level') return 'select';
@@ -403,7 +451,6 @@
     }
     if (rule === 'pullback') {
       if (event === 'armed' && priorState === 2) return 'rearm';
-      if (reason.includes('retest') || (event === 'armed' && caseData.settings?.require_retest)) return 'retest';
       if (reason.includes('not a red pullback') || reason.includes('not a green pullback')) return 'shape';
       return 'tolerance';
     }
@@ -411,7 +458,7 @@
       if (event === 'blocked') return reason.includes('oi gate') ? 'oi' : 'risk';
       if (reason.includes('outside') && reason.includes('session')) return 'session';
       if (reason.includes('not green') || reason.includes('not red') || reason.includes('filter rejected it')) return 'color';
-      return basis;
+      return 'entry';
     }
     if (rule === 'invalidation') {
       if (event === 'expired') return priorState === 2 ? 'wait_trigger' : 'wait_pullback';
@@ -489,11 +536,78 @@
     else if (state.codeView === 'side') renderSideView();
     else if (state.source) { renderCodeFocus(); jumpToCode(); }
   }
-  async function setCodeOpen(open) {
+  function setCodeFullscreen(on) {
+    const panel = $('#labCodePanel');
+    if (!panel) return;
+    const active = Boolean(on) && !panel.hidden;
+    panel.classList.toggle('is-fullscreen', active);
+    document.body.classList.toggle('lab-code-fullscreen', active);
+    const button = $('#labCodeFullscreen');
+    if (button) {
+      button.setAttribute('aria-pressed', String(active));
+      button.textContent = active ? 'Exit full screen' : 'Full screen';
+      button.title = active ? 'Exit full screen (Esc)' : 'Expand the code panel to the full window';
+    }
+  }
+  function verifiedPair() {
+    const caseData = state.caseData;
+    const record = caseData?.fix?.record;
+    if (caseData?.fix?.status !== 'verified_fixed' || !record?.baseline_run_id || !record?.comparison_run_id) return null;
+    return {
+      baselineId: String(record.baseline_run_id),
+      comparisonId: String(record.comparison_run_id),
+    };
+  }
+  async function loadVerifiedCodePair() {
+    if (state.dirty) return false;
+    const pair = verifiedPair();
+    if (pair && state.comparison?.pair?.baseline?.id === pair.baselineId && state.comparison?.pair?.current?.id === pair.comparisonId) return false;
+    // The page may have been loaded before the fix was recorded or the case
+    // was re-run; refresh the catalog before choosing the verified pair.
+    try {
+      const catalog = await api('/api/phase2-lab');
+      if (catalog?.cases) {
+        state.cases = catalog.cases;
+        state.rules = catalog.rules || state.rules;
+        state.defaults = catalog.settings_defaults || state.defaults;
+        const fresh = catalog.cases.find((item) => item.id === state.selected);
+        if (fresh) state.caseData = fresh;
+      }
+    } catch (_) {
+      /* Keep the current catalog; the code panel can still show source. */
+    }
+    const updated = verifiedPair();
+    if (!updated) return false;
+    if (state.run?.id === updated.comparisonId && state.baselineId === updated.baselineId && state.comparison) return false;
+    const detail = await api(`/api/phase2-lab/runs/${encodeURIComponent(updated.comparisonId)}`);
+    state.run = detail.run;
+    state.position = Math.max(0, detail.run.steps.length - 1);
+    state.baselineId = updated.baselineId;
+    state.baselineManual = false;
+    state.comparison = null;
+    state.checkedHunks = new Set();
+    state.reviewedLines = new Set();
+    renderBaselineOptions();
+    await loadComparison({ auto: true, openCode: false });
+    fillReview(state.caseData?.last_review);
+    renderBrief(detail.run.case_snapshot);
+    renderCaseTimeline(detail.run.case_snapshot);
+    renderRun();
+    renderHistory();
+    show('Showing the verified fix comparison.', 'success');
+    return true;
+  }
+  async function setCodeOpen(open, options = {}) {
+    if (open && !state.dirty && options.verifiedPair !== false) {
+      try { await loadVerifiedCodePair(); }
+      catch (error) { show(error.message, 'error'); }
+    }
+    if (!open) setCodeFullscreen(false);
     $('#labCodePanel').hidden = !open;
     $('#labWorkspace').classList.toggle('has-code', open);
     $('#labCodeToggle').setAttribute('aria-expanded', String(open));
-    $('#labCodeToggle').textContent = open ? 'Hide strategy code' : 'View strategy code';
+    const codeLabel = $('#labCodeToggle span');
+    if (codeLabel) codeLabel.textContent = open ? 'Hide Strategy Code' : 'View Strategy Code';
     if (open && !state.source) {
       $('#labSourceLines').textContent = 'Loading complete strategy source…';
       try { state.source = await api('/api/phase2-lab/source'); renderSource(); setCodeView(state.comparison ? 'diff' : state.codeView); }
@@ -516,8 +630,11 @@
   function selectedDiffFile() {
     const files = diffFiles();
     if (!files.length) return null;
-    const chosen = state.diffFile || files.find((item) => item.status !== 'unchanged')?.file || files[0].file;
-    return files.find((item) => item.file === chosen) || files[0];
+    const chosen = state.diffFile ? files.find((item) => item.file === state.diffFile) : null;
+    return chosen
+      || files.find((item) => item.hunks?.length)
+      || files.find((item) => item.status !== 'unchanged')
+      || files[0];
   }
   function renderDiff() {
     const select = $('#labDiffFile');
@@ -556,8 +673,9 @@
     }
     $('#labDiffBody').innerHTML = file.hunks.map((hunk) => {
       const checked = state.checkedHunks.has(hunk.id);
-      const checks = [...(hunk.baseline_checks || []), ...(hunk.current_checks || [])];
-      const checkText = checks.length ? checks.map((item) => `${item.side} ${item.description}`).join(' · ') : '';
+      const currentChecks = hunk.current_checks || [];
+      const checks = currentChecks.length ? currentChecks : (hunk.baseline_checks || []);
+      const checkText = checks.length ? `${currentChecks.length ? 'Now' : 'Before'}: ${checks.map((item) => `${item.side} ${item.description}`).join(' · ')}` : '';
       return `<section class="lab-hunk ${checked ? 'is-checked' : ''}" data-hunk="${escapeHtml(hunk.id)}" data-hunk-file="${escapeHtml(file.file)}" data-old-start="${hunk.old_start}" data-old-end="${hunk.old_end}" data-new-start="${hunk.new_start}" data-new-end="${hunk.new_end}">
         <label class="lab-hunk-head"><input type="checkbox" data-hunk-check="${escapeHtml(hunk.id)}" ${checked ? 'checked' : ''}> <code>${escapeHtml(hunk.header)}</code><span>${escapeHtml(checkText || 'No case check maps to this hunk')}</span></label>
         <div class="lab-diff-lines">${hunk.lines.map((line) => `<div class="lab-diff-line is-${line.type}"><span class="lab-diff-old">${line.old ?? ''}</span><span class="lab-diff-new">${line.new ?? ''}</span><span class="lab-diff-mark">${line.type === 'add' ? '+' : line.type === 'remove' ? '−' : ' '}</span><code>${escapeHtml(line.text) || ' '}</code></div>`).join('')}</div>
@@ -581,7 +699,10 @@
     const file = selectedDiffFile();
     if (!state.comparison || !file) { $('#labDiffChecklist').innerHTML = ''; return; }
     const selected = file.hunks.filter((hunk) => state.checkedHunks.has(hunk.id));
-    const checks = selected.flatMap((hunk) => [...(hunk.baseline_checks || []), ...(hunk.current_checks || [])]);
+    const checks = selected.flatMap((hunk) => {
+      const current = hunk.current_checks || [];
+      return current.length ? current : (hunk.baseline_checks || []);
+    });
     $('#labDiffChecklist').innerHTML = `<p>Checked <b>${selected.length}</b> of <b>${file.hunks.length}</b> hunks in ${escapeHtml(file.file)}. ${checks.length ? `Mapped case checks: ${checks.map((item) => escapeHtml(`${item.side} ${item.description}`)).join(' · ')}.` : 'No case check maps to the selected hunks.'}</p>`;
     $('#labVerifyStatus').textContent = selected.length
       ? `${selected.length} hunk(s) selected for verification.`
@@ -593,7 +714,9 @@
     state.timer = null;
     state.countdown = null;
     state.playing = false;
-    $('#labPlay').textContent = 'Play';
+    const playButton = $('#labPlay');
+    playButton.setAttribute('aria-pressed', 'false');
+    playButton.setAttribute('aria-label', 'Play replay');
   }
   function renderReplaySettings() {
     const flags = state.replaySettings || {};
@@ -620,19 +743,12 @@
   }
   function updateReviewFields() {
     const verdict = $('#labVerdict').value;
-    $('#labVerdict').value = verdict;
-    $('#labDesired').disabled = verdict !== 'change_requested';
     $('#labView').placeholder = verdict === 'change_requested'
-      ? 'What went wrong, and what should happen instead? Include the candle time if useful.'
+      ? 'What happened, why is it wrong, and what should happen instead? Include the candle time if useful.'
       : verdict === 'needs_evidence'
-        ? 'What market evidence would help you decide?'
-        : 'What do you see at the candle time shown on the chart?';
-    const structured = ['#labObserved', '#labReason', '#labDesired', '#labCommentIntent'].some((selector) => $(selector).value.trim());
-    const legacy = $('#labView').value.trim();
-    const enough = verdict === 'change_requested'
-      ? Boolean($('#labDesired').value.trim() || legacy)
-      : Boolean(structured || legacy);
-    $('#labSaveReview').disabled = !state.run || state.dirty || !verdict || !enough;
+        ? 'What evidence would help you decide?'
+        : 'Why is the engine behavior correct for this case?';
+    $('#labSaveReview').disabled = !state.run || state.dirty || !verdict || !$('#labView').value.trim();
   }
   function verdictLabel(verdict) {
     return ({ correct: 'Correct', change_requested: 'Wrong', needs_evidence: 'Need more data', unreviewed: 'Unreviewed' })[verdict] || verdict;
@@ -651,6 +767,14 @@
   }
   function reviewView(review) {
     if (!review) return '';
+    if (!review.legacy && (review.observed || review.reason || review.desired || review.comment_intent)) {
+      return [
+        review.observed ? `Observed: ${review.observed}` : '',
+        review.reason ? `Reason: ${review.reason}` : '',
+        review.desired ? `What should happen: ${review.desired}` : '',
+        review.comment_intent ? `Code comment: ${review.comment_intent}` : '',
+      ].filter(Boolean).join('\n\n');
+    }
     if (review.view) return review.view;
     const notes = review.legacy ? (review.notes || '') : (review.notes || review.reason || review.observed || '');
     const desired = review.desired || '';
@@ -658,16 +782,12 @@
   }
   function fillReview(review) {
     $('#labVerdict').value = review?.verdict || '';
-    $('#labObserved').value = review?.observed || '';
-    $('#labReason').value = review?.reason || '';
-    $('#labDesired').value = review?.desired || '';
-    $('#labCommentIntent').value = review?.comment_intent || '';
     $('#labView').value = reviewView(review);
     $('#labChangeRequest').value = review?.change_request || '';
     $('#labReviewContext').textContent = !review
       ? 'Choose a verdict for this run.'
       : review.run_id === state.run?.id
-        ? (review.legacy ? 'Your earlier single-field review is shown. Add structured fields if you want a precise comment.' : 'Your saved review for this run and case revision.')
+        ? 'Your saved review for this run and case revision.'
         : 'Your earlier review for this case revision is shown. Save again only if your view changed.';
     updateReviewFields();
   }
@@ -678,6 +798,7 @@
     state.selected = id;
     state.caseData = caseData;
     state.comparison = null;
+    state.baselineManual = false;
     state.checkedHunks = new Set();
     state.reviewedLines = new Set();
     state.prompt = null;
@@ -695,6 +816,12 @@
     renderRun();
     renderHistory();
     renderLog();
+    // If this case already has a reviewed baseline and a newer run on the same
+    // revision, show the before/after immediately instead of making the user
+    // discover the Compare button first.
+    if (state.run && state.baselineId && state.baselineId !== state.run.id) {
+      loadComparison({ auto: true, openCode: false }).catch(() => {});
+    }
   }
   async function loadCatalog(preferred) {
     const data = await api('/api/phase2-lab');
@@ -709,7 +836,18 @@
     chooseCase(preferred && state.cases.some((item) => item.id === preferred) ? preferred : state.cases[0]?.id);
   }
   async function save() {
-    const result = await api('/api/phase2-lab/cases', 'POST', collectCase());
+    let result;
+    try {
+      result = await api('/api/phase2-lab/cases', 'POST', collectCase());
+    } catch (error) {
+      if (error.status === 400 && /out of date|reload/i.test(error.message)) {
+        // A starter case can change without a revision bump while this tab is
+        // open. Reload the catalog so the editor and base hash are current.
+        await loadCatalog(state.selected);
+        show('This Lab page was out of date and has been reloaded. Check the case, then run it again.', 'warn');
+      }
+      throw error;
+    }
     const id = result.case.id;
     await loadCatalog(id);
     show(result.unchanged ? 'Case already saved.' : `Saved revision ${result.case.revision}.`, 'success');
@@ -738,7 +876,16 @@
     renderCaseTimeline(result.run.case_snapshot);
     renderBaselineOptions();
     renderRun();
-    show('Case ran through the production Phase 2 engine. Compare it with an earlier baseline when you are ready.', 'success');
+    const reviewedBaseline = state.caseData?.last_review?.run_id;
+    const historyIds = new Set((state.caseData?.history || []).map((item) => item.id));
+    if (!state.baselineManual && reviewedBaseline && reviewedBaseline !== result.run.id && historyIds.has(reviewedBaseline)) {
+      state.baselineId = reviewedBaseline;
+      renderBaselineOptions();
+      show('Case ran through the production engine. Pairing it with the run you reviewed.', 'success');
+      await loadComparison({ auto: true });
+      return;
+    }
+    show('Case ran through the production Phase 2 engine. Save a verdict to establish a baseline for the next run.', 'success');
   }
   function unixTime(value) { return Math.floor(new Date(`${value.replace(' ', 'T')}:00+05:30`).getTime() / 1000); }
   const istClock = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -753,35 +900,130 @@
     const count = state.run?.steps.length || state.draft?.bars.length || 0;
     const width = $('#labChart').clientWidth;
     if (!count || !width) return;
-    // Keep short test cases at a normal candle width, centered in the chart.
-    const visibleBars = Math.max(count + 8, width / 40);
+    // Four-ish test candles should fill the plot like a chart moment, not a
+    // column of matchsticks: keep a small breathing gap on both sides.
+    const slots = Math.max(count + 0.15, 4.15);
     const middle = (count - 1) / 2;
-    state.chart.timeScale().setVisibleLogicalRange({ from: middle - visibleBars / 2, to: middle + visibleBars / 2 });
+    state.chart.timeScale().setVisibleLogicalRange({ from: middle - slots / 2, to: middle + slots / 2 });
+    requestAnimationFrame(renderChartAnnotations);
   }
   function triggerLevels() {
     if (!state.run) return [];
     const step = state.run.steps[state.position];
     const prior = state.run.steps[state.position - 1];
-    const buffer = Number(state.run.case_snapshot.settings?.trig_buf ?? state.defaults.trig_buf ?? 0);
     return ['ce', 'pe'].flatMap((side) => {
+      const key = side === 'ce' ? 'ce_pb_high' : 'pe_pb_low';
       const fired = (step.events[side] || []).some((event) => event.kind === 'trigger');
-      const active = step.state[side] === 2 ? step.state : fired && prior?.state[side] === 2 ? prior.state : null;
-      const pullback = active?.[side === 'ce' ? 'ce_pb_high' : 'pe_pb_low'];
-      if (!Number.isFinite(Number(pullback)) || pullback === null) return [];
-      return [{ side, price: Number(pullback) + (side === 'ce' ? buffer : -buffer) }];
+      const raw = step.state[side] === 2 || (step.events[side] || []).length
+        ? step.state[key]
+        : fired ? (prior?.state?.[key] ?? step.state[key]) : null;
+      const fallback = raw ?? prior?.state?.[key] ?? null;
+      if (fallback === null || fallback === undefined || !Number.isFinite(Number(fallback))) return [];
+      return [{ side, price: Number(fallback) }];
     });
   }
   function ensureChart() {
     if (state.chart || !window.LightweightCharts) return;
     const target = $('#labChart');
-    state.chart = window.LightweightCharts.createChart(target, { width: target.clientWidth, height: target.clientHeight, layout: { background: { color: 'transparent' }, textColor: getComputedStyle(document.body).getPropertyValue('--muted').trim() || '#94a3b8' }, grid: { vertLines: { color: 'rgba(128,145,170,.08)' }, horzLines: { color: 'rgba(128,145,170,.08)' } }, rightPriceScale: { borderVisible: false, scaleMargins: { top: .16, bottom: .16 } }, timeScale: { timeVisible: true, secondsVisible: false, borderVisible: false, tickMarkFormatter: chartTime }, localization: { timeFormatter: (time) => chartTime(time) } });
-    state.series = state.chart.addCandlestickSeries({ upColor: '#17b98f', downColor: '#ef5c72', borderUpColor: '#17b98f', borderDownColor: '#ef5c72', wickUpColor: '#17b98f', wickDownColor: '#ef5c72' });
-    new ResizeObserver(() => { if (target.clientWidth && state.chart) { state.chart.resize(target.clientWidth, target.clientHeight); frameChart(); } }).observe(target);
+    state.chart = window.LightweightCharts.createChart(target, {
+      width: target.clientWidth,
+      height: target.clientHeight,
+      layout: { background: { color: 'transparent' }, textColor: '#8ea3ba', fontSize: 13, fontFamily: "'Inter', ui-sans-serif, system-ui, sans-serif" },
+      grid: { vertLines: { color: 'rgba(148,163,184,.05)' }, horzLines: { visible: false } },
+      crosshair: {
+        mode: 0,
+        vertLine: { color: 'rgba(148,163,184,.32)', width: 1, style: 2, labelBackgroundColor: '#1a2b3d' },
+        horzLine: { color: 'rgba(148,163,184,.32)', width: 1, style: 2, labelBackgroundColor: '#1a2b3d' },
+      },
+      rightPriceScale: { visible: false, borderVisible: false, scaleMargins: { top: 0, bottom: 0 } },
+      timeScale: { timeVisible: true, secondsVisible: false, borderVisible: false, tickMarkFormatter: chartTime },
+      localization: { timeFormatter: (time) => chartTime(time) },
+    });
+    state.series = state.chart.addCandlestickSeries({ upColor: '#11bc8f', downColor: '#f04452', borderUpColor: '#11bc8f', borderDownColor: '#f04452', wickUpColor: '#11bc8f', wickDownColor: '#f04452', priceLineVisible: false, lastValueVisible: false });
+    state.series.priceScale().applyOptions({ scaleMargins: { top: 0, bottom: 0 } });
+    state.chart.timeScale().subscribeVisibleLogicalRangeChange(() => renderChartAnnotations());
+    new ResizeObserver(() => { if (target.clientWidth && state.chart) { state.chart.resize(target.clientWidth, target.clientHeight); frameChart(); renderChartAnnotations(); } }).observe(target);
+  }
+  function chartArrowSvg(direction) {
+    return direction === 'down'
+      ? '<svg viewBox="0 0 20 24" fill="currentColor" aria-hidden="true"><path d="M10 23 1.8 12.4h5.1V1h6.2v11.4h5.1Z"></path></svg>'
+      : '<svg viewBox="0 0 20 24" fill="currentColor" aria-hidden="true"><path d="M10 1 18.2 11.6h-5.1V23H6.9V11.6H1.8Z"></path></svg>';
+  }
+  function renderChartAnnotations() {
+    const host = $('#labChartAnnot');
+    const grid = $('#labChartGrid');
+    if (!host) return;
+    const chart = state.chart;
+    const series = state.series;
+    if (!chart || !series) { host.innerHTML = ''; if (grid) grid.innerHTML = ''; return; }
+    const height = $('#labChart').clientHeight;
+    const paneHeight = chart.paneSize ? chart.paneSize().height : height;
+    const parts = [];
+    const gridParts = [];
+    const topPrice = Number(series.coordinateToPrice(0));
+    const bottomPrice = Number(series.coordinateToPrice(paneHeight));
+    if (Number.isFinite(topPrice) && Number.isFinite(bottomPrice)) {
+      const start = Math.ceil(Math.min(topPrice, bottomPrice));
+      const end = Math.floor(Math.max(topPrice, bottomPrice));
+      for (let price = start; price <= end; price += 1) {
+        const y = series.priceToCoordinate(price);
+        if (y == null || y < 6 || y > paneHeight - 6) continue;
+        gridParts.push(`<div class="lab-axis-line" style="top:${Math.round(y)}px"></div>`);
+        parts.push(`<div class="lab-axis-label" style="top:${Math.round(y)}px">${price.toFixed(2)}</div>`);
+      }
+    }
+    if (grid) grid.innerHTML = gridParts.join('');
+    const levels = state.run?.case_snapshot.levels || state.draft?.levels || [];
+    const triggers = triggerLevels();
+    const signal = (state.run?.signals || []).find((item) => Number(item.signal_idx) === state.position);
+    const addTag = (price, kind, label) => {
+      const value = Number(price);
+      if (!Number.isFinite(value)) return;
+      const y = series.priceToCoordinate(value);
+      if (y == null || y < 10 || y > paneHeight - 10) return;
+      parts.push(`<div class="lab-price-tag is-${kind}" style="top:${Math.round(y)}px"><b>${escapeHtml(label)}</b><span>${value.toFixed(2)}</span></div>`);
+    };
+    levels.forEach((level) => addTag(level, 'level', 'Manual level'));
+    triggers.forEach(({ side, price }) => addTag(price, 'trigger', `${side.toUpperCase()} trigger`));
+    if (signal) addTag(signal.entry, 'entry', 'Entry high');
+    const markerStyle = { breakout: ['B', 'is-breakout'], armed: ['P', 'is-armed'], trigger: ['T', 'is-trigger'], wick: ['W', 'is-armed'], invalidated: ['X', 'is-invalid'], expired: ['E', 'is-expired'], blocked: ['!', 'is-invalid'] };
+    if (state.run) {
+      state.run.steps.slice(0, state.position + 1).forEach((step) => {
+        ['ce', 'pe'].forEach((side) => {
+          (step.events[side] || []).forEach((event) => {
+            const style = markerStyle[event.kind];
+            if (!style) return;
+            const bar = step.bar;
+            const time = unixTime(bar.time);
+            const x = chart.timeScale().timeToCoordinate(time);
+            if (x == null) return;
+            const anchor = Number(side === 'ce' ? bar.low : bar.high);
+            const anchorY = series.priceToCoordinate(anchor);
+            if (anchorY == null) return;
+            const direction = side === 'ce' ? 'up' : 'down';
+            const y = side === 'ce' ? anchorY + 9 : anchorY - 33;
+            if (y < 0 || y > paneHeight - 18) return;
+            parts.push(`<div class="lab-chart-arrow ${style[1]}" style="left:${Math.round(x)}px;top:${Math.round(y)}px">${chartArrowSvg(direction)}<em>${side.toUpperCase()} ${style[0]}</em></div>`);
+          });
+        });
+      });
+    }
+    host.innerHTML = parts.join('');
+  }
+  function renderChartLegend(levels, triggers) {
+    const markerKeys = [
+      ['is-breakout', 'B', 'Breakout'], ['is-armed', 'P', 'Armed'], ['is-trigger', 'T', 'Call'],
+      ['is-wick', 'W', 'Wick only'], ['is-invalid', 'X', 'Invalid'], ['is-expired', 'E', 'Expired'],
+    ];
+    const parts = [];
+    levels.forEach((level) => parts.push(`<span class="lab-legend-item is-level"><i></i>Level ${num(level)}</span>`));
+    triggers.forEach(({ side }) => parts.push(`<span class="lab-legend-item is-trigger"><i></i>${side.toUpperCase()} Trigger</span>`));
+    markerKeys.forEach(([kind, letter, label]) => parts.push(`<span class="lab-legend-item"><b class="lab-marker-key ${kind}">${letter}</b>${label}</span>`));
+    $('#labChartLegend').innerHTML = parts.join('');
   }
   function renderChart() {
     ensureChart();
     if (!state.series) return;
-    const steps = state.run?.steps.slice(0, state.position + 1) || [];
     const bars = state.run?.steps.map((step) => step.bar) || state.draft?.bars || [];
     state.series.setData(bars.map((bar, index) => !state.run || index <= state.position
       ? { time: unixTime(bar.time), open: +bar.open, high: +bar.high, low: +bar.low, close: +bar.close }
@@ -789,36 +1031,22 @@
     state.priceLines.forEach((line) => state.series.removePriceLine(line));
     const levels = state.run?.case_snapshot.levels || state.draft?.levels || [];
     const triggers = triggerLevels();
-    state.priceLines = levels.map((level) => state.series.createPriceLine({ price: +level, color: '#6ca9f4', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'Manual level' }));
-    state.priceLines.push(...triggers.map(({ side, price }) => state.series.createPriceLine({ price, color: side === 'ce' ? '#17b98f' : '#ef5c72', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: `${side.toUpperCase()} trigger` })));
-    const markerKey = state.run ? [
-      ['is-breakout', 'B Breakout'], ['is-armed', 'P Armed'], ['is-trigger', 'T Call'],
-      ['is-wick', 'W Wick only'], ['is-invalid', 'X Invalid'], ['is-expired', 'E Expired'], ['is-blocked', '! Blocked'],
-    ].map(([kind, label]) => `<span class="lab-marker-key ${kind}">${label}</span>`) : [];
-    const compareKey = state.comparison ? '<span class="lab-marker-key is-before">○ Before</span><span class="lab-marker-key is-now">◆ Now</span>' : '';
-    $('#labChartLegend').innerHTML = levels.map((level) => `<span class="is-manual"><i></i>Level ${num(level)}</span>`).concat(triggers.map(({ side, price }) => `<span class="is-${side}"><i></i>${side.toUpperCase()} trigger ${num(price)}</span>`), markerKey, compareKey).join('');
-    const markers = [];
-    const markerStyle = {
-      breakout: ['B', '#6ca9f4'], armed: ['P', '#eab308'], trigger: ['T', '#17b98f'],
-      wick: ['W', '#eab308'], invalidated: ['X', '#ef5c72'], expired: ['E', '#94a3b8'], blocked: ['!', '#ef5c72'],
-    };
-    if (state.comparison) {
-      state.comparison.candles.slice(0, state.position + 1).forEach((candle, index) => {
-        ['ce', 'pe'].forEach((side) => ((candle.baseline.events || {})[side] || []).forEach((event) => {
-          const style = markerStyle[event.kind];
-          if (!style) return;
-          markers.push({ time: unixTime(candle.time), position: side === 'ce' ? 'belowBar' : 'aboveBar', color: '#94a3b8', shape: 'circle', text: `B ${side.toUpperCase()} ${style[0]}`, size: 0.7 });
-        }));
-      });
+    const signal = (state.run?.signals || []).find((item) => Number(item.signal_idx) === state.position);
+    state.priceLines = levels.map((level) => state.series.createPriceLine({ price: +level, color: 'rgba(108,169,244,.8)', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' }));
+    state.priceLines.push(...triggers.map(({ side, price }) => state.series.createPriceLine({ price, color: side === 'ce' ? 'rgba(47,211,156,.82)' : 'rgba(251,113,133,.82)', lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: '' })));
+    if (signal) state.priceLines.push(state.series.createPriceLine({ price: signal.entry, color: 'rgba(203,213,225,.46)', lineWidth: 1, lineStyle: 1, axisLabelVisible: false, title: '' }));
+    const numeric = bars.map((bar) => ({ high: Number(bar.high), low: Number(bar.low) })).filter((bar) => Number.isFinite(bar.high) && Number.isFinite(bar.low));
+    if (numeric.length) {
+      const low = Math.min(...numeric.map((bar) => bar.low));
+      const high = Math.max(...numeric.map((bar) => bar.high));
+      const pad = Math.max(3, Math.ceil((high - low) * 0.45));
+      state.series.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: Math.floor(low) - pad, maxValue: Math.ceil(high) + pad } }) });
     }
-    steps.forEach((step) => ['ce', 'pe'].forEach((side) => (step.events[side] || []).forEach((event) => {
-      const style = markerStyle[event.kind];
-      if (!style) return;
-      markers.push({ time: unixTime(step.bar.time), position: side === 'ce' ? 'belowBar' : 'aboveBar', color: style[1], shape: state.comparison ? 'square' : (['breakout', 'armed', 'trigger'].includes(event.kind) ? (side === 'ce' ? 'arrowUp' : 'arrowDown') : 'circle'), text: `${state.comparison ? 'N ' : ''}${side.toUpperCase()} ${style[0]}` });
-    })));
-    state.series.setMarkers(markers);
+    state.series.setMarkers([]);
+    renderChartLegend(levels, triggers);
     const viewportKey = `${state.run?.id || 'preview'}:${state.selected || state.draft?.id || 'new'}:${bars.length}`;
     if (state.chartViewportKey !== viewportKey) { frameChart(); state.chartViewportKey = viewportKey; }
+    requestAnimationFrame(renderChartAnnotations);
   }
   function renderSide(side, step) {
     const label = side === 'ce' ? 'Ce' : 'Pe';
@@ -843,15 +1071,32 @@
   }
   function renderSignals() {
     const box = $('#labSignals');
+    const send = $('#labSendTest');
     const visible = (state.run?.signals || []).map((signal, index) => ({ signal, index })).filter(({ signal }) => Number(signal.signal_idx) <= state.position);
-    $('#labSignalBox').hidden = !visible.length;
-    if (!visible.length) { box.textContent = ''; return; }
-    box.innerHTML = visible.map(({ signal, index }) => `<div class="lab-signal-row"><span><b>${escapeHtml(signal.side)} call · ${escapeHtml(signal.time)} IST chart candle</b><br>Entry ${num(signal.entry)} · Stop ${num(signal.stop)} · Target ${num(signal.target)} · level ${num(signal.level)}</span><button type="button" class="btn btn-sm" data-send="${index}" ${state.dirty ? 'disabled' : ''}>Send test alert</button></div>`).join('');
+    if (!state.run) {
+      box.innerHTML = '<p class="lab-signal-empty">Run the case to see the ticket issued at the selected candle.</p>';
+      send.dataset.send = '';
+      send.disabled = true;
+      return;
+    }
+    if (!visible.length) {
+      box.innerHTML = '<p class="lab-signal-empty">No signal at this candle. Step or play forward to the trigger candle.</p>';
+      send.dataset.send = '';
+      send.disabled = true;
+      return;
+    }
+    const one = (value) => Number(value).toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+    box.innerHTML = visible.map(({ signal }) => `<div class="lab-signal-line"><b>${escapeHtml(signal.side)} call - ${escapeHtml(signal.time)} IST chart candle</b><span>Entry: ${one(signal.entry)} | Stop: ${one(signal.stop)} | Target: ${one(signal.target)} | Level: ${num(signal.level)}</span></div>`).join('');
+    const latest = visible.at(-1);
+    send.dataset.send = String(latest.index);
+    send.disabled = state.dirty;
   }
   function renderBaselineOptions() {
     const select = $('#labBaselineSelect');
     const caseData = state.caseData;
     const runs = (caseData?.history || []).slice().reverse();
+    const currentRevision = state.run?.case_revision;
+    const sameRevision = (item) => currentRevision === undefined || Number(item.revision) === Number(currentRevision);
     if (!runs.length) {
       select.innerHTML = '<option value="">Run this case at least twice</option>';
       select.disabled = true;
@@ -860,15 +1105,24 @@
       return;
     }
     select.disabled = false;
-    select.innerHTML = runs.map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === state.run?.id ? 'disabled' : ''}>${escapeHtml(String(item.at || '').replace('T', ' ').slice(0, 16))} · ${escapeHtml(item.id.slice(0, 8))} · ${escapeHtml(item.actual_summary || 'run')}${item.source_status === 'missing' ? ' · snippet only' : ''}</option>`).join('');
-    const candidates = runs.filter((item) => item.id !== state.run?.id);
+    const isOlder = (item) => String(item.at || '') < String(state.run?.at || '');
+    select.innerHTML = runs.map((item) => {
+      const unavailable = item.id === state.run?.id || !sameRevision(item) || !isOlder(item);
+      const reason = item.id === state.run?.id ? ' · this run' : !sameRevision(item) ? ` · different revision (r${escapeHtml(item.revision)})` : !isOlder(item) ? ' · newer than this run' : '';
+      return `<option value="${escapeHtml(item.id)}" ${unavailable ? 'disabled' : ''}>${escapeHtml(String(item.at || '').replace('T', ' ').slice(0, 16))} · ${escapeHtml(item.id.slice(0, 8))} · ${escapeHtml(item.actual_summary || 'run')}${reason}${item.source_status === 'missing' ? ' · snippet only' : ''}</option>`;
+    }).join('');
+    const candidates = runs.filter((item) => item.id !== state.run?.id && sameRevision(item) && isOlder(item));
     if (!candidates.length) {
       state.baselineId = null;
       select.value = '';
+      select.innerHTML = `<option value="">No other run on this case revision (r${escapeHtml(currentRevision ?? caseData?.revision ?? '?')}) to compare</option>`;
       $('#labCompareRun').disabled = true;
       return;
     }
-    if (!state.baselineId || !candidates.some((item) => item.id === state.baselineId)) state.baselineId = candidates[0].id;
+    if (!state.baselineId || !candidates.some((item) => item.id === state.baselineId)) {
+      const reviewed = caseData?.last_review?.run_id;
+      state.baselineId = reviewed && candidates.some((item) => item.id === reviewed) ? reviewed : candidates[0].id;
+    }
     select.value = state.baselineId;
     $('#labCompareRun').disabled = !state.run || state.dirty || Boolean(state.engine?.restart_required);
   }
@@ -877,7 +1131,7 @@
     state.checkedHunks = new Set();
     renderComparison();
   }
-  async function loadComparison() {
+  async function loadComparison(options = {}) {
     if (!state.run || !state.baselineId) return;
     if (state.baselineId === state.run.id) { show('Choose a different baseline run.', 'warn'); return; }
     const button = $('#labCompareRun');
@@ -885,14 +1139,24 @@
     try {
       const data = await api(`/api/phase2-lab/runs/${encodeURIComponent(state.baselineId)}/compare/${encodeURIComponent(state.run.id)}`);
       state.comparison = data;
+      state.diffFile = null;
       state.checkedHunks = new Set();
       state.reviewedLines = new Set();
       state.codeView = 'diff';
       renderComparison();
-      await setCodeOpen(true);
-      renderCodeView();
-      setCompareBadge('Compared', 'good');
-      show('Runs paired on the same fixture. Select a candle or hunk to inspect the change.', 'success');
+      const changed = (data.summary?.changed_files || []).length > 0;
+      if (options.openCode === true) {
+        await setCodeOpen(true, { verifiedPair: false });
+        renderCodeView();
+      } else if (!$('#labCodePanel').hidden) {
+        renderCodeView();
+      }
+      setCompareBadge(options.auto ? 'Auto-paired' : 'Compared', 'good');
+      if (options.auto && changed) {
+        show('Paired with the run you reviewed. Open View Strategy Code to inspect the source diff.', 'success');
+      } else if (!options.auto) {
+        show('Runs paired on the same fixture. Select a candle to inspect the change.', 'success');
+      }
     } catch (error) {
       state.comparison = null;
       renderComparison();
@@ -920,80 +1184,105 @@
     if (last === 'blocked') return 'Blocked';
     return stateNumber === 2 ? 'Armed' : stateNumber === 1 ? 'Breakout' : 'Idle';
   }
-  function signalText(candle, which) {
-    const before = Boolean(candle?.baseline?.[`signal_${which}`]);
-    const now = Boolean(candle?.current?.[`signal_${which}`]);
-    if (before === now) return now ? 'yes' : 'no';
-    return `${before ? 'yes' : 'no'} → ${now ? 'yes' : 'no'}`;
+  function signalBadges(candle) {
+    const fired = ['CE', 'PE'].filter((side) => Boolean(candle.current?.[`signal_${side.toLowerCase()}`]));
+    if (fired.length) return `<span class="lab-signal-cell">${fired.map((side) => `<span class="lab-signal-pill is-good">${side} trigger - call</span>`).join('')}</span>`;
+    const touched = ['CE', 'PE'].filter((side) => (candle.current?.events?.[side.toLowerCase()] || []).length);
+    if (touched.length) return `<span class="lab-signal-cell">${touched.map((side) => `<span class="lab-signal-pill is-good">${side} Unchanged</span>`).join('')}</span>`;
+    return '<span class="lab-signal-pill is-neutral">No change</span>';
+  }
+  function comparisonTrigger(candleIndex, step, side, stepKind) {
+    const measured = String(step?.explain?.[side]?.measured || '');
+    const parsed = measured.match(/trigger line\s+([\d.]+)/);
+    if (parsed) return Number(parsed[1]);
+    const buffer = Number(state.run?.case_snapshot.settings?.trig_buf ?? state.defaults.trig_buf ?? 0);
+    const key = side === 'ce' ? 'ce_pb_high' : 'pe_pb_low';
+    const candles = state.comparison?.candles || [];
+    for (let index = Math.min(candleIndex, candles.length - 1); index >= 0; index -= 1) {
+      const raw = candles[index]?.[stepKind]?.state?.[key];
+      if (raw !== null && raw !== undefined && Number.isFinite(Number(raw))) return Number(raw) + (side === 'ce' ? buffer : -buffer);
+    }
+    return null;
+  }
+  function compareSideBox(candleIndex, step, side, bar, kind, quiet) {
+    const className = kind === 'before' ? 'lab-compare-before' : 'lab-compare-now';
+    const label = kind === 'before' ? 'Before ↓' : 'Now →';
+    const disabled = state.run?.case_snapshot.side !== 'BOTH' && state.run?.case_snapshot.side !== side.toUpperCase();
+    if (disabled) {
+      return `<div class="${className}"><span class="lab-compare-label">${label}</span><b>Idle</b><em>Call: no</em><p>No event - disabled</p><p class="lab-compare-quiet">${escapeHtml(quiet)}</p></div>`;
+    }
+    const level = step?.state?.[`${side}_level`];
+    const text = stateText(step, side);
+    const title = level !== null && level !== undefined && text !== 'Idle' ? `${text} @ ${num(level)}` : text;
+    const call = Boolean(step?.[`signal_${side}`]);
+    const lines = [`<em>Call: ${call ? 'yes' : 'no'}</em>`];
+    if (text !== 'Idle') {
+      lines.push(`<p class="lab-compare-metric">High: ${Number(bar.high).toFixed(2)}</p>`);
+      lines.push(`<p class="lab-compare-metric">Close: ${Number(bar.close).toFixed(2)}</p>`);
+      const trigger = comparisonTrigger(candleIndex, step, side, kind === 'before' ? 'baseline' : 'current');
+      if (trigger !== null) lines.push(`<p class="lab-compare-metric">Trigger: ${trigger.toFixed(2)}</p>`);
+    } else {
+      lines.push(`<p class="lab-compare-metric">No event</p>`);
+    }
+    lines.push(`<p class="lab-compare-quiet">${escapeHtml(quiet)}</p>`);
+    return `<div class="${className}"><span class="lab-compare-label">${label}</span><b>${escapeHtml(title)}</b>${lines.join('')}</div>`;
   }
   function renderCompareCards() {
     const candle = state.comparison?.candles?.[state.position];
-    if (!candle) { $('#labCompareCards').innerHTML = ''; return; }
-    $('#labCompareCards').innerHTML = ['ce', 'pe'].map((side) => {
-      const before = candle.baseline;
-      const now = candle.current;
-      const expected = candle.reviewed || {};
-      const expectedEvents = String(expected[side] || '');
-      const expectedSignal = Boolean(expected[`signal_${side}`]);
-      return `<article class="lab-compare-card is-${side}">
-        <div class="lab-compare-card-head"><h4>${side.toUpperCase()} decision</h4><span class="lab-chip ${(before.signal_ce || before.signal_pe) ? 'good' : ''}">${escapeHtml(candle.time)} IST</span></div>
+    if (!candle) {
+      $('#labCompareCards').innerHTML = '<p class="lab-compare-empty">Run the case twice on the same revision, then compare a baseline to see Before → Now decisions for every candle.</p>';
+      return;
+    }
+    const changed = (candle.differences || []).some((item) => item !== 'no change' && !item.includes('unchanged'));
+    const quiet = changed ? (candle.differences || []).filter((item) => !item.includes('unchanged')).join(' · ') : 'No change';
+    $('#labCompareCards').innerHTML = ['ce', 'pe'].map((side) => `<article class="lab-compare-card is-${side}">
+        <div class="lab-compare-card-head"><h4>${side.toUpperCase()} Decision</h4><span class="lab-compare-date">${escapeHtml(candle.time)} IST</span></div>
         <div class="lab-compare-pair">
-          <div class="lab-compare-before"><span class="lab-compare-label">Before ○</span><b>${escapeHtml(stateText(before, side))}</b><p>${escapeHtml(eventText(side, before))}</p><small>${escapeHtml(before.explain?.[side]?.text || '—')}</small><small>${escapeHtml(before.explain?.[side]?.measured || '')}</small><em>Call: ${before[`signal_${side}`] ? 'yes' : 'no'}</em></div>
-          <div class="lab-compare-now"><span class="lab-compare-label">Now ◆</span><b>${escapeHtml(stateText(now, side))}</b><p>${escapeHtml(eventText(side, now))}</p><small>${escapeHtml(now.explain?.[side]?.text || '—')}</small><small>${escapeHtml(now.explain?.[side]?.measured || '')}</small><em>Call: ${now[`signal_${side}`] ? 'yes' : 'no'}</em></div>
+          ${compareSideBox(candle.index, candle.baseline, side, candle.bar, 'before', quiet)}
+          ${compareSideBox(candle.index, candle.current, side, candle.bar, 'now', quiet)}
         </div>
-        <p class="lab-compare-expected">Reviewed expectation: ${escapeHtml(expectedEvents || 'none')} · call ${expectedSignal ? 'yes' : 'no'} <span>(${escapeHtml(expected.source === 'reviewed' ? 'your saved timeline' : 'starter suggestion — not yet approved')})</span></p>
-      </article>`;
-    }).join('');
+      </article>`).join('');
   }
   function renderCompareRows() {
     const candles = state.comparison?.candles || [];
     $('#labCompareRows').innerHTML = candles.map((candle) => {
       const changed = (candle.differences || []).some((item) => item !== 'no change' && !item.includes('unchanged'));
+      const meaningful = (candle.differences || []).filter((item) => !item.includes('unchanged'));
+      const stateLevel = (candle.differences || []).filter((item) => !item.includes('call'));
+      const differenceText = meaningful.length
+        ? (meaningful.length > 1 ? `${meaningful[0]} +${meaningful.length - 1}` : meaningful[0])
+        : (stateLevel[0] || (candle.differences || [])[0] || 'no change');
+      const reviewed = candle.reviewed || {};
+      const clock = String(candle.time || '').slice(11, 16) || candle.time;
       return `<tr data-compare-index="${candle.index}" class="${candle.index === state.position ? 'is-current' : ''} ${changed ? 'is-changed' : 'is-unchanged'}">
-        <td><time>${escapeHtml(candle.time)}</time></td>
-        <td>${escapeHtml(eventText('ce', candle.baseline))} · ${escapeHtml(eventText('pe', candle.baseline))}</td>
-        <td>${escapeHtml(eventText('ce', candle.current))} · ${escapeHtml(eventText('pe', candle.current))}</td>
-        <td>${escapeHtml((candle.differences || []).join(' · '))}</td>
-        <td>${escapeHtml(`CE ${candle.reviewed?.ce || 'none'} · ${candle.reviewed?.signal_ce ? 'call' : 'no call'}; PE ${candle.reviewed?.pe || 'none'} · ${candle.reviewed?.signal_pe ? 'call' : 'no call'}`)}</td>
-        <td>CE ${escapeHtml(signalText(candle, 'ce'))} · PE ${escapeHtml(signalText(candle, 'pe'))}</td>
+        <td><time>${escapeHtml(clock)}</time></td>
+        <td>${escapeHtml(eventText('ce', candle.baseline))} - ${escapeHtml(eventText('pe', candle.baseline))}</td>
+        <td>${escapeHtml(eventText('ce', candle.current))} - ${escapeHtml(eventText('pe', candle.current))}</td>
+        <td>${escapeHtml(differenceText)}</td>
+        <td>${escapeHtml(`CE ${reviewed.ce || 'none'} - ${reviewed.signal_ce ? 'call' : 'no call'}, PE ${reviewed.pe || 'none'} - ${reviewed.signal_pe ? 'call' : 'no call'}`)}</td>
+        <td>${signalBadges(candle)}</td>
       </tr>`;
-    }).join('') || '<tr><td colspan="6">No candles in this comparison.</td></tr>';
+    }).join('') || '<tr><td colspan="6" class="lab-compare-empty">No candles in this comparison.</td></tr>';
   }
   function renderComparison() {
     const data = state.comparison;
     const panel = $('#labComparePanel');
+    panel.hidden = false;
     if (!data) {
-      panel.hidden = true;
-      $('#labCompareRows').innerHTML = '';
-      $('#labCompareCards').innerHTML = '';
+      $('#labCompareRows').innerHTML = '<tr><td colspan="6" class="lab-compare-empty">Run the case twice on the same revision to see before and after candles.</td></tr>';
+      $('#labCompareCards').innerHTML = '<p class="lab-compare-empty">Pair this run with an earlier baseline to see what the code changed on every candle.</p>';
+      $('#labCompareNotice').textContent = '';
       setCompareBadge('No comparison');
       if ($('#labCodeMeta')) $('#labCodeMeta').textContent = 'Complete strategy source';
       if (state.source) renderDiff();
       return;
     }
-    panel.hidden = false;
     const summary = data.summary || {};
-    const parts = [
-      `Before: ${summary.baseline || '—'}`,
-      `Now: ${summary.current || '—'}`,
-      `Changed candles: ${summary.changed_candles ?? 0}`,
-      `Unchanged: ${summary.unchanged_candles ?? 0}`,
-    ];
-    $('#labCompareSummary').textContent = parts.join(' · ');
     const detail = [];
-    if (summary.added?.length) detail.push(`${summary.added.length} event(s) added`);
-    if (summary.removed?.length) detail.push(`${summary.removed.length} event(s) removed`);
-    if (summary.delayed?.length) detail.push(`${summary.delayed.length} event kind(s) delayed`);
-    if (summary.signal_added?.length) detail.push(`${summary.signal_added.length} call(s) added`);
-    if (summary.signal_removed?.length) detail.push(`${summary.signal_removed.length} call(s) removed`);
-    if (!detail.length) detail.push(summary.outcome_changed ? 'Outcome changed without an event token' : 'No event or call change');
-    detail.push(`Changed files: ${(summary.changed_files || []).join(', ') || 'none'}`);
+    if (summary.snippet_only) detail.push('Source snapshots are incomplete for this pair.');
+    if (data.diff?.snippet_only) detail.push(data.diff.note || 'Source snapshots are incomplete for this pair.');
+    else if (data.diff && data.diff.available === false) detail.push('No source hunk changed for this pair.');
     $('#labCompareNotice').textContent = detail.join(' · ');
-    if (data.diff?.snippet_only) {
-      $('#labCompareNotice').textContent += ` · ${data.diff.note || 'Source snapshots are incomplete for this pair.'}`;
-    } else if (data.diff && data.diff.available === false) {
-      $('#labCompareNotice').textContent += ' · No source hunk changed for this pair.';
-    }
     renderCompareCards();
     renderCompareRows();
     renderDiff();
@@ -1008,21 +1297,56 @@
       try { state.chart.setCrosshairPosition(Number(candle.bar.close), unixTime(candle.time), state.series); } catch (_) { /* the table still selects */ }
     }
   }
+  function sideForStep(step, run) {
+    const rawSide = String(run?.case_snapshot?.side || state.draft?.side || 'CE');
+    const sides = rawSide === 'BOTH' ? ['ce', 'pe'] : [rawSide.toLowerCase()];
+    return sides.find((side) => (step?.events?.[side] || []).length) || sides[0];
+  }
+  function renderSelectedCandle(step, run) {
+    if (!step || !run) {
+      $('#labSelectedTime').textContent = '—';
+      $('#labSelectedDecision').textContent = '—';
+      $('#labSelectedReason').textContent = 'Run the case to see what the engine decided at this candle.';
+      $('#labSelectedMeasured').textContent = '';
+      $('#labSelectedCode').textContent = '';
+      return;
+    }
+    const side = sideForStep(step, run);
+    $('#labSelectedTime').textContent = `${step.bar.time} IST`;
+    $('#labSelectedDecision').textContent = `${side.toUpperCase()} decision: ${stateText(step, side)}`;
+    $('#labSelectedReason').textContent = step.explain?.[side]?.text || '—';
+    $('#labSelectedMeasured').textContent = `Evidence: ${step.explain?.[side]?.measured || '—'}`;
+    $('#labSelectedCode').textContent = `Code: nifty_three_phase.py · ${step.explain?.[side]?.code || '—'}`;
+  }
+  function updateScrubProgress(run) {
+    const scrub = $('#labScrub');
+    const pct = run && run.steps.length > 1 ? (state.position / (run.steps.length - 1)) * 100 : 0;
+    scrub.style.setProperty('--lab-progress', `${pct}%`);
+  }
   function renderRun() {
     const run = state.run;
     ['labPrev', 'labPlay', 'labNext', 'labScrub'].forEach((id) => { $(`#${id}`).disabled = !run; });
     $('#labReviewJump').disabled = !run || state.dirty;
     $('.lab-analysis-grid').classList.toggle('is-preview', !run);
     $('.lab-side-grid').hidden = !run;
-    $('#labReplayPanel').hidden = !run;
+    const verdictDisabled = !run || state.dirty;
+    ['#labConfirmSuggestion', '#labMarkIncorrect', '#labAddNote'].forEach((selector) => { $(selector).disabled = verdictDisabled; });
+    $('#labReplayToggle').disabled = !run;
+    if (!run) {
+      $('#labReplayPanel').hidden = true;
+      $('#labReplayToggle').setAttribute('aria-expanded', 'false');
+      $('#labConfirmSuggestion').textContent = 'Confirm Suggestion';
+    }
     updateReviewFields();
     $('#labCopyRequest').disabled = !$('#labChangeRequest').value;
     $('#labRunSummary').textContent = state.dirty && run ? 'Unsaved edits — playback still shows the last saved run.' : run ? `${run.actual_summary} · case revision ${run.case_revision} · your verdict decides if this is right` : "Run the case to hear the engine's answer.";
-    $('#labMatch').textContent = run ? (run.suggestion_matches ? 'Matches suggestion · not a verdict' : 'Differs from suggestion · not a verdict') : '—';
-    $('#labMatch').className = `lab-chip ${run && !run.suggestion_matches ? 'bad' : ''}`;
+    renderSetupTitle(run?.actual_summary || state.caseData?.title || '');
+    $('#labMatch').textContent = run ? (run.suggestion_matches ? 'Matches suggestion - not a verdict' : 'Differs from suggestion - not a verdict') : '—';
+    $('#labMatch').className = `lab-chip lab-match ${run ? (run.suggestion_matches ? 'good' : 'bad') : ''}`;
     $('#labScrub').max = run ? run.steps.length - 1 : 0;
     $('#labScrub').value = run ? state.position : 0;
-    $('#labPosition').textContent = run ? `${state.position + 1}/${run.steps.length}` : '—';
+    $('#labPosition').textContent = run ? `Step ${state.position + 1}/${run.steps.length}` : 'Step —';
+    updateScrubProgress(run);
     renderSignals();
     if (!run) {
       $('#labStepMeta').textContent = 'Run the case to see what the engine decided.';
@@ -1031,6 +1355,7 @@
       $('#labPeCard').hidden = side === 'CE';
       $('.lab-side-grid').classList.toggle('is-single', side !== 'BOTH');
       renderChart();
+      renderSelectedCandle(null, null);
       ['Ce', 'Pe'].forEach((side) => {
         $(`#lab${side}Card h3`).textContent = `${side.toUpperCase()} decision`;
         $(`#lab${side}State`).textContent = '—';
@@ -1052,7 +1377,11 @@
     $('.lab-side-grid').classList.toggle('is-single', run.case_snapshot.side !== 'BOTH');
     const step = run.steps[state.position];
     $('#labStepMeta').textContent = `Selected candle · ${step.bar.time} IST`;
-    renderSide('ce', step); renderSide('pe', step); renderChart();
+    renderSide('ce', step); renderSide('pe', step);
+    renderSelectedCandle(step, run);
+    const decisionSide = sideForStep(step, run);
+    $('#labConfirmSuggestion').textContent = `Confirm Suggestion: ${stateText(step, decisionSide)}`;
+    renderChart();
     renderCodeFocus();
     markGuideCurrent();
     if (state.comparison) { renderCompareCards(); syncCompareRows(); }
@@ -1184,7 +1513,9 @@
       state.playbackId = replayToken();
     }
     state.playing = true;
-    $('#labPlay').textContent = 'Pause';
+    const playButton = $('#labPlay');
+    playButton.setAttribute('aria-pressed', 'true');
+    playButton.setAttribute('aria-label', 'Pause replay');
     setReplayStatus('Starting timed replay…', 'playing');
     try { await refreshReplaySettings(); }
     catch (error) { stopPlay(); setReplayStatus(`Cannot check test switches: ${error.message}`, 'error'); return; }
@@ -1201,8 +1532,10 @@
     $('#labHistoryRows').innerHTML = items.length ? items.slice().reverse().map((item) => {
       const fixStatus = item.id === latestId ? fixLabel(selectedCase?.fix?.status || 'not_started') : '—';
       const stale = item.id === latestId && selectedCase?.fix?.stale ? ' · stale' : '';
+      const pairBlocked = item.id === state.run?.id || (state.run && Number(item.revision) !== Number(state.run.case_revision));
+      const pairTitle = item.id === state.run?.id ? 'This is the run being compared' : 'Only runs from the same case revision can be paired';
       return `<tr data-run="${escapeHtml(item.id)}" class="${item.id === state.run?.id ? 'is-current' : ''}">
-        <td>${escapeHtml(String(item.at).slice(0, 16).replace('T', ' '))}<small>r${item.revision} · ${escapeHtml(item.id)}</small><button type="button" class="btn btn-sm lab-baseline-pick" data-baseline="${escapeHtml(item.id)}">Use as baseline</button></td>
+        <td>${escapeHtml(String(item.at).slice(0, 16).replace('T', ' '))}<small>r${item.revision} · ${escapeHtml(item.id)}</small><button type="button" class="btn btn-sm lab-baseline-pick" data-baseline="${escapeHtml(item.id)}" ${pairBlocked ? 'disabled' : ''} title="${escapeHtml(pairTitle)}">Use as baseline</button></td>
         <td>${escapeHtml(item.actual_summary)}</td>
         <td>${item.suggestion_matches ? 'Match' : 'Difference'}</td>
         <td><span class="lab-chip ${verdictClass(item.verdict)}">${escapeHtml(verdictLabel(item.verdict))}</span></td>
@@ -1229,15 +1562,7 @@
   async function recordReview() {
     if (!state.run || !$('#labVerdict').value) return;
     const verdict = $('#labVerdict').value;
-    const structured = {
-      observed: $('#labObserved').value.trim(),
-      desired: $('#labDesired').value.trim(),
-      reason: $('#labReason').value.trim(),
-      comment_intent: $('#labCommentIntent').value.trim(),
-    };
-    const hasStructured = Object.values(structured).some(Boolean);
-    const body = { run_id: state.run.id, verdict, ...structured };
-    if (!hasStructured && $('#labView').value.trim()) body.view = $('#labView').value.trim();
+    const body = { run_id: state.run.id, verdict, view: $('#labView').value.trim() };
     const result = await api('/api/phase2-lab/reviews', 'POST', body);
     $('#labCopyRequest').disabled = false;
     const run = state.run;
@@ -1249,9 +1574,11 @@
     renderCaseTimeline(run.case_snapshot);
     renderFixControls();
     renderExpectations(state.caseData);
+    state.baselineId = result.review.run_id;
+    state.baselineManual = false;
     renderBaselineOptions();
     renderRun(); renderHistory();
-    show('Decision recorded for this run and revision. The coding-agent prompt now uses these fields.', 'success');
+    show('Decision recorded for this run and revision. The coding-agent prompt uses your reasoning.', 'success');
   }
   async function changeFixStatus(status) {
     if (!state.caseData?.last_review || !status || state.fixBusy) return;
@@ -1294,7 +1621,7 @@
     }));
     if (rows.length !== state.run.steps.length) { show('The expectation table does not match this run.', 'error'); return; }
     try {
-      const result = await api('/api/phase2-lab/expectations', 'POST', { case_id: state.caseData.id, revision: state.caseData.revision, run_id: state.run.id, note: $('#labExpectationNote').value.trim(), expectations: rows });
+      const result = await api('/api/phase2-lab/expectations', 'POST', { case_id: state.caseData.id, revision: state.caseData.revision, run_id: state.run.id, note: state.caseData.reviewed_expectation?.note || '', expectations: rows });
       state.caseData.reviewed_expectation = result.expectation;
       const item = state.cases.find((entry) => entry.id === state.caseData.id);
       if (item) item.reviewed_expectation = result.expectation;
@@ -1438,10 +1765,35 @@
     } catch (error) { show(error.message, 'error'); }
     finally { button.disabled = false; }
   }
+  function openVerdict(verdict = '', options = {}) {
+    if (!state.run) { show('Run the case before giving a verdict.', 'warn'); return; }
+    if (state.dirty) { show('Save the case edits before reviewing this run.', 'warn'); return; }
+    const panel = $('#labReviewSection');
+    panel.open = true;
+    if (verdict) $('#labVerdict').value = verdict;
+    const view = $('#labView');
+    if (verdict === 'correct' && !view.value.trim()) view.value = `Confirmed suggestion: ${state.run.actual_summary}.`;
+    updateReviewFields();
+    requestAnimationFrame(() => {
+      panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      if (options.focus) {
+        if (verdict === 'correct') $('#labSaveReview').focus();
+        else view.focus();
+      }
+    });
+  }
   function bind() {
     $('#labEditToggle').addEventListener('click', () => setEditorOpen($('#labEditorPanel').hidden));
     $('#labCodeToggle').addEventListener('click', () => setCodeOpen($('#labCodePanel').hidden));
     $('#labCodeClose').addEventListener('click', () => setCodeOpen(false));
+    $('#labCodeFullscreen').addEventListener('click', () => setCodeFullscreen(!$('#labCodePanel').classList.contains('is-fullscreen')));
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || $('#labCodePanel').hidden || !$('#labCodePanel').classList.contains('is-fullscreen')) return;
+      event.preventDefault();
+      setCodeFullscreen(false);
+      $('#labCodeFullscreen').focus();
+    });
+    window.addEventListener('hashchange', () => { if (!root.getClientRects().length) setCodeFullscreen(false); });
     $('#labCodeJump').addEventListener('click', () => jumpToCode());
     $('#labCodeOutline').addEventListener('change', (event) => { jumpToCode(event.target.value); event.target.value = ''; });
     document.querySelectorAll('#labCodeTabs [data-code-view]').forEach((button) => button.addEventListener('click', () => { if (button.dataset.codeView === 'diff' && !state.comparison) { show('Compare two runs first to see the source diff.', 'warn'); return; } setCodeView(button.dataset.codeView); }));
@@ -1525,13 +1877,47 @@
     $('#labSaveRun').addEventListener('click', () => run().catch((error) => show(error.message, 'error')));
     $('#labPrev').addEventListener('click', () => manualSeek(state.position - 1));
     $('#labNext').addEventListener('click', () => manualSeek(state.position + 1));
-    $('#labReviewJump').addEventListener('click', () => { $('#labReviewSection').open = true; $('#labReviewSection').scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+    $('#labReviewJump').addEventListener('click', () => openVerdict('', { focus: true }));
+    $('#labDisclaimerClose').addEventListener('click', () => { $('#labDisclaimer').hidden = true; });
+    $('#labConfirmSuggestion').addEventListener('click', () => openVerdict('correct'));
+    $('#labMarkIncorrect').addEventListener('click', () => openVerdict('change_requested', { focus: true }));
+    $('#labAddNote').addEventListener('click', () => openVerdict('', { focus: true }));
+    $('#labSpark').addEventListener('click', () => openVerdict('', { focus: true }));
+    $('#labVerdictBar').addEventListener('click', (event) => {
+      if (event.target.closest('button')) return;
+      const panel = $('#labReviewSection');
+      panel.open = !panel.open;
+    });
+    $('#labSendTest').addEventListener('click', (event) => {
+      const button = event.currentTarget;
+      if (button.dataset.send === '' || button.dataset.send === undefined) return;
+      sendTest(Number(button.dataset.send), button);
+    });
+    $('#labReplayToggle').addEventListener('click', (event) => {
+      if (!state.run) return;
+      const panel = $('#labReplayPanel');
+      const open = panel.hidden;
+      panel.hidden = !open;
+      event.currentTarget.setAttribute('aria-expanded', String(open));
+    });
+    document.addEventListener('keydown', (event) => {
+      if (!root.getClientRects().length || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (event.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (!state.run) return;
+      event.preventDefault();
+      manualSeek(state.position + (event.key === 'ArrowRight' ? 1 : -1));
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const panel = $('#labReviewSection');
+      if (panel?.open) panel.open = false;
+    });
     $('#labScrub').addEventListener('input', (event) => manualSeek(Number(event.target.value)));
     $('#labPlay').addEventListener('click', togglePlay);
     $('#labSaveReview').addEventListener('click', () => recordReview().catch((error) => show(error.message, 'error')));
     $('#labVerdict').addEventListener('change', updateReviewFields);
     $('#labView').addEventListener('input', updateReviewFields);
-    ['#labObserved', '#labReason', '#labDesired', '#labCommentIntent'].forEach((selector) => $(selector).addEventListener('input', updateReviewFields));
     $('#labSaveExpectations').addEventListener('click', () => saveExpectations());
     $('#labFixStatus').addEventListener('change', (event) => {
       const value = event.target.value;
@@ -1551,11 +1937,16 @@
     $('#labEngineRefresh').addEventListener('click', refreshEngine);
     $('#labCompareRun').addEventListener('click', loadComparison);
     $('#labCompareClose').addEventListener('click', () => { state.comparison = null; renderComparison(); setCodeView('full'); });
-    $('#labBaselineSelect').addEventListener('change', (event) => {
+    $('#labBaselineSelect').addEventListener('change', async (event) => {
       state.baselineId = event.target.value || null;
+      state.baselineManual = true;
       state.comparison = null;
       renderComparison();
+      renderBaselineOptions();
       $('#labCompareRun').disabled = !state.run || !state.baselineId || state.dirty;
+      // Selecting a baseline immediately shows its diff instead of waiting for
+      // a second click that users did not know they needed.
+      if (state.run && state.baselineId && !state.dirty) await loadComparison({ auto: true });
     });
     $('#labCompareRows').addEventListener('click', (event) => {
       const row = event.target.closest('[data-compare-index]');
@@ -1580,7 +1971,8 @@
         renderBaselineOptions();
         $('#labBaselineSelect').value = state.baselineId;
         renderComparison();
-        show('Baseline selected. Run or open the comparison run, then compare.', 'success');
+        if (state.run && state.baselineId && !state.dirty) await loadComparison({ auto: true });
+        else show('Baseline selected. Run this case, then compare.', 'warn');
         return;
       }
       const row = event.target.closest('[data-run]'); if (!row) return;

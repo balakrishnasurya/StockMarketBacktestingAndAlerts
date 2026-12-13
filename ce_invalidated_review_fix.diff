@@ -1,0 +1,217 @@
+diff --git a/nifty_three_phase.py b/nifty_three_phase.py
+index 60c2512..4fe388a 100644
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -279,9 +279,10 @@ class Nifty3PConfig:
+     # wick cross still triggers (CE and PE).
+     max_wait_trig: int = 0  # 0 = unlimited attempts until triggered/invalidated/EOD
+     inval_buf: float = 5.0
+-    # Phase 2 Lab case #5 (pe_reclaim, revised 2026-12-11) retires case #9's
+-    # 50-point buffer (case #9 re-review pending): before a pullback arms, a
+-    # close through the broken level invalidates the setup. Deprecated no-op.
++    # Phase 2 Lab cases #5 (pe_reclaim) and #9 (ce_invalidated), both revised
++    # 2026-12-11: pullback depth is not capped, and a close through the broken
++    # level invalidates the setup before a pullback arms (PE mirrored); the wick
++    # may pierce the level. Deprecated no-op, kept for older saved cases.
+     pre_arm_inval_buf: float = 50.0
+     # Fixed risk plan (Lab cases 15/16 `6b828d493ecb`/`b4ac290657d9`, reviewed
+     # 2026-12-09): enter at the crossing price, stop 30 points against the
+@@ -1634,9 +1635,9 @@ def simulate_patterns(
+                         "level": _finite_or_none(ce_level),
+                         "price": float(bar_high),
+                     }
+-                # Phase 2 Lab case #5 (pe_reclaim, revised 2026-12-11; case #9
+-                # re-review pending): a close through the broken level
+-                # invalidates the setup; the wick may pierce the level.
++                # Phase 2 Lab case #9 (ce_invalidated, revised 2026-12-11): a
++                # close through the broken level invalidates the CE idea at that
++                # candle; the wick may pierce the level but the close may not.
+                 elif bar_close < ce_level:
+                     ce_event = {
+                         "kind": "invalidated",
+@@ -1754,9 +1755,9 @@ def simulate_patterns(
+                         "level": _finite_or_none(pe_level),
+                         "price": float(bar_low),
+                     }
+-                # Phase 2 Lab case #5 (pe_reclaim, revised 2026-12-11; case #9
+-                # re-review pending): a close through the broken level
+-                # invalidates the setup; the wick may pierce the level.
++                # Phase 2 Lab case #9 (ce_invalidated, revised 2026-12-11; PE
++                # mirror): a close through the broken level invalidates the idea
++                # at that candle; the wick may pierce the level.
+                 elif bar_close > pe_level:
+                     pe_event = {
+                         "kind": "invalidated",
+
+diff --git a/services/phase2_lab.py b/services/phase2_lab.py
+index 183649c..fa90bbd 100644
+--- a/services/phase2_lab.py
++++ b/services/phase2_lab.py
+@@ -69,8 +69,9 @@ PARAMETERS = {
+ # these older settings no longer gate arming. They stay accepted (and are kept
+ # in a saved case's settings) so revision-1 fixtures still validate and pair
+ # with their baseline runs; they are no longer offered in the Lab settings UI.
+-# Phase 2 Lab case #5 (pe_reclaim, revised 2026-12-11): pullback depth is no
+-# longer capped and a close through the broken level invalidates before arming,
++# Phase 2 Lab cases #5 (pe_reclaim) and #9 (ce_invalidated), both revised
++# 2026-12-11: pullback depth is no longer capped and a close through the broken
++# level invalidates before arming (#9 accepted the close-through invalidation),
+ # so pb_tol and pre_arm_inval_buf are no longer rule inputs either. They stay
+ # accepted for the same revision-1 compatibility reason.
+ LEGACY_PARAMETERS = {"require_retest", "retest_dist", "pb_tol", "pre_arm_inval_buf"}
+@@ -379,7 +380,7 @@ STARTERS = [
+     _starter("ce_retest", "CE: required retest is missed", "A red pullback stays above the level (low 102 against 100). Should it still arm the CE setup?", "pullback", "CE", BASE_CE[:2] + [(103.5, 105, 102.0, 102.5)], ce={1: "breakout", 2: "armed"}, settings={"require_retest": True, "retest_dist": 1.0}),
+     _starter("ce_rearm", "CE: lower pullback high", "Should a second lower-high red pullback update the trigger line before the green trigger?", "pullback", "CE", BASE_CE[:3] + [(101.5, 102.5, 100.8, 101.2), (101.2, 104.6, 101, 104.2)], ce={1: "breakout", 2: "armed", 3: "armed", 4: "trigger"}),
+     _starter("ce_expiry", "CE: pullback never arrives", "Should a breakout expire after the configured pullback wait?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 105, 103, 104), (104, 106, 103.5, 105)], ce={1: "breakout", 3: "expired"}, settings={"max_wait_pb": 1}),
+-    _starter("ce_invalidated", "CE: failed breakout", "The 09:25 candle closes 50 points below the broken level. Does the close invalidate the idea, or is a 50-point buffer allowed?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 104, 49, 50)], ce={1: "breakout", 2: "invalidated"}),
++    _starter("ce_invalidated", "CE: failed breakout", "The 09:25 candle closes 50 points below the broken level. Does the close invalidate the CE idea?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 104, 49, 50)], ce={1: "breakout", 2: "invalidated"}),
+     _starter("ce_exact_buffer", "CE: break above the pullback high", "Should the CE call be valid as soon as price breaks above the pullback candle's high?", "trigger", "CE", BASE_CE[:3] + [(101.5, 105.0, 101.2, 105.0)], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+     _starter("ce_outside_session", "CE: late-session trigger", "Should a 15:05 IST trigger fire inside the extended 09:20–15:15 session?", "session", "CE", BASE_CE, ce={1: "breakout", 2: "armed", 3: "trigger"}, start="2026-11-16 14:50"),
+     _starter("ce_two_levels", "CE: two crossed levels", "When one candle closes beyond two levels, should the higher eligible level be selected?", "multi_level", "CE", [(99, 100, 98, 99.5), (99.5, 110, 99, 109), (109, 109.5, 104, 105), (105, 111.6, 104.5, 111.5)], levels=[100, 105], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+
+diff --git a/static/phase2_lab.js b/static/phase2_lab.js
+index 9b1a6a7..cd30100 100644
+--- a/static/phase2_lab.js
++++ b/static/phase2_lab.js
+@@ -148,7 +148,7 @@
+       ce_invalidated: () => ({
+         tester: `After the ${at(1)} breakout, the ${at(2)} candle closes at ${num(bar(2).close)}, far below ${level}. Is the CE idea already invalid?`,
+         assumption: `Before a pullback arms, a close through ${level} invalidates the setup; the wick may pierce the level but the close may not cross it.`,
+-        challenge: 'Does this close cancel the CE idea immediately, or should the setup wait for a deeper close?',
++        challenge: 'This close cancels the CE idea immediately — no deeper close is required (case #9 revised 2026-12-11).',
+       }),
+       ce_exact_buffer: () => ({
+         tester: `At ${at(3)} the high reaches ${num(bar(3).high)}, above the ${num(bar(2).high)} pullback high. Should the CE call fire with no +1 trigger buffer?`,
+
+diff --git a/tests/test_nifty_three_phase.py b/tests/test_nifty_three_phase.py
+index 3b3f678..e360aa5 100644
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -37,9 +37,10 @@ from config import IST
+ # broken level invalidates the setup (CE mirrored); case 6 (ce_retest) removed
+ # the pullback retest gate (require_retest/retest_dist); case 7 (ce_rearm)
+ # accepted the existing re-arm rule; case 8 (ce_expiry) accepted the existing
+-# pullback-wait expiry; case 9 (ce_invalidated) exercised the retired 50-point
+-# pre-arm buffer (re-review pending); case 10 (ce_exact_buffer) confirmed the
+-# wick above the pullback high triggers with no +1 buffer; case 11
++# pullback-wait expiry; case 9 (ce_invalidated) revised 2026-12-11: a close
++# through the broken level invalidates (accepted; PE mirrored); case 10
++# (ce_exact_buffer) confirmed the wick above the pullback high triggers with no
++# +1 buffer; case 11
+ # (ce_outside_session) extended the active session to 09:20–15:15 IST; case 12
+ # (ce_two_levels) accepted the highest crossed CE level; case 13 (ce_cooldown)
+ # kept the 5-bar per-level cooldown; case 14 (pe_other_level_cooldown) confirmed
+@@ -774,10 +775,9 @@ def test_ce_expiry_review_case_expires_after_the_pullback_wait():
+ def test_ce_invalidated_review_case_invalidates_on_a_close_through_the_level():
+     """Lab case #9 (ce_invalidated): a close through 100 invalidates at 09:25.
+ 
+-    The retired 50-point pre-arm buffer is a no-op now (case #9 re-review
+-    pending): a close 50 points below the level invalidates, and so does a
+-    close 0.01 below it. A wick-only pierce with the close back at the level
+-    does not invalidate.
++    Case #9 was re-reviewed on 2026-12-11 and accepted this close rule: a close
++    50 points below the level invalidates, and so does a close 0.01 below it.
++    A wick-only pierce with the close back at the level does not invalidate.
+     """
+     rows = [
+         (99.0, 100.0, 98.0, 99.5),
+
+diff --git a/tests/test_phase2_lab.py b/tests/test_phase2_lab.py
+index 052eb61..e7b1195 100644
+--- a/tests/test_phase2_lab.py
++++ b/tests/test_phase2_lab.py
+@@ -15,9 +15,10 @@ from services import phase2_lab as lab
+ # unrestricted, but a close through the broken level invalidates the setup
+ # (CE mirrored); case 6 (ce_retest) removed the pullback retest gate; cases 7
+ # (ce_rearm) and 8 (ce_expiry) were accepted as correct; case 9 (ce_invalidated)
+-# exercised the retired 50-point pre-arm buffer (re-review pending); case 10
+-# (ce_exact_buffer) confirmed the wick above the pullback high triggers with no
+-# +1 buffer; case 11 (ce_outside_session) extended the active session to
++# revised 2026-12-11: a close through the broken level invalidates (accepted;
++# PE mirrored); case 10 (ce_exact_buffer) confirmed the wick above the pullback
++# high triggers with no +1 buffer; case 11 (ce_outside_session) extended the
++# active session to
+ # 09:20–15:15 IST; case 12 (ce_two_levels) accepted the highest crossed CE
+ # level; case 13 (ce_cooldown) kept the 5-bar per-level cooldown; case 14
+ # (pe_other_level_cooldown) confirmed one level's cooldown does not block
+
+diff --git a/README.md b/README.md
+index 69f84e5..2d01e8a 100644
+--- a/README.md
++++ b/README.md
+@@ -564,8 +564,10 @@ pullback candle's high, with **no +1 trigger buffer**.
+ **Invalidation update (Dec 2026; case #5 revision):** before a pullback arms, a
+ candle that **closes through** the broken level invalidates the setup; the wick
+ may pierce the level. `pre_arm_inval_buf` is retired as a rule input (kept only
+-as a deprecated no-op for older saved Lab cases). After a pullback arms, the
+-original `inval_buf = 5` still governs pullback-low/high invalidation.
++as a deprecated no-op for older saved Lab cases). Case #9 (`ce_invalidated`) was
++re-reviewed on 2026-12-11 and accepted: the idea is invalid at 09:25 because it
++closed below 100 (No call; PE mirrored). After a pullback arms, the original
++`inval_buf = 5` still governs pullback-low/high invalidation.
+ 
+ **Session update (Dec 2026):** the Phase 2 Lab case #11 (`ce_outside_session`)
+ review extended the default active session from `0920-1500` to
+
+diff --git a/docs/NIFTY_3PHASE_TESTING_PLAN.md b/docs/NIFTY_3PHASE_TESTING_PLAN.md
+index 38ae9c3..ef4ef7b 100644
+--- a/docs/NIFTY_3PHASE_TESTING_PLAN.md
++++ b/docs/NIFTY_3PHASE_TESTING_PLAN.md
+@@ -176,13 +176,14 @@ arms CE, and the PE mirror accepts a shallow green pullback below the level.
+ The legacy `require_retest` / `retest_dist` settings are retained only so older
+ Lab case fixtures still validate; they no longer gate arming.
+ 
+-**Pre-arm invalidation rule (Dec 2026; revised by case #5):** before a pullback
+-arms, a candle that **closes through** the broken level invalidates the setup
+-(PE mirrored); the wick may pierce the level. The old 50-point buffer
++**Pre-arm invalidation rule (Dec 2026; revised by cases #5 and #9):** before a
++pullback arms, a candle that **closes through** the broken level invalidates the
++setup (PE mirrored); the wick may pierce the level. The old 50-point buffer
+ (`preArmInvalBuf`) is retired as a rule input and kept only as a deprecated
+-no-op for older saved Lab cases; case #9's re-review is pending. After the
+-pullback arms, the original `invalBuf = 5` still governs invalidation below the
+-pullback low / above the pullback high.
++no-op for older saved Lab cases. Case #9 was re-reviewed on 2026-12-11 and
++accepted this close rule: the idea is invalid at 09:25 because it closed below
++100. After the pullback arms, the original `invalBuf = 5` still governs
++invalidation below the pullback low / above the pullback high.
+ 
+ Additional cases to add when the strategy changes:
+ 
+
+diff --git a/docs/LAB_CASE_TRACEABILITY.md b/docs/LAB_CASE_TRACEABILITY.md
+index 2ca35a2..920016b 100644
+--- a/docs/LAB_CASE_TRACEABILITY.md
++++ b/docs/LAB_CASE_TRACEABILITY.md
+@@ -13,7 +13,7 @@ can trace a condition or regression test back to its originating review.
+ | **6** | `ce_retest` | 1 | CE: required retest is missed | `change_requested`, 2026-12-06, review `56d380cca29548ce` | `fcc68bf221df4b3d` (No call) | `35dbc383216e4426` (arms CE at 09:25; no call) — compared with the baseline |
+ | **7** | `ce_rearm` | 1 | CE: lower pullback high | `correct`, 2026-12-06, review `b774ffb3586b44bf` | `13eef0a31d6a43a3` (CE trigger at 09:35) | `1a821d68743641a7` (CE trigger at 09:35; accepted unchanged) |
+ | **8** | `ce_expiry` | 1 | CE: pullback never arrives | `correct`, 2026-12-06, review `eaed185f9d974656` | `53d83733fa874cf3` (No call) | — (rerun pending) |
+-| **9** | `ce_invalidated` | 1 | CE: failed breakout | `change_requested`, 2026-12-08, review `fa070bcb4a91421f` | `5f91760e4d1c4d5d` (invalidated at 09:25; No call) | `6e5975fa67784c82` (pre-revision: no invalidation at exactly −50; No call) — **stale; case #5 close rule retired the buffer, re-review pending** |
++| **9** | `ce_invalidated` | 1 | CE: failed breakout | `correct`, 2026-12-11, review `2e8bf35f12f541a4` | `44877204812a49bd` (No call; invalidated at 09:25) | `619930942d874a4f` (No call; invalidated at 09:25) — comment-only revision, behavior unchanged |
+ | **10** | `ce_exact_buffer` | 1 | CE: break above the pullback high | `change_requested`, 2026-12-08, review `75ea468d228f467d` | `cfa0a69c4c22454f` (No call) | `9ce25080138548c2` (CE trigger at 09:30) — compared with the baseline |
+ | **11** | `ce_outside_session` | 1 | CE: late-session trigger | `change_requested`, 2026-12-08, review `bce69f4cee214315` | `e272106e146948a1` (No call) | — (rerun pending) |
+ | **12** | `ce_two_levels` | 1 | CE: two crossed levels | `correct`, 2026-12-08, review `108c463b820c4543` | `4988d83e8d9a4cc3` (CE trigger at 09:30) | — (rerun pending) |
+@@ -59,9 +59,10 @@ Review wording:
+   qualifying pullback expires after `max_wait_pb` bars and makes no call
+   (no code change; comment and regression test only).
+ - Case 9 originally asked for the pre-arm invalidation buffer to rise from 5 to
+-  at least 50 points. The case #5 revision retires that buffer: a close through
+-  the broken level now invalidates before arming (PE mirrored). Case 9's
+-  re-review is pending.
++  at least 50 points. It was re-reviewed on 2026-12-11 and accepted the close
++  rule: the idea is invalid at 09:25 because it closed below 100; a close
++  through the broken level invalidates before arming (PE mirrored). Comment and
++  documentation only; behavior unchanged.
+ - Case 10 asked for no +1 trigger buffer: the CE call should be valid as soon
+   as price breaks above the pullback candle's high. That rule was already in
+   effect from the cases 15/16 decision (`trig_buf = 0`, wick trigger); the
+@@ -120,7 +121,7 @@ Review wording:
+ | Accepted CE expiry behavior (no code change): a breakout expires after `max_wait_pb` bars without a qualifying pullback | 8 (CE only; PE mirror untouched and not reviewed) | CE state-1 `wait_pullback` branch in `simulate_patterns`; a case-numbered comment only | `test_ce_expiry_review_case_expires_after_the_pullback_wait`; `test_ce_expiry_case_expires_after_the_pullback_wait` (Lab) |
+ | Accepted delayed trigger (no code change): with `max_wait_trig = 0` the first post-pullback candle may not cross, and a later wick cross still triggers | 24 (CE) and 25 (PE mirror) | `Nifty3PConfig.max_wait_trig = 0`; `ce_in_trig_window` / `pe_in_trig_window` in `simulate_patterns`; a case-numbered comment only | `test_ce_trigger_edge_case_late_cross_triggers_with_unlimited_wait`, `test_pe_trigger_edge_case_late_cross_triggers_with_unlimited_wait`; `test_edge_ce_trigger_late_case_triggers_on_the_next_cross`, `test_edge_pe_trigger_late_case_triggers_on_the_next_cross` (Lab) |
+ | Accepted trigger strictness (no code change): a wick that only equals the pullback high/low is not a trigger — it must move strictly beyond | 26 (PE reviewed; CE mirrors the strict-greater-than check) | CE/PE trigger blocks in `simulate_patterns` (`wick_break = bar_high > trigger_level` / `bar_low < trigger_level`); a case-numbered comment only | `test_pe_trigger_edge_case_exact_touch_does_not_trigger`; `test_edge_pe_trigger_touch_case_does_not_trigger` (Lab) |
+-| Pre-arm invalidation: any close through the broken level invalidates; the 50-point buffer is retired (case #9 re-review pending) | 9 (CE reviewed; PE mirrored; buffer retired by case #5) | CE/PE state-1 invalidation branches in `simulate_patterns`; `Nifty3PConfig.pre_arm_inval_buf` deprecated; Lab anchors and settings | `test_ce_invalidated_review_case_invalidates_on_a_close_through_the_level`, `test_breakout_invalidation`; `test_ce_invalidated_case_invalidates_at_the_close` (Lab) |
++| Pre-arm invalidation: any close through the broken level invalidates; the 50-point buffer is retired (case #9 revised 2026-12-11: correct) | 9 (CE reviewed; PE mirrored; buffer retired by case #5) | CE/PE state-1 invalidation branches in `simulate_patterns`; `Nifty3PConfig.pre_arm_inval_buf` deprecated; Lab anchors and settings | `test_ce_invalidated_review_case_invalidates_on_a_close_through_the_level`, `test_breakout_invalidation`; `test_ce_invalidated_case_invalidates_at_the_close` (Lab) |
+ | Wick above the pullback high triggers with **no +1 buffer** (already in effect from cases 15/16; case 10 confirmed it and the starter fixture was restored to the reviewed one) | 10 (CE reviewed; PE mirror already covered by case 16) | `Nifty3PConfig.trig_buf = 0.0`; `wick_break = bar_high > trigger_level` in the CE trigger block; Lab starter case #10 bars/expectation | `test_ce_exact_buffer_review_case_triggers_above_the_pullback_high`; `test_ce_exact_buffer_case_triggers_above_the_pullback_high` (Lab) |
+ | Active session extended to 09:20–15:15 IST (`trade_session` 0920-1500 → 0920-1515); a 15:05 trigger fires, 15:15 stays outside | 11 (CE reviewed; PE mirrors the same window) | `Nifty3PConfig.trade_session`; trigger `session_ok` gate in `simulate_patterns`; Lab starter case #11 expectation | `test_ce_outside_session_review_case_triggers_inside_the_extended_window`; `test_ce_outside_session_case_triggers_inside_the_extended_window` (Lab) |
+ | Accepted CE multi-level selection (no code change): one candle closing beyond several eligible levels arms the highest level | 12 (CE only; the PE mirror selects the lowest level and was not reviewed) | `_find_break_up` selection in `simulate_patterns`; a case-numbered comment only | `test_ce_two_levels_review_case_selects_the_highest_level`; `test_ce_two_levels_case_selects_the_highest_level` (Lab) |

@@ -1,0 +1,507 @@
+diff --git a/nifty_three_phase.py b/nifty_three_phase.py
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -254,6 +254,10 @@
+     # reclaim up to 50 points above the broken level and still arm; the CE
+     # pullback mirrors the same limit below its level.
+     pb_tol: float = 50.0  # max pullback reclaim beyond the level (wick and close)
++    # Phase 2 Lab case #6 (ce_retest): a tight retest distance is not required —
++    # a shallow red pullback above the broken level still arms CE (PE mirrored).
++    # These two fields are deprecated no-ops, kept so older saved cases and
++    # callers can still pass them; arming no longer depends on a pullback retest.
+     require_retest: bool = False
+     retest_dist: float = 15.0
+     trig_buf: float = 0.0  # Lab cases 15/16: trigger is the pullback high/low itself
+@@ -1579,19 +1583,17 @@
+                     and bar_low >= ce_level - float(cfg.pb_tol)
+                     and bar_close >= ce_level - pb_close_tol
+                 ):
+-                    if (
+-                        not cfg.require_retest
+-                        or bar_low <= ce_level + float(cfg.retest_dist)
+-                    ):
+-                        ce_state = 2
+-                        ce_pb_high = bar_high
+-                        ce_pb_low = bar_low
+-                        ce_pb_bar = i
+-                        ce_event = {
+-                            "kind": "armed",
+-                            "level": _finite_or_none(ce_level),
+-                            "price": float(bar_high),
+-                        }
++                    # Phase 2 Lab case #6 (ce_retest): a tight retest distance is
++                    # not required; a shallow red pullback above the level arms.
++                    ce_state = 2
++                    ce_pb_high = bar_high
++                    ce_pb_low = bar_low
++                    ce_pb_bar = i
++                    ce_event = {
++                        "kind": "armed",
++                        "level": _finite_or_none(ce_level),
++                        "price": float(bar_high),
++                    }
+                 elif bar_close < ce_level - float(cfg.inval_buf):
+                     ce_event = {
+                         "kind": "invalidated",
+@@ -1694,19 +1696,17 @@
+                     and bar_high <= pe_level + float(cfg.pb_tol)
+                     and bar_close <= pe_level + pb_close_tol
+                 ):
+-                    if (
+-                        not cfg.require_retest
+-                        or bar_high >= pe_level - float(cfg.retest_dist)
+-                    ):
+-                        pe_state = 2
+-                        pe_pb_high = bar_high
+-                        pe_pb_low = bar_low
+-                        pe_pb_bar = i
+-                        pe_event = {
+-                            "kind": "armed",
+-                            "level": _finite_or_none(pe_level),
+-                            "price": float(bar_low),
+-                        }
++                    # Phase 2 Lab case #6 (ce_retest): PE mirror — a shallow green
++                    # pullback below the level arms without a tight retest.
++                    pe_state = 2
++                    pe_pb_high = bar_high
++                    pe_pb_low = bar_low
++                    pe_pb_bar = i
++                    pe_event = {
++                        "kind": "armed",
++                        "level": _finite_or_none(pe_level),
++                        "price": float(bar_low),
++                    }
+                 elif bar_close > pe_level + float(cfg.inval_buf):
+                     pe_event = {
+                         "kind": "invalidated",
+
+diff --git a/services/phase2_lab.py b/services/phase2_lab.py
+--- a/services/phase2_lab.py
++++ b/services/phase2_lab.py
+@@ -42,7 +42,7 @@
+ VERDICTS = {"correct", "change_requested", "needs_evidence"}
+ RULES = {
+     "breakout": ("Breakout across a manual level", "_find_break_up / _find_break_down"),
+-    "pullback": ("Pullback shape, reclaim tolerance, and retest", "simulate_patterns · state 1"),
++    "pullback": ("Pullback shape and reclaim tolerance", "simulate_patterns · state 1"),
+     "trigger": ("Break of the pullback candle", "simulate_patterns · trigger blocks"),
+     "invalidation": ("Setup invalidation and expiry", "simulate_patterns · state transitions"),
+     "cooldown": ("Per-level cooldown after a signal", "_eligible_levels / simulate_patterns"),
+@@ -51,7 +51,7 @@
+ }
+ CODE_CHECK_LABELS = {
+     "breakout": {"direction": "Check candle direction and body", "cross": "Close must cross the buffered level", "select": "Choose the eligible crossed level"},
+-    "pullback": {"shape": "Check the pullback candle color", "tolerance": "Keep the pullback inside the reclaim tolerance", "retest": "Require a retest close enough to the level", "rearm": "Replace the armed pullback with a lower or higher one"},
++    "pullback": {"shape": "Check the pullback candle color", "tolerance": "Keep the pullback inside the reclaim tolerance", "rearm": "Replace the armed pullback with a lower or higher one"},
+     "trigger": {"wick": "Check whether the wick crossed the line", "entry": "Enter at the crossing price", "stop": "Fixed 30-point stop", "target": "Fixed 45-point target (1.5R)", "color": "Apply the trigger candle color filter", "session": "Allow a call only inside the session", "risk": "Require the minimum risk distance", "oi": "Evaluate the OI gate"},
+     "invalidation": {"wait_pullback": "Expire after the pullback wait", "before_arm": "Invalidate before a pullback arms", "after_arm": "Invalidate an armed setup", "wait_trigger": "Expire after the trigger wait"},
+     "cooldown": {"eligible": "Exclude a level still on cooldown", "mark": "Start cooldown after a confirmed call", "scan": "Scan only eligible levels"},
+@@ -59,11 +59,16 @@
+     "multi_level": {"select": "Select one crossed level"},
+ }
+ PARAMETERS = {
+-    "brk_buf", "max_break_dist", "min_break_body", "pb_tol", "require_retest",
+-    "retest_dist", "require_green_trig", "require_red_trig",
++    "brk_buf", "max_break_dist", "min_break_body", "pb_tol",
++    "require_green_trig", "require_red_trig",
+     "max_wait_pb", "max_wait_trig", "inval_buf", "cooldown_bars", "min_risk_pts",
+     "trade_session",
+ }
++# Phase 2 Lab case #6 (ce_retest): a tight pullback retest is not required, so
++# these older settings no longer gate arming. They stay accepted (and are kept
++# in a saved case's settings) so revision-1 fixtures still validate and pair
++# with their baseline runs; they are no longer offered in the Lab settings UI.
++LEGACY_PARAMETERS = {"require_retest", "retest_dist"}
+ BOOL_PARAMETERS = {"require_retest", "require_green_trig", "require_red_trig"}
+ INT_PARAMETERS = {"max_wait_pb", "max_wait_trig", "cooldown_bars"}
+ FIX_STATUSES = {
+@@ -361,7 +366,7 @@
+     _starter("ce_wick", "CE: wick without close", "If the wick breaks the pullback high but the close returns below it, should a bar-close call wait?", "trigger", "CE", BASE_CE[:3] + [(101.5, 105.6, 101.2, 104.0)], ce={1: "breakout", 2: "armed", 3: "trigger"}),
+     _starter("pe_wick", "PE: wick without close", "If the wick breaks the pullback low but the close returns above it, should a bar-close call wait?", "trigger", "PE", BASE_PE[:3] + [(98.5, 98.8, 94.6, 96.0)], pe={1: "breakout", 2: "armed", 3: "trigger"}),
+     _starter("pe_reclaim", "PE: pullback reclaims the level", "Can a green pullback close above the broken level while remaining inside the 50-point reclaim tolerance?", "pullback", "PE", BASE_PE[:2] + [(96.5, 109, 96.2, 108.5), (108.5, 108.8, 92.5, 93.0)], pe={1: "breakout", 2: "armed", 3: "trigger"}),
+-    _starter("ce_retest", "CE: required retest is missed", "When retest is required, should a red candle that stays too far above the level leave the setup waiting?", "pullback", "CE", BASE_CE[:2] + [(103.5, 105, 102.0, 102.5)], ce={1: "breakout"}, settings={"require_retest": True, "retest_dist": 1.0}),
++    _starter("ce_retest", "CE: required retest is missed", "A red pullback stays above the level (low 102 against 100). Should it still arm the CE setup?", "pullback", "CE", BASE_CE[:2] + [(103.5, 105, 102.0, 102.5)], ce={1: "breakout", 2: "armed"}, settings={"require_retest": True, "retest_dist": 1.0}),
+     _starter("ce_rearm", "CE: lower pullback high", "Should a second lower-high red pullback update the trigger line before the green trigger?", "pullback", "CE", BASE_CE[:3] + [(101.5, 102.5, 100.8, 101.2), (101.2, 104.6, 101, 104.2)], ce={1: "breakout", 2: "armed", 3: "armed", 4: "trigger"}),
+     _starter("ce_expiry", "CE: pullback never arrives", "Should a breakout expire after the configured pullback wait?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 105, 103, 104), (104, 106, 103.5, 105)], ce={1: "breakout", 3: "expired"}, settings={"max_wait_pb": 1}),
+     _starter("ce_invalidated", "CE: failed breakout", "Should a close far below the broken level invalidate the setup?", "invalidation", "CE", BASE_CE[:2] + [(103.5, 104, 49, 50)], ce={1: "breakout", 2: "invalidated"}),
+@@ -665,8 +670,8 @@
+             "PE": {"direction": anchor(definitions["_find_break_down"], "if close >= open_"), "cross": anchor(definitions["_find_break_down"], "and close < level - float(cfg.brk_buf)"), "select": anchor(definitions["_find_break_down"], "if best is None or level < best:")},
+         },
+         "pullback": {
+-            "CE": {"shape": anchor(ce_pullback, "bar_close < bar_open"), "tolerance": anchor(ce_pullback, "and bar_low >= ce_level - float(cfg.pb_tol)"), "retest": anchor(ce_pullback, "or bar_low <= ce_level + float(cfg.retest_dist)"), "rearm": anchor(ce_armed, "and bar_high <= ce_pb_high")},
+-            "PE": {"shape": anchor(pe_pullback, "bar_close > bar_open"), "tolerance": anchor(pe_pullback, "and bar_high <= pe_level + float(cfg.pb_tol)"), "retest": anchor(pe_pullback, "or bar_high >= pe_level - float(cfg.retest_dist)"), "rearm": anchor(pe_armed, "and bar_low >= pe_pb_low")},
++            "CE": {"shape": anchor(ce_pullback, "bar_close < bar_open"), "tolerance": anchor(ce_pullback, "and bar_low >= ce_level - float(cfg.pb_tol)"), "rearm": anchor(ce_armed, "and bar_high <= ce_pb_high")},
++            "PE": {"shape": anchor(pe_pullback, "bar_close > bar_open"), "tolerance": anchor(pe_pullback, "and bar_high <= pe_level + float(cfg.pb_tol)"), "rearm": anchor(pe_armed, "and bar_low >= pe_pb_low")},
+         },
+         "trigger": {
+             "CE": {"wick": anchor(ce_trigger, "wick_break = bar_high > trigger_level"), "entry": anchor(ce_trigger, "entry = trigger_level"), "stop": anchor(ce_trigger, "stop = entry - risk"), "target": anchor(ce_trigger, "target=float(entry + float(cfg.rr_target) * risk)"), "color": anchor(ce_trigger, "trig = trig and bar_close > bar_open"), "session": anchor(ce_trigger, "if trig and session_ok and cfg.enable_ce:"), "risk": anchor(ce_trigger, "if risk >= float(cfg.min_risk_pts):"), "oi": anchor(ce_trigger, "oi = evaluate_oi_gate(CE,")},
+@@ -745,8 +750,6 @@
+             plan.insert(0, ("breakout", "direction", at("breakout")))
+         elif rule == "trigger":
+             plan.append(("pullback", "tolerance", at("armed")))
+-            if case["settings"].get("require_retest"):
+-                plan.append(("pullback", "retest", at("armed")))
+             has_trigger = any("trigger" in str(bar.get(expected_key) or "").split(",") for bar in bars)
+             trigger_time = at("trigger") if has_trigger else bars[-1]["time"]
+             wick_expected = any("wick" in str(bar.get(expected_key) or "").split(",") for bar in bars)
+@@ -756,8 +759,6 @@
+             plan.append(("trigger", "target", trigger_time))
+         elif rule == "pullback":
+             plan.append(("pullback", "tolerance", at("armed")))
+-            if case["settings"].get("require_retest"):
+-                plan.append(("pullback", "retest", at("armed")))
+             if sum("armed" in str(bar.get(expected_key) or "").split(",") for bar in bars) > 1:
+                 plan.append(("pullback", "rearm", at("armed", last=True)))
+         elif rule == "invalidation":
+@@ -835,7 +836,7 @@
+     if len(levels) != len(raw_levels):
+         raise LabError("Manual levels must be distinct.")
+     raw_settings = raw.get("settings") or {}
+-    if not isinstance(raw_settings, dict) or set(raw_settings) - PARAMETERS:
++    if not isinstance(raw_settings, dict) or set(raw_settings) - (PARAMETERS | LEGACY_PARAMETERS):
+         raise LabError("One or more Phase 2 settings are unknown.")
+     settings = {}
+     for key, value in raw_settings.items():
+@@ -946,13 +947,10 @@
+         measured = f"open {bar['open']:.2f}, close {bar['close']:.2f}; {'low' if side == 'CE' else 'high'} {bar['low' if side == 'CE' else 'high']:.2f}; level {level:.2f}; reclaim ±{cfg.pb_tol:g}"
+         correct_color = bar["close"] < bar["open"] if side == "CE" else bar["close"] > bar["open"]
+         inside_tol = (bar["low"] >= level - cfg.pb_tol and bar["close"] >= level - cfg.pb_tol) if side == "CE" else (bar["high"] <= level + cfg.pb_tol and bar["close"] <= level + cfg.pb_tol)
+-        retested = (bar["low"] <= level + cfg.retest_dist) if side == "CE" else (bar["high"] >= level - cfg.retest_dist)
+         if not correct_color:
+             reason = f"This is not a {color} pullback candle."
+         elif not inside_tol:
+             reason = f"The pullback exceeded the {cfg.pb_tol:g}-point reclaim tolerance."
+-        elif cfg.require_retest and not retested:
+-            reason = f"The pullback did not retest within {cfg.retest_dist:g} points of the level."
+         else:
+             reason = "Waiting for a qualifying pullback."
+         return {"text": reason, "measured": measured, "code": RULES["pullback"][1], "state": current}
+
+diff --git a/static/phase2_lab.js b/static/phase2_lab.js
+--- a/static/phase2_lab.js
++++ b/static/phase2_lab.js
+@@ -132,8 +132,8 @@
+       }),
+       ce_retest: () => ({
+         tester: `At ${at(2)} the red candle looks like a pullback, but its low is ${num(bar(2).low)} against the ${level} level. Should it arm CE?`,
+-        assumption: `Retest is required here: the low must come within ${num(setting('retest_dist'))} point(s) above the level. This candle stays farther away.`,
+-        challenge: 'Does your setup require that touch, or should a shallow pullback qualify?',
++        assumption: 'A pullback retest is not required: a shallow red candle that stays above the level still arms CE (Phase 2 Lab case #6).',
++        challenge: 'Does the shallow pullback qualify, even though it never comes back to the level?',
+       }),
+       ce_rearm: () => ({
+         tester: `At ${at(2)} a red pullback arms CE. At ${at(3)} another red candle makes a lower high (${num(bar(3).high)}). Should the trigger line move before ${at(4)}?`,
+@@ -182,15 +182,14 @@
+       const side = caseData.side || 'CE';
+       const buffer = num(caseData.settings?.brk_buf ?? state.defaults.brk_buf ?? 3);
+       const tolerance = num(caseData.settings?.pb_tol ?? state.defaults.pb_tol ?? 50);
+-      const distance = num(caseData.settings?.retest_dist ?? state.defaults.retest_dist ?? 15);
+       let assumption;
+       let challenge;
+       if (title.includes('breakout')) {
+         assumption = `The current ${side} breakout rule requires a directional close strictly ${side === 'CE' ? 'above' : 'below'} level ${num(caseData.levels?.[0])} ${side === 'CE' ? 'plus' : 'minus'} the ${buffer}-point buffer. A wick touch or cross alone is not a breakout; equality at the close is also excluded.`;
+         challenge = 'Should a forming-bar touch or wick cross start the setup, or should the completed candle close beyond the threshold? Where should equality fall?';
+       } else if (title.includes('retest')) {
+-        assumption = `The current ${side} pullback needs the right candle color and a wick inside the reclaim limit. With retest required at ${distance} point(s), an exact touch qualifies; a 0.01-point miss does not.`;
+-        challenge = 'Compare the exact-touch case with its 0.01-point miss. Is the retest boundary the one you would use live?';
++        assumption = `A tight ${side} pullback retest is not required (Phase 2 Lab case #6): a shallow pullback that stays inside the reclaim limit arms even when its wick misses the level by 0.01.`;
++        challenge = 'Both the exact-touch and the 0.01-point miss should arm. Compare them with your rule.';
+       } else if (title.includes('reclaim limit')) {
+         assumption = `The current ${side} pullback checks the wick as well as the close against the ${tolerance}-point reclaim limit. Touching that limit qualifies; going beyond it rejects the pullback even if the close returns inside.`;
+         challenge = 'Should the deepest wick decide pullback validity, or should a safe close be enough? Compare the exact-limit and just-beyond cases.';
+@@ -206,7 +205,7 @@
+     const focus = focusCandleIndex(caseData);
+     const assumptions = {
+       breakout: 'A directional close must cross an eligible manual level plus the breakout buffer.',
+-      pullback: 'The candle must have the required color and remain within the reclaim tolerance; a retest may also be required.',
++      pullback: 'The candle must have the required color and remain within the reclaim tolerance.',
+       trigger: `The wick must cross the pullback level, with the required candle color. Entry is the crossing price with the fixed 30-point stop and 45-point target.`,
+       invalidation: 'The setup expires after its wait limit or invalidates after a close past the failure threshold.',
+       session: 'Calls require the trigger candle to fall inside the configured trading session.',
+@@ -409,7 +408,6 @@
+     return { rule, side };
+   }
+   function codeAnchorKey(rule, side) {
+-    const caseData = state.run?.case_snapshot || state.draft || currentCase() || {};
+     const step = state.dirty ? null : state.run?.steps?.[state.position];
+     const prior = state.dirty ? null : state.run?.steps?.[state.position - 1];
+     const lower = side.toLowerCase();
+@@ -425,7 +423,6 @@
+     }
+     if (rule === 'pullback') {
+       if (event === 'armed' && priorState === 2) return 'rearm';
+-      if (reason.includes('retest') || (event === 'armed' && caseData.settings?.require_retest)) return 'retest';
+       if (reason.includes('not a red pullback') || reason.includes('not a green pullback')) return 'shape';
+       return 'tolerance';
+     }
+
+diff --git a/tests/test_nifty_three_phase.py b/tests/test_nifty_three_phase.py
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -32,7 +32,8 @@
+ # Lab-case traceability (see docs/LAB_CASE_TRACEABILITY.md): wick-trigger
+ # reviews are Lab cases 3 (CE) and 4 (PE); cases 15/16 fixed the crossing-price
+ # fill with the 30/45 plan and removed the Intrabar / Bar close choice; case 5
+-# (pe_reclaim) raised the pullback reclaim tolerance from 40 to 50 points.
++# (pe_reclaim) raised the pullback reclaim tolerance from 40 to 50 points; case
++# 6 (ce_retest) removed the pullback retest gate (require_retest/retest_dist).
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────────────────
+@@ -895,23 +896,62 @@
+     print("✅ test_cooldown_resets_on_a_new_session PASSED")
+ 
+ 
+-def test_require_retest():
+-    """A pullback that stays far above the level fails the retest filter."""
++def test_ce_retest_review_case_arms_without_a_tight_retest():
++    """Lab case #6 (ce_retest): a shallow pullback above the level still arms.
++
++    The reviewer confirmed the setup must arm even though the red pullback
++    never retests the level within the configured 1-point retest distance.
++    """
+     rows = [
+         (99.0, 100.0, 98.0, 99.5),
+-        (99.5, 104.0, 99.0, 103.5),
+-        (103.5, 104.0, 103.0, 103.2),  # low is 0.2 above level, outside default
+-        (103.2, 105.6, 103.0, 105.5),
++        (99.5, 104.0, 99.0, 103.5),    # 09:20 CE breakout above 100
++        (103.5, 105.0, 102.0, 102.5),  # 09:25 shallow red pullback, low 2 above level
+     ]
+     df = make_candles(rows)
+-    loose = n3.run_nifty_three_phase(df, base_config(require_retest=False))
+-    strict = n3.run_nifty_three_phase(
+-        df, base_config(require_retest=True, retest_dist=0.1)
+-    )
+-    assert len(loose.signals) == 1, loose.signals
+-    assert strict.signals == [], strict.signals
+-    print("✅ test_require_retest PASSED")
+-
++    reviewed = base_config(require_retest=True, retest_dist=1.0)
++    pattern = n3.simulate_patterns(df, reviewed, track_states=True)
++    assert [state.ce_event["kind"] for state in pattern.states[1:]] == ["breakout", "armed"]
++    assert pattern.states[2].ce_state == 2
++    assert pattern.states[2].ce_pb_low == 102.0
++
++    result = n3.run_nifty_three_phase(df, reviewed)
++    assert result.signals == [], result.signals  # no later trigger candle in the fixture
++
++    # The setting is a deprecated no-op: the same fixture behaves the same way
++    # with the retest requirement switched off.
++    plain = n3.run_nifty_three_phase(df, base_config(require_retest=False))
++    assert plain.signals == [], plain.signals
++
++
++def test_retest_setting_no_longer_gates_ce_or_pe_arming():
++    """Case #6 boundary: a shallow wick that misses the level by 2 points arms.
++
++    Before the review, ``require_retest=True`` with ``retest_dist=0.0``
++    rejected both of these pullbacks; shape and reclaim tolerance now decide.
++    """
++    ce_rows = [
++        (99.0, 100.0, 98.0, 99.5),
++        (99.5, 104.0, 99.0, 103.5),    # CE breakout above 100
++        (103.5, 104.0, 102.0, 102.5),  # red pullback low stays 2 points above level
++        (102.5, 104.5, 102.0, 104.2),  # green trigger above the pullback high
++    ]
++    pe_rows = [
++        (101.0, 102.0, 100.0, 100.5),
++        (100.5, 101.0, 96.0, 96.5),    # PE breakout below 100
++        (96.5, 98.0, 96.0, 97.5),      # green pullback high stays 2 points below level
++        (97.5, 97.6, 95.0, 95.1),      # red trigger below the pullback low
++    ]
++    strict = dict(require_retest=True, retest_dist=0.0)
++    ce = n3.run_nifty_three_phase(make_candles(ce_rows), base_config(**strict))
++    assert [(signal.side, signal.signal_idx) for signal in ce.signals] == [(n3.CE, 3)]
++    assert math.isclose(ce.signals[0].entry, 104.0)
++
++    pe = n3.run_nifty_three_phase(make_candles(pe_rows), base_config(**strict))
++    assert [(signal.side, signal.signal_idx) for signal in pe.signals] == [(n3.PE, 3)]
++    assert math.isclose(pe.signals[0].entry, 96.0)
++
++    assert n3.Nifty3PConfig().require_retest is False
++    print("✅ test_retest_setting_no_longer_gates_ce_or_pe_arming PASSED")
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────────────────
+@@ -1362,7 +1402,8 @@
+         test_oi_blocked_trigger_arms_no_cooldown,
+         test_min_risk_rejection_arms_no_cooldown,
+         test_cooldown_resets_on_a_new_session,
+-        test_require_retest,
++        test_ce_retest_review_case_arms_without_a_tight_retest,
++        test_retest_setting_no_longer_gates_ce_or_pe_arming,
+         test_same_bar_stop_wins,
+         test_gap_through_stop_fills_at_open,
+         test_square_off,
+
+diff --git a/tests/test_phase2_lab.py b/tests/test_phase2_lab.py
+--- a/tests/test_phase2_lab.py
++++ b/tests/test_phase2_lab.py
+@@ -11,7 +11,8 @@
+ 
+ # Lab-case traceability (see docs/LAB_CASE_TRACEABILITY.md): cases 3/4 are the
+ # wick-trigger reviews; cases 15/16 supplied the fixed crossing-price fill rule;
+-# case 5 (pe_reclaim) raised the pullback reclaim tolerance from 40 to 50 points.
++# case 5 (pe_reclaim) raised the pullback reclaim tolerance from 40 to 50 points;
++# case 6 (ce_retest) removed the pullback retest gate.
+ 
+ 
+ @pytest.fixture
+@@ -87,6 +88,30 @@
+         ("PE", "09:30", 96.2, 126.2, 51.2)
+     ]
+     assert lab.catalog()["settings_defaults"]["pb_tol"] == 50.0
++
++
++def test_ce_retest_case_arms_a_shallow_pullback_without_a_retest(lab_store):
++    """Case 6 (ce_retest) rev 1: the reviewed shallow pullback arms CE.
++
++    The reviewer confirmed a tight 1-point retest is not required, so the red
++    pullback whose low is 102 against level 100 arms. The fixture has no later
++    trigger candle, so the reviewed signal outcome is still no call.
++    """
++    run = lab.run_case("ce_retest")["run"]
++    assert run["case_revision"] == 1
++    assert run["case_snapshot"]["settings"] == {"require_retest": True, "retest_dist": 1.0}
++    assert [(step["bar"]["time"][-5:], [event["kind"] for event in step["events"]["ce"]]) for step in run["steps"][1:]] == [
++        ("09:20", ["breakout"]),
++        ("09:25", ["armed"]),
++    ]
++    assert run["signals"] == []
++    assert run["actual_summary"] == "No call"
++    assert run["suggestion_matches"] is True
++    assert [(check["rule"], check["key"]) for check in run["code_checks"]] == [
++        ("breakout", "cross"), ("pullback", "tolerance"),
++    ]
++    defaults = lab.catalog()["settings_defaults"]
++    assert "require_retest" not in defaults and "retest_dist" not in defaults
+ 
+ 
+ def test_case_numbers_follow_catalog_order_across_revisions(lab_store):
+@@ -473,7 +498,8 @@
+     assert source["lines"][source["anchors"]["trigger"]["PE"]["stop"] - 1].strip() == "stop = entry + risk"
+     assert source["lines"][source["anchors"]["trigger"]["CE"]["target"] - 1].strip() == "target=float(entry + float(cfg.rr_target) * risk),"
+     assert source["lines"][source["anchors"]["trigger"]["PE"]["target"] - 1].strip() == "target=float(entry - float(cfg.rr_target) * risk),"
+-    assert "retest_dist" in source["lines"][source["anchors"]["pullback"]["CE"]["retest"] - 1]
++    assert "retest" not in source["anchors"]["pullback"]["CE"]
++    assert "cfg.pb_tol" in source["lines"][source["anchors"]["pullback"]["CE"]["tolerance"] - 1]
+     assert source["ranges"]["multi_level"]["CE"][0] == source["ranges"]["breakout"]["CE"][0]
+     assert client.get("/api/phase2-lab/source?path=app.py").get_json()["file"] == "nifty_three_phase.py"
+ 
+
+diff --git a/tools/seed_phase2_lab_edges.py b/tools/seed_phase2_lab_edges.py
+--- a/tools/seed_phase2_lab_edges.py
++++ b/tools/seed_phase2_lab_edges.py
+@@ -98,7 +98,7 @@
+         _case(
+             "Edge: CE pullback retest misses by 0.01",
+             "With a retest required and zero retest distance, does a red pullback low of 100.01, just above level 100.00, leave CE waiting?",
+-            "pullback", "CE", [CE_FIRST, CE_BREAKOUT, (103.5, 104.0, 100.01, 102.0)], {1: "breakout"},
++            "pullback", "CE", [CE_FIRST, CE_BREAKOUT, (103.5, 104.0, 100.01, 102.0)], {1: "breakout", 2: "armed"},
+             settings={"require_retest": True, "retest_dist": 0.0},
+         ),
+         _case(
+@@ -110,7 +110,7 @@
+         _case(
+             "Edge: PE pullback retest misses by 0.01",
+             "With a retest required and zero retest distance, does a green pullback high of 99.99, just below level 100.00, leave PE waiting?",
+-            "pullback", "PE", [PE_FIRST, PE_BREAKOUT, (96.5, 99.99, 96.0, 98.5)], {1: "breakout"},
++            "pullback", "PE", [PE_FIRST, PE_BREAKOUT, (96.5, 99.99, 96.0, 98.5)], {1: "breakout", 2: "armed"},
+             settings={"require_retest": True, "retest_dist": 0.0},
+         ),
+         _case(
+
+diff --git a/docs/NIFTY_3PHASE_TESTING_PLAN.md b/docs/NIFTY_3PHASE_TESTING_PLAN.md
+--- a/docs/NIFTY_3PHASE_TESTING_PLAN.md
++++ b/docs/NIFTY_3PHASE_TESTING_PLAN.md
+@@ -62,7 +62,7 @@
+ ### 3.1 Confirmed logic
+ 
+ - **Phase 1** builds a geometric bisection tree for weekly/daily/micro anchors, snaps nodes to a pivot histogram, merges confluences inside `mergeTol`, keeps the strongest nodes at least `minGap` apart, then adds pins and AUX midpoints.
+-- **Phase 2** implements the intended sequence: breakout → pullback that retests the level → break of the pullback candle. `pbTol = 50` is the maximum pullback reclaim for both the **wick** and the **close** (`pb_close_tol = pb_tol = 50`); the Phase 2 Lab case #5 (`pe_reclaim`) review raised it from 40 to 50. A valid pullback is evaluated before the `invalBuf` reset. `maxWaitTrig = 0` (default) allows unlimited trigger attempts after the pullback until invalidation/EOD; a positive value caps the attempts.
++- **Phase 2** implements the intended sequence: breakout → pullback → break of the pullback candle. A pullback retest of the level is **not required** (the Dec 2026 Lab case #6 `ce_retest` review removed the retest gate). `pbTol = 50` is the maximum pullback reclaim for both the **wick** and the **close** (`pb_close_tol = pb_tol = 50`); the Phase 2 Lab case #5 (`pe_reclaim`) review raised it from 40 to 50. A valid pullback is evaluated before the `invalBuf` reset. `maxWaitTrig = 0` (default) allows unlimited trigger attempts after the pullback until invalidation/EOD; a positive value caps the attempts.
+ - **Phase 3** compares `PutOI − CallOI` (CE) or `CallOI − PutOI` (PE), checks the level-to-strike distance, and optionally PCR.
+ - `request.security` is used without `lookahead`, so historical higher-timeframe values come from completed periods. The Python port mirrors that with completed daily/weekly bars only.
+ - `varip` is used only for the live state machine; historical replay is not affected.
+@@ -142,7 +142,7 @@
+ | Green PE pullback closes more than `pbTol=50` above the level | not a pullback; invalidation applies |
+ | Neutral candle between pullback and trigger with `maxWaitTrig=1` (explicit cap) | no signal |
+ | Close back beyond level ± `invalBuf` on a non-pullback candle | state resets; no signal |
+-| Pullback stays too far above the level with `requireRetest=True` | no signal |
++| Pullback stays above the level without retesting it (retest is no longer required — Lab case #6) | valid pullback; arms CE |
+ | Pattern outside 09:20–15:00 | no signal |
+ | A second breakout on the *same* level inside `cooldownBars` | suppressed |
+ | A different level's breakout while another level is cooling | detected (per-level cooldown) |
+@@ -169,6 +169,13 @@
+ the first candle after the pullback: the setup stays armed until
+ invalidation/EOD instead of expiring.
+ 
++**Pullback retest rule (Dec 2026):** the Phase 2 Lab case #6 (`ce_retest`)
++review confirmed that a tight pullback retest is **not required** — a shallow
++red pullback above the broken level (e.g. a low of 102 against level 100) still
++arms CE, and the PE mirror accepts a shallow green pullback below the level.
++The legacy `require_retest` / `retest_dist` settings are retained only so older
++Lab case fixtures still validate; they no longer gate arming.
++
+ Additional cases to add when the strategy changes:
+ 
+ - Two breakouts on the same candle (highest level for CE, lowest for PE).
+
+diff --git a/docs/PHASE2_LAB_EDGE_CASES.md b/docs/PHASE2_LAB_EDGE_CASES.md
+--- a/docs/PHASE2_LAB_EDGE_CASES.md
++++ b/docs/PHASE2_LAB_EDGE_CASES.md
+@@ -10,8 +10,8 @@
+ | 17, 20 | CE/PE breakout wick only touches the level; close stays on the original side. Zero breakout buffer isolates the level. | No breakout |
+ | 18, 21 | Wick crosses the breakout level, but the candle closes back on the original side. Zero breakout buffer. | No breakout |
+ | 19, 22 | Directional close equals the level plus/minus the default 3-point breakout buffer. | No breakout; close must be strictly beyond the threshold |
+-| 23, 25 | Required pullback retest wick touches the level exactly, with zero retest distance. | Pullback arms |
+-| 24, 26 | Required pullback retest wick misses the level by 0.01. | Pullback does not arm |
++| 23, 25 | Pullback wick touches the level exactly, with zero retest distance (legacy setting; retest no longer gates). | Pullback arms |
++| 24, 26 | Pullback wick misses the level by 0.01. | Pullback arms — retest distance no longer gates arming (Lab case #6) |
+ | 27, 29 | Pullback wick reaches exactly the 40-point reclaim limit; close returns safely inside. | Pullback arms |
+ | 28, 30 | Pullback wick exceeds the reclaim limit by 0.01; close returns safely inside. | Pullback does not arm |
+ | 31, 32 | CE/PE trigger crosses the pullback high/low on the **second** candle after the pullback. | Call triggers at 09:35 with `max_wait_trig = 0` |
+
+diff --git a/docs/LAB_CASE_TRACEABILITY.md b/docs/LAB_CASE_TRACEABILITY.md
+--- a/docs/LAB_CASE_TRACEABILITY.md
++++ b/docs/LAB_CASE_TRACEABILITY.md
+@@ -10,6 +10,7 @@
+ | **3** | `ce_wick` | 1 | CE: wick without close | `change_requested`, 2026-12-06, review `d88af49a213c42af` | `438e9e6d7b4f40e1` (No call) | `2aae95cec3c24eb2` (new rule) |
+ | **4** | `pe_wick` | 1 | PE: wick without close | `change_requested`, 2026-12-06, review `62fa08a47f2849b6` | `8faa3ee222144ff6` (No call) | `afd895c0ad3d4fef` — **predates the fill-rule change; rerun before comparing** |
+ | **5** | `pe_reclaim` | 1 | PE: pullback reclaims the level | `change_requested`, 2026-12-06, review `f6684ca1fb604fc0` | `d13d45ab66504f2b` (PE trigger at 09:30) | — (rerun pending) |
++| **6** | `ce_retest` | 1 | CE: required retest is missed | `change_requested`, 2026-12-06, review `56d380cca29548ce` | `fcc68bf221df4b3d` (No call) | — (rerun pending) |
+ | **15** | `6b828d493ecb` | 2 | Decision B · CE wick, trigger-level fill | `change_requested`, 2026-12-09, review `162849192d554c02` | `ee5a4e6b5bec43db` (entry 105.0, structural stop) | `fc7e4c17a6e54170` (entry 104.0, stop 74.0, target 149.0) |
+ | **16** | `b4ac290657d9` | 2 | Decision B · PE wick, trigger-level fill | `change_requested`, 2026-12-09, review `a03deda7f1c54019` | `5647082d2a764288` (entry 95.2, structural stop) | `57405995734c4d23` (entry 96.2, stop 126.2, target 51.2) |
+ 
+@@ -18,6 +19,8 @@
+ - Cases 3/4 asked for the wick to be the trigger without a confirming close.
+ - Case 5 kept the PE arm/trigger sequence and asked for the pullback reclaim
+   tolerance to rise from 40 to 50 points (wick and close, both sides).
++- Case 6 asked that a shallow pullback above the level still arm CE: a tight
++  1-point retest is not required, so the retest gate was removed (PE mirrored).
+ - Cases 15/16 asked to enter at the crossing price with no trigger buffer, a
+   fixed 30-point stop and a fixed 45-point target; that decision also removed
+   the Intrabar / Bar close choice globally.
+@@ -29,6 +32,7 @@
+ | Wick is the trigger; no close confirmation | 3 (CE), 4 (PE mirror) | `nifty_three_phase.py` CE/PE trigger blocks | `test_ce_wick_review_case_triggers_at_crossing_price`, `test_pe_wick_review_case_triggers_at_crossing_price`, `test_wick_break_triggers_at_crossing_price`, `test_wick_breach_logged_when_colour_filter_rejects`, `test_wick_breach_kept_when_same_bar_expires` |
+ | No trigger buffer (`trig_buf` 1.0 → 0.0; trigger is pullback high/low) | 15 (CE), 16 (PE) | `Nifty3PConfig.trig_buf`, `trigger_level` in both trigger blocks | same wick tests above; `test_wick_cases_trigger_at_the_crossing_price` (Lab) |
+ | Pullback reclaim tolerance 40 → 50 points, wick and close | 5 (PE reviewed; CE mirrored) | `Nifty3PConfig.pb_tol` | `test_pe_reclaim_review_case_uses_fifty_point_tolerance`, `test_reclaim_tolerance_boundary_moved_to_fifty_points`; `test_pe_reclaim_case_timeline_and_fifty_point_default` (Lab) |
++| Pullback retest gate removed (`require_retest`/`retest_dist` become legacy no-ops) | 6 (CE reviewed; PE mirrored) | CE/PE pullback arm blocks in `simulate_patterns`; `Nifty3PConfig.require_retest` / `retest_dist` deprecated; Lab `LEGACY_PARAMETERS`, anchors and code checks | `test_ce_retest_review_case_arms_without_a_tight_retest`, `test_retest_setting_no_longer_gates_ce_or_pe_arming`; `test_ce_retest_case_arms_a_shallow_pullback_without_a_retest` (Lab) |
+ | Entry = crossing price; close-fill deleted | 15, 16 | `entry = trigger_level`; `Signal.entry_timing` removed | `test_wick_break_triggers_at_crossing_price`, both reviewed-case tests, `test_wick_cases_trigger_at_the_crossing_price` |
+ | Fixed 30-point stop / 45-point target (1.5R) | 15, 16 | `Nifty3PConfig.stop_pts`, `rr_target`; stop/target in both trigger blocks | `test_ce_pattern_signal_and_target`, `test_pe_pattern_signal_and_target`, both reviewed-case tests |
+ | Remove Intrabar / Bar close selector, `entry_timing`, `nifty_notify_basis`, API/trace fields | 15, 16 decision | `services/nifty_desk.py`, `services/nifty_notifier.py`, `app.py`, `services/store.py`, `services/telegram_service.py`, `services/nifty_trace.py`, `static/dashboard.js`, `static/telegram.js`, templates | `test_replay_honours_the_oi_threshold`, `test_live_payload_has_no_fill_basis_selector`, preview tests, trace migration tests, route/UI/settings tests |
+@@ -45,10 +49,13 @@
+   - `test_ce_pattern_signal_and_target`, `test_pe_pattern_signal_and_target` — fill rule from cases 15/16.
+   - `test_pe_reclaim_review_case_uses_fifty_point_tolerance` — case 5 (PE).
+   - `test_reclaim_tolerance_boundary_moved_to_fifty_points` — case 5 boundary, CE/PE mirrors.
++  - `test_ce_retest_review_case_arms_without_a_tight_retest` — case 6 (CE).
++  - `test_retest_setting_no_longer_gates_ce_or_pe_arming` — case 6 boundary, CE/PE mirrors.
+ - `tests/test_phase2_lab.py`
+   - `test_wick_cases_trigger_at_the_crossing_price` — cases 3, 4, 15, 16.
+   - `test_review_log_maps_case_candles_to_source_lines` — cases 3/4 source checks.
+   - `test_pe_reclaim_case_timeline_and_fifty_point_default` — case 5 timeline and 50-point default.
++  - `test_ce_retest_case_arms_a_shallow_pullback_without_a_retest` — case 6 timeline and legacy settings.
+ - `tests/test_nifty_desk.py`
+   - `test_live_payload_has_no_fill_basis_selector`, `test_replay_honours_the_oi_threshold`, preview tests — cases 15/16 decision.
+ - `tests/test_nifty_notifier.py`, `tests/test_nifty_routes.py`, `tests/test_nifty_ui.py`, `tests/test_nifty_trace.py`, `tests/test_telegram_api.py`, `tests/test_scheduler.py` — global selector/settings removal from cases 15/16.

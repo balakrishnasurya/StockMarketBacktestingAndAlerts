@@ -104,7 +104,6 @@ def _signal(side: str, level: float, idx: int = 0) -> Signal:
         risk=10.0,
         breakout_idx=idx,
         pullback_idx=idx,
-        entry_timing="Bar close",
     )
 
 

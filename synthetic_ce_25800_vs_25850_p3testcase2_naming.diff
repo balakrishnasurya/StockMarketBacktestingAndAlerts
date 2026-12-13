@@ -1,0 +1,25 @@
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -1461,5 +1461,5 @@
+                     # level's strike (25,776.10 -> 25,800); 25,850 had no
+                     # captured OI row, so that run blocks on the missing row.
+-                    # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157):
++                    # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2:
+                     # the same 13:00 IST entry anchor passes on the practice
+                     # ladder — 25,850 shows +16.00L >= 12.00L — while the
+@@ -1561,5 +1561,5 @@
+                     # level's strike (reviewed CE strike was 25,850 vs 25,800
+                     # at 13:00 IST).
+-                    # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157):
++                    # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2:
+                     # PE mirror of the confirmed entry anchor: 25,850 passes at
+                     # +16.00L >= 12.00L, not the captured broken level's 25,800
+--- a/services/phase3_lab.py
++++ b/services/phase3_lab.py
+@@ -90,5 +90,5 @@
+ # stays as historical evidence; the current-rule run is the one under review.
+ CASE_REAL_ID = "real-2026-12-11-ce-25776"
+-# Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157): on the same
++# Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2: on the same
+ # practice ladder the current rule resolves the 13:00 IST Phase-2 entry
+ # 25,864.55 to the 25,850 strike (+16.00L >= 12.00L -> PASS); the captured

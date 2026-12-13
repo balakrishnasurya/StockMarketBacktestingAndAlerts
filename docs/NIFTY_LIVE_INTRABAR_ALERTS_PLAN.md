@@ -2,6 +2,11 @@
 
 **Status:** implemented.
 
+**Update (2026-12-09):** the Intrabar / Bar close selector was removed. Forming-bar
+alerts remain a live switch (`nifty_notify_live_enabled`); the trigger is always the
+wick through the pullback high/low and the fill is that crossing price. The rest of
+this document describes the original design and is retained as history.
+
 The 2026-12-03 CE example exposed how late the "early" ARMED alert really was: the
 pullback bottomed at **09:55**, the level was reclaimed at **09:58**, and the alert
 arrived at **10:06:06** — after the setup had already failed. This change introduces

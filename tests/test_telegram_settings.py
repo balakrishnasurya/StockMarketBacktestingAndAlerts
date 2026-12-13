@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from services import telegram, telegram_service  # noqa: E402
+from services import telegram, telegram_preview, telegram_service  # noqa: E402
 
 
 def _configured(monkeypatch):
@@ -37,8 +37,8 @@ def test_config_route_returns_page_model_without_secrets(
     assert body["settings"]["nifty_notify_early_enabled"] is True
     assert body["settings"]["nifty_lab_armed_test_enabled"] is False
     assert body["settings"]["nifty_lab_trigger_test_enabled"] is False
-    assert len(body["previews"]) >= 9
-    assert len(body["early_previews"]) == 2
+    assert len(body["previews"]) == 3 * len(telegram_preview.SCENARIOS)
+    assert len(body["early_previews"]) == len(telegram_preview.EARLY_SCENARIOS)
     text = response.get_data(as_text=True)
     assert "SUPER-SECRET" not in text
     assert "99887766" not in text
@@ -115,7 +115,7 @@ def test_preview_route_renders_styles_and_scenarios(client, isolated_state):
         response = client.get(f"/api/telegram/preview?style={style}")
         assert response.status_code == 200
         body = response.get_json()
-        assert len(body["messages"]) == 3
+        assert len(body["messages"]) == len(telegram_preview.SCENARIOS)
         block = next(
             item for item in body["messages"] if item["scenario"] == "pe_block_curated"
         )
@@ -132,7 +132,7 @@ def test_early_preview_and_sample_routes(client, isolated_state, monkeypatch):
     assert preview.status_code == 200
     body = preview.get_json()
     assert body["kind"] == "early"
-    assert len(body["messages"]) == 2
+    assert len(body["messages"]) == len(telegram_preview.EARLY_SCENARIOS)
     pe = next(
         item for item in body["messages"] if item["scenario"] == "pe_armed_improving"
     )
@@ -271,3 +271,89 @@ def test_telegram_page_renders_live_alert_switches(client, isolated_state):
     html = client.get("/?page=telegram").get_data(as_text=True)
     assert 'id="tgLive"' in html
     assert 'id="tgReclaim"' in html
+
+
+def test_page_lists_every_preview_scenario(client, isolated_state):
+    """The page must offer every scenario the preview API can serve.
+
+    The tabs are rendered from the same ``telegram_preview`` metadata as the
+    API, so a new alert family (ARMED OI PASS, plan unavailable, …) cannot
+    exist in the backend and be missing from the page.
+    """
+    html = client.get("/?page=telegram").get_data(as_text=True)
+    for scenario in telegram_preview.SCENARIOS:
+        assert f'data-tg-scenario="{scenario["id"]}"' in html, scenario["id"]
+    for scenario in telegram_preview.EARLY_SCENARIOS:
+        assert (
+            f'data-tg-early-scenario="{scenario["id"]}"' in html
+        ), scenario["id"]
+    # The new families are labelled on the page, not only in the API.
+    for marker in (
+        "CE · OI PASS",
+        "PE · OI PASS",
+        "PASS update",
+        "Plan unavailable",
+        "OI BLOCK",
+        "CE · Plan",
+    ):
+        assert marker in html, marker
+
+
+def test_page_model_exposes_armed_pass_scenarios(client, isolated_state):
+    body = client.get("/api/telegram/config").get_json()
+    options = body["options"]
+    assert {"styles", "scenarios", "early_scenarios"} <= set(options)
+
+    trigger_ids = {item["id"] for item in options["scenarios"]}
+    early_ids = {item["id"] for item in options["early_scenarios"]}
+    assert "ce_option_plan_auto" in trigger_ids
+    assert {
+        "ce_armed_pass",
+        "pe_armed_pass",
+        "ce_armed_pass_update",
+        "ce_armed_block_no_plan",
+        "pe_armed_pass_unavailable",
+    } <= early_ids
+    # Every scenario carries a short tab label and a description for the UI.
+    for item in options["scenarios"] + options["early_scenarios"]:
+        assert item["tab"] and item["description"], item["id"]
+
+    # The gallery itself actually renders the new families' blocks.
+    by_id = {item["scenario"]: item for item in body["early_previews"]}
+    assert "Estimated entry:" in by_id["ce_armed_pass"]["html"]
+    assert "OI PASS UPDATE" in by_id["ce_armed_pass_update"]["html"]
+    assert (
+        "Option plan unavailable:" in by_id["pe_armed_pass_unavailable"]["html"]
+    )
+    assert "NIFTY 15 DEC 25600 CALL" in by_id["ce_armed_pass"]["html"]
+    triggers = {item["scenario"]: item for item in body["previews"] if item["style"] == "c1"}
+    assert "Entry: 108.00-111.00" in triggers["ce_option_plan_auto"]["html"]
+
+
+def test_telegram_page_script_labels_armed_pass_activity():
+    script = (ROOT / "static" / "telegram.js").read_text(encoding="utf-8")
+    assert "armed_pass: 'ARMED PASS'" in script
+    assert "today.armed_pass_sent" in script
+    assert "trigger_priority" in script
+    assert "already_announced" in script
+
+
+def test_option_plan_rules_are_shown_on_the_page(client, isolated_state):
+    body = client.get("/api/telegram/config").get_json()
+    rules = body["option_plan"]
+    assert rules["risk_points"] == 30.0
+    assert rules["reward_points"] == 45.0
+    assert rules["min_delta"] == 0.65
+    assert rules["max_extrinsic_ratio"] == 0.30
+    assert rules["max_spread_points"] == 1.0
+    assert rules["max_snapshot_age_s"] == 30.0
+    assert rules["entry_buffer_points"] == 3.0
+    assert rules["selection_version"] == "nifty-option-select-v1"
+    assert rules["config_version"]
+
+    html = client.get("/?page=telegram").get_data(as_text=True)
+    assert "Option plan rules" in html
+    assert "30 / 45 NIFTY pts" in html
+    assert "0.65" in html
+    assert "30%" in html
+    assert "entry+3" in html

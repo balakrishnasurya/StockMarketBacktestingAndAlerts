@@ -1,0 +1,155 @@
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -1457,6 +1457,11 @@
+                     # Phase-2 entry (25,864.55 -> 25,850), not the broken
+                     # level's strike (25,776.10 -> 25,800); 25,850 had no
+                     # captured OI row, so that run blocks on the missing row.
++                    # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2:
++                    # the same 13:00 IST entry anchor passes on the practice
++                    # ladder — 25,850 shows +16.00L >= 12.00L — while the
++                    # captured broken-level strike 25,800 (+11.00L < 12.00L)
++                    # stays historical evidence only.
+                     oi = evaluate_oi_gate(CE, entry, cfg, oi_rows)
+                     if oi.passed:
+                         signals.append(
+@@ -1547,6 +1552,10 @@
+                     # the strike nearest the Phase-2 entry, not the broken
+                     # level's strike (reviewed CE strike was 25,850 vs 25,800
+                     # at 13:00 IST).
++                    # Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2:
++                    # PE mirror of the confirmed entry anchor: 25,850 passes at
++                    # +16.00L >= 12.00L, not the captured broken level's 25,800
++                    # (+11.00L < 12.00L) at the 13:00 IST decision.
+                     oi = evaluate_oi_gate(PE, entry, cfg, oi_rows)
+                     if oi.passed:
+                         signals.append(
+--- a/services/phase3_lab.py
++++ b/services/phase3_lab.py
+@@ -89,6 +89,10 @@
+ # 25,800). The captured gate at 13:00 IST used the broken-level strike, so it
+ # stays as historical evidence; the current-rule run is the one under review.
+ CASE_REAL_ID = "real-2026-12-11-ce-25776"
++# Phase 3 Lab synthetic-ce-25800-vs-25850 r1 (6457e256f5174157) · #P3TestCase2: on the same
++# practice ladder the current rule resolves the 13:00 IST Phase-2 entry
++# 25,864.55 to the 25,850 strike (+16.00L >= 12.00L -> PASS); the captured
++# broken-level strike 25,800 (+11.00L < 12.00L -> BLOCK) is kept as evidence.
+ CASE_SYNTH_ID = "synthetic-ce-25800-vs-25850"
+ CASE_NOT_REACHED_ID = "not-reached-2026-12-11-ce-25776"
+ 
+--- a/tests/test_phase3_lab.py
++++ b/tests/test_phase3_lab.py
+@@ -207,6 +207,64 @@
+     assert synthetic["run"]["status"] == "PASS"
+     assert synthetic["detail"]["reference_strike"] == pytest.approx(25850.0)
+     assert synthetic["detail"]["gate"]["diff"] == pytest.approx(16.0)
++
++
++def test_reviewed_synthetic_25800_vs_25850_uses_the_entry_strike(store):
++    """synthetic-ce-25800-vs-25850 r1 (6457e256f5174157).
++
++    The review asked the Phase-3 gate to check the strike nearest the Phase-2
++    entry (25,864.55 -> 25,850) instead of the captured broken-level strike
++    (25,776.10 -> 25,800). The default current-rule run must therefore PASS at
++    25,850 (+16.00L >= 12.00L); the frozen broken-level replay stays BLOCK at
++    25,800 (+11.00L < 12.00L) as historical evidence.
++    """
++    current = lab.run_case(lab.CASE_SYNTH_ID)  # default anchor = current rule
++    assert current["run"]["anchor"]["key"] == lab.ANCHOR_ENTRY
++    assert current["run"]["anchor"]["role"] == "current rule"
++    assert current["run"]["status"] == "PASS"
++    detail = current["detail"]
++    assert detail["target_strike"] == pytest.approx(25850.0)
++    assert detail["reference_strike"] == pytest.approx(25850.0)
++    assert detail["used_row"] is True
++    assert detail["gate"]["diff"] == pytest.approx(16.0)
++    assert detail["gate"]["threshold"] == pytest.approx(12.0)
++    assert detail["gate"]["threshold_ok"] is True
++    assert detail["gate"]["reason"] == "passed"
++
++    captured = lab.run_case(lab.CASE_SYNTH_ID, lab.ANCHOR_BROKEN)
++    assert captured["run"]["anchor"]["role"] == "captured evidence (historical replay)"
++    assert captured["run"]["status"] == "BLOCK"
++    assert captured["detail"]["target_strike"] == pytest.approx(25800.0)
++    assert captured["detail"]["reference_strike"] == pytest.approx(25800.0)
++    assert captured["detail"]["gate"]["diff"] == pytest.approx(11.0)
++    assert captured["detail"]["gate"]["threshold_ok"] is False
++    assert (
++        captured["detail"]["gate"]["reason"]
++        == "CE OI diff 11.00L < threshold 12.00L"
++    )
++    assert captured["detail"]["recorded_comparison"]["matches_recorded"] is True
++    # The recorded gate is frozen evidence, not rewritten by the current rule.
++    recorded = captured["detail"]["case_snapshot"]["recorded"]
++    assert recorded["ref_strike"] == pytest.approx(25800.0)
++    assert recorded["diff"] == pytest.approx(11.0)
++    assert recorded["observed_at"] == "13:00"
++
++    # Candidate rows show which strike each anchor resolves to; both strikes
++    # have their own 13:00 IST observation, so neither is an invented row.
++    candidates = {
++        row["strike"]: row for row in lab.case_detail(lab.CASE_SYNTH_ID)["candidates"]
++    }
++    assert candidates[25800.0]["roles"] == ["actual_reference", "level_target"]
++    assert candidates[25800.0]["observed"] is True
++    assert candidates[25850.0]["roles"] == ["entry_atm"]
++    assert candidates[25850.0]["observed"] is True
++    assert candidates[25850.0]["diff_lakh"] == pytest.approx(16.0)
++
++    comparison = lab.compare_runs(captured["run"]["id"], current["run"]["id"])
++    assert comparison["anchor_changed"] is True
++    assert comparison["result"]["changed"] is True
++    assert comparison["result"]["baseline_gate"] == "BLOCK"
++    assert comparison["result"]["comparison_gate"] == "PASS"
+ 
+ 
+ def test_synthetic_ladder_rows_are_retained_verbatim(store):
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -1988,6 +1988,47 @@
+     assert signal.oi is not None
+     assert signal.oi.ref_strike == 25850.0
+     assert math.isclose(signal.oi.diff, 150.0)
++
++
++def test_synthetic_25800_vs_25850_entry_strike_gate_arithmetic():
++    """synthetic-ce-25800-vs-25850 r1 (6457e256f5174157).
++
++    Same practice-ladder inputs as the Lab fixture. The captured broken-level
++    anchor resolves 25,776.10 to 25,800 (+27L put - 16L call = +11L, below the
++    12L threshold -> BLOCK); the reviewed current rule resolves the Phase-2
++    entry 25,864.55 to 25,850 (+36L - 20L = +16L, at/above the threshold ->
++    PASS) for the 13:00 IST decision.
++    """
++    rows = n3.ladder_from_pairs(
++        [
++            (25750.0, 24.0, 19.0),
++            (25800.0, 27.0, 16.0),
++            (25850.0, 36.0, 20.0),
++            (25900.0, 30.0, 21.0),
++            (25950.0, 22.0, 25.0),
++        ]
++    )
++    cfg = _oi_cfg(oi_threshold=12.0, oi_strike_step=50, oi_strike_offset=0)
++
++    assert n3._nearest_strike(25776.10, 50, 0) == 25800.0
++    blocked = n3.evaluate_oi_gate(n3.CE, 25776.10, cfg, rows)
++    assert blocked.near_ok is True
++    assert blocked.ref_strike == 25800.0
++    assert math.isclose(blocked.put_oi, 27.0) and math.isclose(blocked.call_oi, 16.0)
++    assert math.isclose(blocked.diff, 11.0)
++    assert blocked.threshold_ok is False
++    assert blocked.passed is False
++    assert blocked.reason == "CE OI diff 11.00L < threshold 12.00L"
++
++    assert n3._nearest_strike(25864.55, 50, 0) == 25850.0
++    passed = n3.evaluate_oi_gate(n3.CE, 25864.55, cfg, rows)
++    assert passed.near_ok is True
++    assert passed.ref_strike == 25850.0
++    assert math.isclose(passed.put_oi, 36.0) and math.isclose(passed.call_oi, 20.0)
++    assert math.isclose(passed.diff, 16.0)
++    assert passed.threshold_ok is True
++    assert passed.passed is True
++    assert passed.reason == "passed"
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────────────────

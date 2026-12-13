@@ -730,18 +730,22 @@ def oi_gate_stress(
         passed_count = 0
         ce_pass = pe_pass = 0
         for signal, trade in zip(signals, trades):
-            level = round(float(signal.level), 2)
-            cache_key = (scenario, level)
+            # Phase 3 Lab real-2026-12-11-ce-25776 r1 (38dec2698f5045fa) · #P3TestCase1 · review verdict: change_requested — the
+            # gate resolves the scenario ladder around the Phase-2 entry price,
+            # matching the reviewed rule (not the broken level's strike; the
+            # reviewed CE strike was 25,850 vs 25,800 at 13:00 IST).
+            anchor = round(float(signal.entry), 2)
+            cache_key = (scenario, anchor)
             if cache_key not in ladder_cache:
                 ladder_cache[cache_key] = scenario_oi_ladder(
-                    float(signal.level),
+                    float(anchor),
                     scenario,
                     base_oi=base_oi,
                     step=gate_step,
                 )
             result = evaluate_oi_gate(
                 signal.side,
-                float(signal.level),
+                float(anchor),
                 config,
                 ladder_cache[cache_key],
             )

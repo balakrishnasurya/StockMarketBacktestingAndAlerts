@@ -1,0 +1,146 @@
+diff --git a/nifty_three_phase.py b/nifty_three_phase.py
+--- a/nifty_three_phase.py
++++ b/nifty_three_phase.py
+@@ -272,8 +272,9 @@
+     # stays valid until the close is more than 50 points past the broken level.
+     # After arming, inval_buf above still governs; PE mirrors the level.
+     pre_arm_inval_buf: float = 50.0
+-    # Fixed risk plan (Lab cases 15/16, reviewed 2026-12-09): enter at the
+-    # crossing price, stop 30 points against the entry, target 1.5R (45 points).
++    # Fixed risk plan (Lab cases 15/16 `6b828d493ecb`/`b4ac290657d9`, reviewed
++    # 2026-12-09): enter at the crossing price, stop 30 points against the
++    # entry, target 1.5R (45 points).
+     stop_pts: float = 30.0
+     rr_target: float = 1.5
+     # Bars a *level* must wait after its own confirmed trigger before it can
+@@ -1400,10 +1401,11 @@
+             trigger_level = ce_pb_high + float(cfg.trig_buf)
+             wick_break = bar_high > trigger_level
+             # Lab cases 3 (ce_wick), 10 (ce_exact_buffer: a break above the
+-            # pullback high fires with no +1 trigger buffer) and 15 (fill rule,
+-            # reviewed 2026-12-09): the wick at the pullback high is the trigger,
+-            # entry is the crossing price, and the plan uses the fixed
+-            # stop/target from cfg.stop_pts.
++            # pullback high fires with no +1 trigger buffer) and 15
++            # (6b828d493ecb: enter when the next candle crosses the pullback
++            # high, with no +1 buffer or close wait; reviewed 2026-12-09): the
++            # wick at the pullback high is the trigger, entry is the crossing
++            # price, and the plan uses the fixed stop/target from cfg.stop_pts.
+             trig = wick_break
+             entry = trigger_level
+             if cfg.require_green_trig:
+
+diff --git a/tests/test_nifty_three_phase.py b/tests/test_nifty_three_phase.py
+--- a/tests/test_nifty_three_phase.py
++++ b/tests/test_nifty_three_phase.py
+@@ -30,8 +30,9 @@
+ from config import IST
+ 
+ # Lab-case traceability (see docs/LAB_CASE_TRACEABILITY.md): wick-trigger
+-# reviews are Lab cases 3 (CE) and 4 (PE); cases 15/16 fixed the crossing-price
+-# fill with the 30/45 plan and removed the Intrabar / Bar close choice; case 5
++# reviews are Lab cases 3 (CE) and 4 (PE); cases 15/16 (`6b828d493ecb` /
++# `b4ac290657d9`) fixed the crossing-price fill with the 30/45 plan and removed
++# the Intrabar / Bar close choice; case 5
+ # (pe_reclaim) raised the pullback reclaim tolerance from 40 to 50 points; case
+ # 6 (ce_retest) removed the pullback retest gate (require_retest/retest_dist);
+ # case 7 (ce_rearm) accepted the existing re-arm rule; case 8 (ce_expiry)
+@@ -409,7 +410,12 @@
+ 
+ 
+ def test_ce_wick_review_case_triggers_at_crossing_price():
+-    """Lab cases 3 (ce_wick) and 15 (fill rule): wick trigger, crossing entry."""
++    """Lab cases 3 (ce_wick) and 15 (`6b828d493ecb`): wick trigger, crossing entry.
++
++    Reviewed 2026-12-09 for case 15: enter when the next candle crosses the
++    104.00 pullback high — no +1 buffer and no close wait — with a 30-point
++    stop below the entry and a 45-point target above it.
++    """
+     rows = [
+         (99.0, 100.0, 98.0, 99.5),
+         (99.5, 104.0, 99.0, 103.5),
+
+diff --git a/tests/test_phase2_lab.py b/tests/test_phase2_lab.py
+--- a/tests/test_phase2_lab.py
++++ b/tests/test_phase2_lab.py
+@@ -75,6 +75,56 @@
+         ("PE", "09:30", 96.2, 126.2, 51.2)
+     ]
+     assert pe["suggestion_matches"] is True
++
++
++def test_decisions_b_ce_case_15_books_the_crossing_price_ticket(lab_store):
++    """Case 15 (`6b828d493ecb`, revision 2): Decision B crossing-price fill.
++
++    The reviewer enters when the next candle crosses the 104.00 pullback high,
++    with no +1 buffer or wait for the close; the stop is 30 points below the
++    entry and the target 45 points above. This asserts the reviewed revision-2
++    fixture and its Lab source checks.
++    """
++    fixture = {
++        "id": "6b828d493ecb",
++        "revision": 2,
++        "title": "Decision B · CE wick, trigger-level fill",
++        "question": (
++            "At 09:30 IST, high 105.60 crosses the CE trigger line 105.00, but "
++            "the close is 104.00. For Decision B, should the Lab book Entry at "
++            "105.00, and how does that change Risk and Target compared with a "
++            "close fill?"
++        ),
++        "rule": "trigger",
++        "side": "CE",
++        "levels": [100.0],
++        "settings": {},
++        "bars": [
++            {"time": "2026-11-16 09:15", "open": 99.0, "high": 100.0, "low": 98.0, "close": 99.5, "expected_ce": "", "expected_pe": ""},
++            {"time": "2026-11-16 09:20", "open": 99.5, "high": 104.0, "low": 99.0, "close": 103.5, "expected_ce": "breakout", "expected_pe": ""},
++            {"time": "2026-11-16 09:25", "open": 103.5, "high": 104.0, "low": 101.0, "close": 101.5, "expected_ce": "armed", "expected_pe": ""},
++            {"time": "2026-11-16 09:30", "open": 101.5, "high": 105.6, "low": 101.2, "close": 104.0, "expected_ce": "trigger", "expected_pe": ""},
++        ],
++    }
++    case = lab.validate_case(fixture, case_id="6b828d493ecb", revision=2, origin="custom")
++    run = lab._execute(case)
++    assert [(step["bar"]["time"][-5:], [event["kind"] for event in step["events"]["ce"]]) for step in run["steps"][1:]] == [
++        ("09:20", ["breakout"]),
++        ("09:25", ["armed"]),
++        ("09:30", ["trigger"]),
++    ]
++    assert [(signal["side"], signal["time"], signal["level"], signal["entry"], signal["stop"], signal["target"]) for signal in run["signals"]] == [
++        ("CE", "09:30", 100.0, 104.0, 74.0, 149.0),
++    ]
++    assert run["suggestion_matches"] is True
++    assert [(check["rule"], check["key"], check["candle_time"]) for check in lab._case_code_checks(case, lab.source_view())] == [
++        ("breakout", "cross", "2026-11-16 09:20"),
++        ("pullback", "tolerance", "2026-11-16 09:25"),
++        ("trigger", "wick", "2026-11-16 09:30"),
++        ("trigger", "entry", "2026-11-16 09:30"),
++        ("trigger", "stop", "2026-11-16 09:30"),
++        ("trigger", "target", "2026-11-16 09:30"),
++    ]
+ 
+ 
+ def test_pe_reclaim_case_timeline_and_fifty_point_default(lab_store):
+
+diff --git a/docs/LAB_CASE_TRACEABILITY.md b/docs/LAB_CASE_TRACEABILITY.md
+--- a/docs/LAB_CASE_TRACEABILITY.md
++++ b/docs/LAB_CASE_TRACEABILITY.md
+@@ -57,7 +57,10 @@
+   (no code change; comment and strengthened regression test only).
+ - Cases 15/16 asked to enter at the crossing price with no trigger buffer, a
+   fixed 30-point stop and a fixed 45-point target; that decision also removed
+-  the Intrabar / Bar close choice globally.
++  the Intrabar / Bar close choice globally. The 2026-12-10 replay of case 15's
++  change request confirmed the rule is already in effect (entry 104.00, stop
++  74.00, target 149.00 on the reviewed fixture); no further code change was
++  needed, only the stable-ID comments and regression coverage below.
+ 
+ ## Change → Lab case → tests
+ 
+@@ -104,6 +107,7 @@
+   - `test_per_level_cooldown_keeps_a_second_level_alive` — case 14 (PE): one level's cooldown does not block another level's setup.
+ - `tests/test_phase2_lab.py`
+   - `test_wick_cases_trigger_at_the_crossing_price` — cases 3, 4, 15, 16.
++  - `test_decisions_b_ce_case_15_books_the_crossing_price_ticket` — case 15 rev 2: reviewed fixture books entry 104.00 / stop 74.00 / target 149.00 with its source checks.
+   - `test_review_log_maps_case_candles_to_source_lines` — cases 3/4 source checks.
+   - `test_pe_reclaim_case_timeline_and_fifty_point_default` — case 5 timeline and 50-point default.
+   - `test_ce_retest_case_arms_a_shallow_pullback_without_a_retest` — case 6 timeline and legacy settings.

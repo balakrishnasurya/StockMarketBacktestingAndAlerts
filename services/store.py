@@ -25,7 +25,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # NIFTY Live Desk → Telegram
     "nifty_telegram_enabled": True,
     "nifty_notify_interval_minutes": 1,
-    "nifty_notify_basis": "intrabar",
     "nifty_notify_sides": ["ce", "pe"],
     "nifty_notify_gate_outcomes": ["pass", "block", "unknown"],
     "nifty_notify_duplicate_mode": "prefer_curated",
@@ -115,8 +114,6 @@ def _apply_notify_settings(settings: dict) -> None:
         )
     except (TypeError, ValueError):
         settings["nifty_notify_interval_minutes"] = 1
-    if settings.get("nifty_notify_basis") not in {"intrabar", "close"}:
-        settings["nifty_notify_basis"] = "intrabar"
     settings["nifty_notify_sides"] = clean_notify_sides(
         settings.get("nifty_notify_sides")
     )

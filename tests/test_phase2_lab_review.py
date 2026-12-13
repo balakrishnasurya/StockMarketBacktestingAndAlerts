@@ -184,6 +184,18 @@ def test_comparison_refuses_a_different_fixture(lab_store):
         lab.compare_runs(baseline["id"], current["id"])
 
 
+def test_pair_ignores_an_expectation_only_case_edit(lab_store):
+    """A corrected starter suggestion is evidence, not a fixture change."""
+    baseline = _run("ce_wick")
+    data = lab._load()
+    data["runs"][0]["case_snapshot"]["bars"][3]["expected_ce"] = "wick"
+    lab._write(data)
+    current = _run("ce_wick")
+    pair = lab.compare_runs(baseline["id"], current["id"])
+    assert pair["pair"]["compatible"] is True
+    assert pair["summary"]["changed_candles"] == 0
+
+
 def test_prompt_renders_saved_review_fixture_and_both_source_contexts(lab_store):
     run = _run("ce_clean")
     with pytest.raises(lab.LabError, match="Save a verdict"):
@@ -191,7 +203,8 @@ def test_prompt_renders_saved_review_fixture_and_both_source_contexts(lab_store)
     review = _wrong_review(run)
     prompt = lab.build_prompt(run["id"])["prompt"]
     assert "{{" not in prompt
-    assert f"test case ce_clean (revision 1)" in prompt
+    assert "test case #1 (ID ce_clean, revision 1)" in prompt
+    assert "# TestCase#1 (ce_clean): <my reason for this condition>" in prompt
     assert "Review verdict: change_requested" in prompt
     assert "The engine stayed armed" in prompt
     assert "Emit one CE trigger" in prompt
@@ -208,6 +221,37 @@ def test_prompt_renders_saved_review_fixture_and_both_source_contexts(lab_store)
     assert '"expected_signal_source": "reviewed"' in reviewed
     assert "Reviewed expected event timeline" in reviewed
     assert expectation["expectation"]["fixture_hash"]
+
+
+def test_prompt_uses_display_number_and_stable_id_for_a_custom_case(lab_store):
+    custom = copy.deepcopy(lab.STARTER_BY_ID["ce_clean"])
+    custom.pop("id")
+    custom["title"] = "Custom CE condition"
+    case = lab.save_case(custom)["case"]
+    run = lab.run_case(case["id"])["run"]
+    lab.review_run(run["id"], {"verdict": "correct", "view": "The crossing correctly starts this setup."})
+
+    prompt = lab.build_prompt(run["id"])["prompt"]
+    label = f"TestCase#{case['case_number']} ({case['id']})"
+    assert f"test case #{case['case_number']} (ID {case['id']}, revision 1)" in prompt
+    assert f"# {label}: <my reason for this condition>" in prompt
+    assert "The crossing correctly starts this setup." in prompt
+
+
+@pytest.mark.parametrize("case_id, verdict", [
+    ("ce_clean", "change_requested"),
+    ("pe_clean", "correct"),
+    ("ce_wick", "needs_evidence"),
+])
+def test_single_reasoning_input_appears_once_in_prompt(lab_store, case_id, verdict):
+    run = _run(case_id)
+    note = f"My {verdict} reasoning at the selected candle."
+    review = lab.review_run(run["id"], {"verdict": verdict, "view": note})["review"]
+    assert review["legacy"] is True
+    assert lab.get_run(run["id"])["review"]["view"] == note
+    prompt = lab.build_prompt(run["id"])["prompt"]
+    assert prompt.count(note) == 1
+    assert "My review and" in prompt
 
 
 def test_correct_and_evidence_prompts_branch(lab_store):
@@ -448,8 +492,8 @@ def test_export_includes_fix_trail_source_hashes_and_expectations(lab_store):
     assert len(expectations) > 1
     assert expectations[1][1] == 1
     log = next(item for item in list(book["Case Log"].values)[1:] if item[0] == "ce_clean")
-    assert log[23] == "Verified fixed"
-    assert "hunk" in log[29]
+    assert log[22] == "Verified fixed"
+    assert "hunk" in log[28]
 
 
 def test_new_routes_expose_pair_prompt_snapshot_status_and_error_codes(client, lab_store):
