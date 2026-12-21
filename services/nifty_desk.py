@@ -75,7 +75,7 @@ from nifty_three_phase import (
     simulate_patterns,
     simulate_trade_outcomes,
 )
-from services import nifty_levels
+from services import nifty_levels, nifty_option_archive
 from services.nifty_trace import (
     build_setup_traces,
     empty_trace_payload,
@@ -759,6 +759,27 @@ def _fetch_chain(expiry: str | None = None) -> OptionChain | None:
                 "error_at": None,
             }
         )
+    # Archive only a fresh market-hours API result. The recorder and browser
+    # may both fetch during a minute; the archive's primary key deduplicates it.
+    captured_at = chain.fetched_at.astimezone(IST)
+    if _market_open(captured_at) and captured_at.date() == datetime.now(IST).date():
+        try:
+            archived = _chain_payload(
+                chain.rows,
+                spot=chain.spot,
+                expiry=chain.expiry,
+                note="Recorded option chain · OI in lakh contracts",
+                call_total=chain.total_call_oi,
+                put_total=chain.total_put_oi,
+                pcr=chain.pcr,
+                max_pain=chain.max_pain,
+                strikes_each_side=3,
+            )
+            archived["source"] = "recorded"
+            archived["as_of"] = captured_at.isoformat()
+            nifty_option_archive.record(archived, captured_at)
+        except Exception:  # noqa: BLE001 - archive failure must not hide live OI
+            _LOG.warning("Could not archive the option-chain snapshot", exc_info=True)
     return chain
 
 
@@ -1025,6 +1046,7 @@ def _chain_payload(
     pcr: float | None = None,
     max_pain: float | None = None,
     default_iv_pct: float | None = None,
+    strikes_each_side: int = CHAIN_STRIKES_EACH_SIDE,
 ) -> dict:
     """JSON chain ladder around the ATM strike (same shape for live/replay)."""
     if chain_frame is None or chain_frame.empty:
@@ -1034,7 +1056,7 @@ def _chain_payload(
     step = int(step) if step else int(infer_strike_step(chain_frame["strike"]))
     atm = at_money_strike(spot_num, step) if spot_num is not None else None
     near = (
-        _chain_near(chain_frame, spot_num, count=CHAIN_STRIKES_EACH_SIDE)
+        _chain_near(chain_frame, spot_num, count=strikes_each_side)
         if spot_num is not None
         else chain_frame.sort_values("strike")
     )
@@ -4123,6 +4145,11 @@ def _replay_payload(
         )
 
     bars = _session_bar_rows(session)
+    try:
+        recorded_oi = nifty_option_archive.session_snapshots(day)
+    except Exception:  # noqa: BLE001 - missing/corrupt archive leaves replay usable
+        _LOG.warning("Could not read recorded OI for %s", day, exc_info=True)
+        recorded_oi = []
     time_set = {item["time"] for item in bars}
     base_oi = primary_built["base_oi"]
     base_iv = primary_built["base_iv"]
@@ -4432,6 +4459,13 @@ def _replay_payload(
         "tracks": tracks_payload,
         "bars": bars,
         "steps": steps,
+        "oi_recording": {
+            "available": bool(recorded_oi),
+            "count": len(recorded_oi),
+            "message": ("Recorded OI available for this day" if recorded_oi
+                        else "No recorded OI for this day; the option chain shown is synthetic."),
+            "snapshots": recorded_oi,
+        },
         "summary": summary,
         "traces": traces_payload,
         "options": {"ok": True, **options},

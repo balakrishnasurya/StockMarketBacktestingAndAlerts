@@ -556,7 +556,7 @@
             <span class="soft-pill violet">Synthetic OI Simulator</span>
             <span class="soft-pill" id="replayLevelCount">0 Levels Active</span>
           </div>
-          <p class="nifty-card-sub">The live desk, replayed candle by candle: Phase-1 Auto / Curated levels, the Phase-2 state machine, the Phase-3 OI gate and the paper account all re-run over a historical session. <span class="trace-footnote">Replay OI is a deterministic synthetic ladder, never the live snapshot.</span></p>
+          <p class="nifty-card-sub">The live desk, replayed candle by candle: Phase-1 Auto / Curated levels, the Phase-2 state machine, the Phase-3 OI gate and the paper account all re-run over a historical session. Recorded option data appears when available for the selected date.</p>
         </div>
         <div class="replay-actions">
           <select class="input select compact-select" id="replayScenarioSelect" aria-label="Replay session date">
@@ -665,10 +665,15 @@
           <div class="desk-card nifty-chain-card replay-chain-card">
             <div class="nifty-card-head">
               <div>
-                <h3 id="replayChainTitle">Synthetic Option Chain</h3>
+                <h3 id="replayChainTitle">Option Chain</h3>
                 <p class="nifty-card-sub" id="replayChainExpirySub">— · OI in lakh contracts · Click strike to highlight</p>
               </div>
               <span class="soft-pill warn" id="replayChainMaxPainChip">Max Pain: —</span>
+            </div>
+            <p class="nifty-card-sub" id="replayOiAvailability" role="status">Load a replay date to check for recorded OI.</p>
+            <div id="replayOiControls" hidden>
+              <label class="nifty-card-sub" for="replayOiScrubber">Recorded OI minute: <b id="replayOiTime">—</b></label>
+              <input type="range" id="replayOiScrubber" min="0" max="0" value="0" step="1" aria-label="Recorded option data minute">
             </div>
             <div class="chain-scroll">
               <table class="reference-chain">
@@ -682,7 +687,7 @@
                   </tr>
                 </thead>
                 <tbody id="replayChainTbody">
-                  <tr><td colspan="5" class="chain-empty">Load a replay session to see its synthetic chain.</td></tr>
+                  <tr><td colspan="5" class="chain-empty">Load a replay session to see its option chain.</td></tr>
                 </tbody>
               </table>
             </div>

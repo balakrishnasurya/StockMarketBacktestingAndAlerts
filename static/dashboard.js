@@ -2574,6 +2574,20 @@
         $$('#replayChainTbody tr').forEach((item) => item.classList.toggle('strike-selected', !same && Number(item.dataset.strike) === strike));
         DeskCharts.pinStrike($('#replayChart'), this.replayPinnedStrike);
       });
+      on($('#replayOiScrubber'), 'input', (event) => {
+        const snapshots = this.replay?.oi_recording?.snapshots || [];
+        const oiIndex = Math.max(0, Math.min(snapshots.length - 1, Number(event.target.value) || 0));
+        const minute = snapshots[oiIndex]?.time;
+        if (!minute) return;
+        const steps = this.replay?.steps || [];
+        let barIndex = 0;
+        for (let i = 0; i < steps.length; i += 1) {
+          if (steps[i].time <= minute) barIndex = i;
+          else break;
+        }
+        this.stopPlay();
+        this.stepReplay(barIndex, { oiIndex });
+      });
 
       on($('#optionChainTbody'), 'click', (event) => {
         const row = event.target.closest('tr[data-strike]');
@@ -3442,7 +3456,7 @@
       const body = document.getElementById(map.body);
       if (!body) return;
       const source = String(chain.source || '');
-      const title = source === 'synthetic' ? 'Synthetic OI · illustration' : source === 'stale' ? 'Stale Option Chain' : source === 'live' ? 'Live Option Chain' : 'Option Chain';
+      const title = source === 'synthetic' ? 'Synthetic OI · illustration' : source === 'recorded' ? 'Recorded Option Chain' : source === 'stale' ? 'Stale Option Chain' : source === 'live' ? 'Live Option Chain' : 'Option Chain';
       setTonedText(map.title, title);
       const chainDescription = chain.note || `${chain.expiry || '—'} · OI in lakh contracts`;
       setTonedText(map.sub, `${chainDescription} · Click strike to highlight`);
@@ -4462,6 +4476,11 @@
         this.stopPlay();
         const previousSession = this.replay?.session || null;
         this.replay = data;
+        const oiSnapshots = data.oi_recording?.snapshots || [];
+        const oiControls = $('#replayOiControls');
+        const oiScrubber = $('#replayOiScrubber');
+        if (oiControls) oiControls.hidden = !oiSnapshots.length;
+        if (oiScrubber) oiScrubber.max = String(Math.max(0, oiSnapshots.length - 1));
         // Reflect the server's canonical ids in the pickers/telemetry.
         this.replayScenario = normaliseReplayScenario(data.scenario || scenario);
         this.syncReplayScenarioPicker();
@@ -4501,7 +4520,7 @@
       }
     },
 
-    stepReplay(index) {
+    stepReplay(index, { oiIndex = null } = {}) {
       if (!this.replay || !(this.replay.steps || []).length) return;
       const steps = this.replay.steps;
       const bounded = Math.max(0, Math.min(steps.length - 1, index));
@@ -4570,7 +4589,22 @@
         pnlEl.classList.toggle('neg', isFinite(realized) && realized < 0);
       }
       this.renderReplayTracks(step);
-      this.renderReplayChain(step.chain || {});
+      const snapshots = this.replay.oi_recording?.snapshots || [];
+      const startMinute = Number(String(step.time || '').slice(0, 2)) * 60 + Number(String(step.time || '').slice(3, 5));
+      const snapshotIndex = oiIndex != null ? oiIndex : snapshots.findLastIndex((item) => {
+        const minute = Number(item.time.slice(0, 2)) * 60 + Number(item.time.slice(3, 5));
+        return minute >= startMinute && minute < startMinute + 5;
+      });
+      const recorded = snapshots[snapshotIndex];
+      const chain = recorded ? { ...recorded.chain, note: `${recorded.chain.expiry || '—'} · Recorded ${recorded.time} IST · OI in lakh contracts` } : step.chain || {};
+      this.renderReplayChain(chain);
+      setTonedText('replayOiTime', recorded ? `${recorded.time} IST` : '—');
+      const oiScrubber = $('#replayOiScrubber');
+      if (oiScrubber && recorded) oiScrubber.value = String(snapshotIndex);
+      setTonedText('replayOiAvailability', recorded
+        ? `Recorded OI for this day · ${snapshots.length} one-minute snapshots · showing ${recorded.time} IST`
+        : snapshots.length ? `Recorded OI exists for this day, but no snapshot was captured for the ${step.time} bar; showing synthetic OI.`
+          : 'No recorded OI for this day; showing synthetic OI.');
       this.renderReplayEvents(bounded);
       this.updateReplayLevelCount(step);
       this.renderReplayTraces();
@@ -4607,7 +4641,6 @@
       setTonedText('replayPhase3Threshold', isFinite(threshold) ? `${niftyNumber(threshold, 0)}L` : '—', 'warn');
       const pcr = step && step.chain ? Number(step.chain.pcr) : NaN;
       setTonedText('replayPhasePcr', `PCR: ${isFinite(pcr) ? niftyNumber(pcr, 2) : '—'}`, 'info');
-      this.syncReplayBasisInputs();
       this.renderReplayPaper(step);
     },
 

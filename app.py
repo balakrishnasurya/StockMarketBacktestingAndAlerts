@@ -1109,5 +1109,7 @@ if __name__ == "__main__":
     # the child so two daemon threads never poll the desk.
     if not debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true":
         scheduler.start()
+        from services import nifty_option_recorder
+        nifty_option_recorder.start()
     print(f"\n  NSE Strategy Desk -> http://127.0.0.1:{port}\n")
     app.run(host="127.0.0.1", port=port, debug=debug, threaded=True)

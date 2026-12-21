@@ -497,6 +497,27 @@ def test_replay_options_lists_choices(monkeypatch):
     assert all(item["label"] for item in options["scenarios"])
 
 
+def test_replay_exposes_recorded_oi_without_changing_strategy_gates(monkeypatch):
+    frame = _synthetic_days(days=6, seed=151)
+    monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
+    monkeypatch.setattr(desk.nifty_option_archive, "session_snapshots", lambda day: [])
+    baseline = desk.replay_payload()
+    assert baseline["ok"], baseline.get("error")
+    assert baseline["oi_recording"]["available"] is False
+    assert baseline["steps"][0]["chain"]["source"] == "synthetic"
+
+    recorded = {
+        "time": "09:16", "captured_at": "2026-10-06T09:16:02+05:30",
+        "chain": {"source": "recorded", "expiry": "2026-10-08", "rows": [{"strike": 25800}]},
+    }
+    monkeypatch.setattr(desk.nifty_option_archive, "session_snapshots", lambda day: [recorded])
+    replay = desk.replay_payload(session_date=baseline["session"])
+    assert replay["ok"], replay.get("error")
+    assert replay["oi_recording"]["available"] is True
+    assert replay["oi_recording"]["snapshots"] == [recorded]
+    assert replay["steps"][0]["phases"] == baseline["steps"][0]["phases"]
+
+
 def test_replay_honours_the_oi_threshold(monkeypatch):
     """Lab cases 15/16 decision: no fill-basis switch; the OI knob still works."""
     frame = _synthetic_days(days=6, seed=151)

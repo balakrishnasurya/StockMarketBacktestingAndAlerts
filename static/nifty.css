@@ -651,6 +651,8 @@ body.theme-light .nifty-terminal .desk-card {
 .replay-chart-head .chart-style-controls { flex-wrap: wrap; }
 .replay-chain-card { padding: 11px 12px; }
 .replay-chain-card .chain-scroll { max-height: 300px; }
+#replayOiControls { margin: 8px 0 10px; }
+#replayOiScrubber { display: block; width: 100%; margin-top: 5px; }
 .replay-level-editor-card,
 .replay-bottom-grid { margin-top: 12px; }
 .telemetry-rows { display: flex; flex-direction: column; gap: 6px; font-size: 0.65rem; }
