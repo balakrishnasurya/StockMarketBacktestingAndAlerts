@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="{{ asset_url('nifty.css') }}">
 <link rel="stylesheet" href="{{ asset_url('phase2_lab.css') }}">
 <link rel="stylesheet" href="{{ asset_url('phase3_lab.css') }}">
+<link rel="stylesheet" href="{{ asset_url('level_dna.css') }}">
 <link rel="stylesheet" href="{{ asset_url('telegram.css') }}">
 <style id="themeVars">{{ theme_css|safe }}</style>
 <script>
@@ -70,6 +71,7 @@ window.__BOOT__ = {
       {% include 'partials/nifty.html' %}
       {% include 'partials/phase2_lab.html' %}
       {% include 'partials/phase3_lab.html' %}
+      {% include 'partials/level_dna.html' %}
       {% include 'partials/telegram.html' %}
       {# [inactive:pages] The command-center, alerts, pnl, backtest, journal,
          api-monitor, strategies and theme-studio partials moved to inactive/ —
@@ -109,9 +111,11 @@ window.__BOOT__ = {
 <script src="{{ asset_url('vendor/lightweight-charts.standalone.v4.1.3.js') }}"></script>
 <script src="{{ asset_url('nifty_trace_view.js') }}"></script>
 <script src="{{ asset_url('setup_trace_log.js') }}"></script>
+<script src="{{ asset_url('curated_levels.js') }}"></script>
 <script src="{{ asset_url('dashboard.js') }}"></script>
 <script src="{{ asset_url('phase2_lab.js') }}"></script>
 <script src="{{ asset_url('phase3_lab.js') }}"></script>
+<script src="{{ asset_url('level_dna.js') }}"></script>
 <script src="{{ asset_url('telegram.js') }}"></script>
 </body>
 </html>

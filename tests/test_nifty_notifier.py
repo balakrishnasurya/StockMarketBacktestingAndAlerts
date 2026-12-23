@@ -482,7 +482,7 @@ def test_real_live_payload_exposes_an_extractable_trigger(monkeypatch, tmp_path)
     frame = _synthetic_days(days=6, seed=1)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
 
-    payload = desk.live_payload()
+    payload = desk.live_payload(tracks=["auto"])
     triggers = nifty_notifier.extract_triggers(payload)
 
     assert payload["ok"] is True

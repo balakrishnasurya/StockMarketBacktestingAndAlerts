@@ -4,11 +4,20 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pandas as pd
+import pytest
 
 from config import IST
 from services import nifty_option_archive as archive
 from services import nifty_desk as desk
 from nifty_oi import OptionChain
+
+
+@pytest.mark.parametrize("expiry", ["2026-11-26", "invalid", "", None])
+def test_archive_rejects_expired_or_invalid_expiry(tmp_path, monkeypatch, expiry):
+    monkeypatch.setattr(archive, "ARCHIVE_FILE", tmp_path / "oi.sqlite3")
+    chain = {"source": "recorded", "expiry": expiry, "rows": [{"strike": 25800}]}
+    assert not archive.record(chain, datetime(2026, 12, 22, 9, 15, tzinfo=IST))
+    assert not archive.ARCHIVE_FILE.exists()
 
 
 def test_archive_keeps_seven_strikes_and_one_snapshot_per_minute(tmp_path, monkeypatch):

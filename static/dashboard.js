@@ -2107,17 +2107,6 @@
     gap_down: 'Gap down',
     high_vol: 'High volatility',
   };
-  // Replay scenario ids served by ``_SCENARIOS`` in services/nifty_desk.py.
-  // The payload also ships the same labels in ``options.scenarios``; this map is
-  // the fallback for a payload without the embedded catalog.
-  const SCENARIO_LABELS = {
-    mixed: 'Mixed',
-    put_buildup: 'Put buildup',
-    call_buildup: 'Call buildup',
-    unwind: 'Unwind',
-    expiry_pin: 'Expiry pin',
-    shock: 'Shock',
-  };
   // Session count each chart range pill promises; ``all`` covers whatever the
   // payload carries. The server caps the number of bars it returns, so a pill
   // may ask for more sessions than are loaded.
@@ -2146,6 +2135,17 @@
     const n = Number(value);
     if (!isFinite(n)) return '—';
     return `${n > 0 ? '+' : ''}${niftyNumber(n, digits)}`;
+  }
+
+  // The chain API supplies OI in lakhs, including its signed change.
+  function niftyOi(value, signed = false) {
+    const n = niftyMaybeNumber(value);
+    if (!isFinite(n)) return '—';
+    const absolute = Math.abs(n);
+    const amount = absolute >= 1 ? absolute : absolute >= 0.01 ? absolute * 100 : absolute * 100000;
+    const unit = absolute >= 1 ? 'L' : absolute >= 0.01 ? 'K' : '';
+    const sign = n < 0 ? '−' : signed && n > 0 ? '+' : '';
+    return `${sign}${amount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}${unit}`;
   }
 
   function niftyVolume(value) {
@@ -2247,14 +2247,6 @@
     return REPLAY_SCENARIO_ALIASES[key] || key;
   }
 
-  function replayScenarioLabel(replay, options) {
-    const key = String((replay && replay.scenario) || '').trim().toLowerCase();
-    if (!key) return '—';
-    const catalog = (options && Array.isArray(options.scenarios)) ? options.scenarios : [];
-    const entry = catalog.find((item) => String(item && item.id).toLowerCase() === key);
-    return String((entry && entry.label) || SCENARIO_LABELS[key] || key);
-  }
-
   function nearestNiftyLevels(levels, price, count = 6) {
     const numeric = (levels || []).filter((level) => isFinite(Number(level.price)));
     numeric.sort((a, b) => Math.abs(Number(a.price) - price) - Math.abs(Number(b.price) - price));
@@ -2281,6 +2273,8 @@
     // Replay scenario id (services/nifty_desk.py `_SCENARIOS`); the markup has
     // no picker yet, so the transport uses this state and defaults to 'mixed'.
     replayScenario: 'mixed',
+    replayOiSource: 'auto',
+    replayLoadId: 0,
     // Replay mirrors the live desk's Phase-1/2/3 controls. Replay owns its own
     // values so experimenting with a historical session never rewrites the
     // live desk's threshold or the saved Phase-1 track settings.
@@ -2288,7 +2282,6 @@
     replayTracks: ['auto'],
     replayLevelsState: null,
     replayLevelEditorOpen: false,
-    replayLevelBusy: false,
     replayChartStyle: 'candles',
     replayOverlays: { vwap: false, ema20: false, ema50: false, zones: true, volume: false },
     replayDrawingTool: 'cursor',
@@ -2296,7 +2289,6 @@
     replayEvents: [],
     replayEventFilter: 'all',
     replayEventTrackFilter: 'all',
-    replayTraceTrackFilter: 'all',
     initialized: false,
     loading: false,
     pendingLive: false,
@@ -2307,8 +2299,6 @@
     eventTrackFilter: 'all',
     oiThreshold: 12,
     traces: null,
-    replayTraceDirectionFilter: 'all',
-    replayTraceStateFilter: 'all',
     traceExpanded: new Set(),
     replayTraceExpanded: new Set(),
     tracePhaseDetails: false,
@@ -2319,7 +2309,6 @@
     levelEditorOpen: false,
     levelBusy: false,
     selectedTraceId: null,
-    replayTraceFilter: 'all',
     selectedReplayTraceId: null,
     events: [],
     chartFull: null,
@@ -2381,6 +2370,15 @@
       on($('#levelEditorClose'), 'click', () => this.closeLevelEditor());
       on($('#levelSyncBtn'), 'click', () => this.syncLevels());
       on($('#levelResetBtn'), 'click', () => this.resetLevels());
+      on($('#levelSaveBtn'), 'click', () => this.saveLevels());
+      on($('#autoLevelList'), 'click', (event) => {
+        const button = event.target.closest('[data-level-import]');
+        if (button) this.importAutoLevel(button.dataset.levelImport);
+      });
+      on(window, 'beforeunload', (event) => {
+        if (!this.curatedEditor?.dirty && !this.replayCuratedEditor?.dirty) return;
+        event.preventDefault(); event.returnValue = '';
+      });
       on($('#levelAddForm'), 'submit', (event) => {
         event.preventDefault();
         this.addLevel();
@@ -2453,28 +2451,7 @@
         });
       });
 
-      on($('#replayTraceFilter'), 'change', (event) => {
-        this.replayTraceFilter = String(event.target.value || 'all');
-        this.renderReplayTraces();
-      });
-      on($('#replayTraceList'), 'click', (event) => {
-        if (this.handleTraceDetails(event, 'replay')) return;
-        const button = event.target.closest('[data-trace-view]');
-        if (!button) return;
-        this.viewReplayTrace(button.dataset.traceView);
-      });
-      on($('#replayTraceClearBtn'), 'click', () => this.clearReplayTraceView());
-      on($('#replayTraceCsvBtn'), 'click', () => this.downloadTraceCsv('replay'));
-      on($('#replayTraceTrackFilter'), 'change', (event) => {
-        this.replayTraceTrackFilter = String(event.target.value || 'all');
-        this.renderReplayTraces();
-      });
-      ['replayTraceDirectionFilter', 'replayTraceStateFilter'].forEach((id) => {
-        on(document.getElementById(id), 'change', (event) => {
-          this[id] = event.target.value;
-          this.renderReplayTraces();
-        });
-      });
+      this.initReplaySetupTraceLog();
       ['live', 'replay'].forEach((source) => {
         const host = document.getElementById(source === 'live' ? 'traceChartReview' : 'replayTraceChartReview');
         on(host, 'click', (event) => {
@@ -2484,7 +2461,7 @@
           if (action === 'fit') this.refreshTraceView(source, true);
           if (action === 'clear') source === 'live' ? this.clearTraceView() : this.clearReplayTraceView();
           if (action === 'back') {
-            const list = document.getElementById(source === 'live' ? 'setupTraceBody' : 'replayTraceList');
+            const list = document.getElementById(source === 'live' ? 'setupTraceBody' : 'replayTraceBody');
             const target = source === 'live'
               ? list?.querySelector('tr.is-selected')
               : (list?.querySelector('.is-selected') || list);
@@ -2499,7 +2476,7 @@
       });
 
       /* Replay Phase-1 tracks / level editor: the same controls and behaviour
-         as the live desk, bound to the replayed session's curated ladder. */
+         as the live desk, using the same saved Curated ladder. */
       $$('[data-replay-track]').forEach((button) => {
         on(button, 'click', () => this.toggleReplayTrack(button.dataset.replayTrack));
       });
@@ -2507,6 +2484,11 @@
       on($('#replayLevelEditorClose'), 'click', () => this.closeReplayLevelEditor());
       on($('#replayLevelSyncBtn'), 'click', () => this.syncReplayLevels());
       on($('#replayLevelResetBtn'), 'click', () => this.resetReplayLevels());
+      on($('#replayLevelSaveBtn'), 'click', () => this.saveLevels(true));
+      on($('#replayAutoLevelList'), 'click', (event) => {
+        const button = event.target.closest('[data-level-import]');
+        if (button) this.importAutoLevel(button.dataset.levelImport, true);
+      });
       on($('#replayLevelAddForm'), 'submit', (event) => {
         event.preventDefault();
         this.addReplayLevel();
@@ -2571,11 +2553,15 @@
         if (!isFinite(strike)) return;
         const same = this.replayPinnedStrike === strike;
         this.replayPinnedStrike = same ? null : strike;
-        $$('#replayChainTbody tr').forEach((item) => item.classList.toggle('strike-selected', !same && Number(item.dataset.strike) === strike));
+        $$('#replayChainTbody tr[data-strike]').forEach((item) => {
+          const selected = !same && Number(item.dataset.strike) === strike;
+          item.classList.toggle('strike-selected', selected);
+          item.querySelector('.strike-pin')?.setAttribute('aria-pressed', String(selected));
+        });
         DeskCharts.pinStrike($('#replayChart'), this.replayPinnedStrike);
       });
       on($('#replayOiScrubber'), 'input', (event) => {
-        const snapshots = this.replay?.oi_recording?.snapshots || [];
+        const snapshots = this.replay?.oi_snapshots || [];
         const oiIndex = Math.max(0, Math.min(snapshots.length - 1, Number(event.target.value) || 0));
         const minute = snapshots[oiIndex]?.time;
         if (!minute) return;
@@ -2586,7 +2572,7 @@
           else break;
         }
         this.stopPlay();
-        this.stepReplay(barIndex, { oiIndex });
+        this.stepReplay(barIndex);
       });
 
       on($('#optionChainTbody'), 'click', (event) => {
@@ -2596,7 +2582,11 @@
         if (!isFinite(strike)) return;
         const same = this.pinnedStrike === strike;
         this.pinnedStrike = same ? null : strike;
-        $$('#optionChainTbody tr').forEach((item) => item.classList.toggle('strike-selected', !same && Number(item.dataset.strike) === strike));
+        $$('#optionChainTbody tr[data-strike]').forEach((item) => {
+          const selected = !same && Number(item.dataset.strike) === strike;
+          item.classList.toggle('strike-selected', selected);
+          item.querySelector('.strike-pin')?.setAttribute('aria-pressed', String(selected));
+        });
         DeskCharts.pinStrike($('#niftyChart'), this.pinnedStrike);
       });
 
@@ -2622,6 +2612,23 @@
         });
       }
       this.syncReplayScenarioPicker();
+
+      on($('#replayOiSource'), 'change', () => {
+        this.replayOiSource = $('#replayOiSource').value || 'auto';
+        this.syncReplayOiControls();
+        if (this.replay) this.loadReplay({ keepIndex: this.replayIndex });
+      });
+      on($('#replayOiExpiry'), 'change', () => {
+        if (this.replay) this.loadReplay({ keepIndex: this.replayIndex });
+      });
+      on($('#replayOiRefreshBtn'), 'click', () => {
+        const picker = $('#replayOiSource');
+        if (picker) picker.value = 'historical';
+        this.replayOiSource = 'historical';
+        this.syncReplayOiControls();
+        this.loadReplay({ keepIndex: this.replayIndex, refreshOi: true });
+      });
+      this.syncReplayOiControls();
 
       this.syncAtmosphere();
       this.syncChartGroups();
@@ -2831,6 +2838,13 @@
         this.tracks = enabled;
       }
       this.levelsState = payload.levels_state || null;
+      this.receiveSavedLevels(this.levelsState);
+      const savedRevision = this.curatedEditor?.latest?.saved_revision;
+      if (savedRevision != null && this.replay?.session && this.replayTracks.includes('curated')
+          && this.replay.levels_state?.saved_revision !== savedRevision
+          && this.replayRequestedSavedRevision !== savedRevision) {
+        this.loadReplay({ silent: true, keepIndex: this.replayIndex });
+      }
       this.syncTrackControls();
 
       // Keep the raw value: Number(null) would become 0 and fabricate a
@@ -2949,209 +2963,159 @@
       button.setAttribute('aria-expanded', this.levelEditorOpen ? 'true' : 'false');
     },
 
-    renderLevelsState(force = false) {
-      const card = $('#levelEditorCard');
+    receiveSavedLevels(state, replay = false) {
+      if (!state || state.mode !== 'saved') return;
+      const { Editor, sharedState } = window.NiftyCuratedLevels;
+      if (!this.curatedEditor) this.curatedEditor = new Editor();
+      if (!this.replayCuratedEditor) this.replayCuratedEditor = new Editor();
+      const editor = replay ? this.replayCuratedEditor : this.curatedEditor;
+      const peer = replay ? this.curatedEditor : this.replayCuratedEditor;
+      // A delayed response can update its session's Auto context without
+      // rolling back a newer shared saved revision received by the other desk.
+      if (peer.latest?.saved_revision > state.saved_revision) state = sharedState(state, peer.latest);
+      editor.receive(state);
+      peer.receiveShared(editor.latest);
+      if (this.curatedEditor.latest) this.levelsState = this.curatedEditor.latest;
+      if (this.replayCuratedEditor.latest) this.replayLevelsState = this.replayCuratedEditor.latest;
+      this.renderLevelsState();
+      this.renderReplayLevelsState();
+    },
+
+    renderLevelsState(force = false) { this.renderSavedLevelEditor(false, force); },
+    renderReplayLevelsState(force = false) { this.renderSavedLevelEditor(true, force); },
+
+    renderSavedLevelEditor(replay = false, force = false) {
+      const id = (name) => replay ? `replay${name[0].toUpperCase()}${name.slice(1)}` : name;
+      const card = $(`#${id('levelEditorCard')}`);
       if (!card || card.hidden) return;
       const focused = document.activeElement;
       if (!force && focused && card.contains(focused) && focused.tagName === 'INPUT') return;
-      const state = this.levelsState;
-      if (!state) {
-        const host = $('#curatedLevelList');
-        if (host) host.innerHTML = '<div class="event-empty">Levels unavailable.</div>';
-        return;
-      }
-      const counts = state.counts || {};
-      setTonedText('levelEditorRevision', `rev ${state.revision ?? 0}`);
-      const seededAt = String(state.seeded_at || '').slice(11, 16);
-      setTonedText(
-        'levelEditorSeeded',
-        state.seeded ? `Seeded${seededAt ? ` ${seededAt}` : ''}` : 'Not seeded',
-        state.seeded ? 'pos' : 'warn',
-      );
-      setTonedText(
-        'autoLevelMeta',
-        `${state.auto?.count || 0} levels${state.spot != null ? ` · spot ${niftyNumber(state.spot, 2)}` : ''}`,
-      );
-      setTonedText(
-        'curatedLevelMeta',
-        `${state.curated?.count || 0} levels · ${counts.locked || 0} locked · ${counts.manual || 0} manual · ${counts.carried || 0} kept`,
-      );
-
-      const autoHost = $('#autoLevelList');
-      if (autoHost) {
-        const rows = state.auto?.items || [];
-        autoHost.innerHTML = rows.length
-          ? rows.map((row) => this.autoLevelRow(row)).join('')
-          : '<div class="event-empty">No Auto levels for this session.</div>';
-      }
-
-      const curatedHost = $('#curatedLevelList');
-      if (curatedHost) {
-        const items = state.curated?.items || [];
-        const removed = state.curated?.removed || [];
-        if (!state.curated?.seeded) {
-          curatedHost.innerHTML = '<div class="event-empty">Curated levels are not seeded yet.</div>';
-        } else if (!items.length && !removed.length) {
-          curatedHost.innerHTML = '<div class="event-empty">No curated levels. Add one below.</div>';
-        } else {
-          curatedHost.innerHTML = [
-            ...items.map((row) => this.curatedLevelRow(row)),
-            ...removed.map((row) => this.removedLevelRow(row)),
-          ].join('');
-        }
-      }
+      const editor = replay ? this.replayCuratedEditor : this.curatedEditor;
+      const state = editor?.latest;
+      if (!state) return;
+      const items = editor.rows;
+      card.setAttribute('aria-busy', this.levelBusy ? 'true' : 'false');
+      setTonedText(id('levelEditorRevision'), `rev ${state.saved_revision ?? 0}`);
+      setTonedText(id('levelEditorSeeded'), editor.conflict ? 'Saved elsewhere'
+        : editor.dirty ? 'Unsaved changes' : state.saved_at ? 'Saved' : 'Not saved yet', editor.dirty ? 'warn' : 'pos');
+      setTonedText(id('levelEditorNote'), editor.conflict
+        ? 'Shared levels changed elsewhere. Discard this draft to load the latest saved ladder.'
+        : editor.dirty ? 'Both studios still use the saved ladder. Save levels to apply this draft to both.'
+          : state.note || 'One saved Curated ladder is shared by Live Desk and Replay Studio.');
+      const save = $(`#${id('levelSaveBtn')}`);
+      if (save) { save.disabled = this.levelBusy || !editor.canSave; save.textContent = this.levelBusy ? 'Saving…' : 'Save levels'; }
+      const discard = $(`#${id('levelResetBtn')}`);
+      if (discard) discard.disabled = this.levelBusy || !editor.dirty;
+      setTonedText(id('autoLevelMeta'), `${state.auto?.count || 0} levels${state.spot != null ? ` · ${replay ? 'session close' : 'spot'} ${niftyNumber(state.spot, 2)}` : ''}`);
+      setTonedText(id('curatedLevelMeta'), `${items.length} draft levels · ${state.curated?.count || 0} saved · shared`);
+      const autoHost = $(`#${id('autoLevelList')}`);
+      if (autoHost) autoHost.innerHTML = state.auto?.items.length
+        ? state.auto.items.map((row) => this.autoLevelRow(row, editor)).join('')
+        : '<div class="event-empty">No Auto levels for this session.</div>';
+      const curatedHost = $(`#${id('curatedLevelList')}`);
+      if (curatedHost) curatedHost.innerHTML = items.length
+        ? items.map((row) => this.curatedLevelRow(row)).join('')
+        : '<div class="event-empty">No curated levels. Add a price or import from Auto, then save.</div>';
+      ['levelSyncBtn', 'levelEditorClose', 'levelAddPrice', 'levelAddTag'].forEach((name) => {
+        const control = $(`#${id(name)}`); if (control) control.disabled = this.levelBusy;
+      });
+      const add = $(`#${id('levelAddForm')} button`); if (add) add.disabled = this.levelBusy;
+      if (this.levelBusy) card.querySelectorAll('.level-list input, .level-list button')
+        .forEach((control) => { control.disabled = true; });
     },
 
-    autoLevelRow(row) {
+    autoLevelRow(row, editor = null) {
       const bits = [];
       if (row.touches) bits.push(`${row.touches} touches`);
       if (row.major) bits.push('MAJOR');
+      const imported = editor?.rows.some((item) => item.id === row.id
+        || (item.origin_id && item.origin_id === row.origin_id) || Math.abs(item.price - row.price) < 1);
       return `<div class="level-row auto">
         <span class="level-tag">${fmt.esc(row.tag || '—')}</span>
         <b class="level-price num">${niftyNumber(row.price, 2)}</b>
         <span class="level-meta">${fmt.esc(bits.join(' · '))}</span>
+        ${editor ? `<button type="button" class="btn btn-sm" data-level-import="${fmt.esc(row.id)}" ${imported ? 'disabled' : ''}>Import</button>` : ''}
       </div>`;
     },
 
     curatedLevelRow(row) {
       const locked = Boolean(row.locked);
       const edited = Boolean(row.edited);
-      const carried = Boolean(row.carry);
       const originPrice = row.origin_price != null ? Number(row.origin_price) : null;
       const delta = edited && originPrice != null ? Number(row.price) - originPrice : null;
-      const carryTitle = carried
-        ? `Kept${row.carried_from ? ` from ${row.carried_from}` : ''} — click to make it this session only`
-        : 'This session only — click to keep it for future sessions';
       return `<div class="level-row curated${locked ? ' is-locked' : ''}" data-level-row="${fmt.esc(row.id)}">
         <button type="button" class="level-lock-btn${locked ? ' is-locked' : ''}" data-level-lock="${fmt.esc(row.id)}" data-locked="${locked}" title="${locked ? 'Unlock level' : 'Lock level'}" aria-label="${locked ? 'Unlock level' : 'Lock level'}"><i class="fa-solid ${locked ? 'fa-lock' : 'fa-lock-open'}"></i></button>
         <input class="input level-price-input" type="number" step="0.05" inputmode="decimal" value="${fmt.esc(row.price)}" data-level-price="${fmt.esc(row.id)}" ${locked ? 'disabled' : ''} aria-label="Level price">
         <span class="level-tag">${fmt.esc(row.tag || '—')}</span>
-        <span class="level-source ${row.origin === 'manual' ? 'manual' : 'auto'}">${row.origin === 'manual' ? 'MANUAL' : 'AUTO'}${edited ? ' · EDITED' : ''}</span>
+        <span class="level-source ${row.origin === 'manual' ? 'manual' : 'auto'}">${row.origin === 'manual' ? 'MANUAL' : 'AUTO · IMPORTED'}${edited ? ' · EDITED' : ''}</span>
         ${delta != null ? `<span class="level-delta ${delta >= 0 ? 'pos' : 'neg'}">${delta >= 0 ? '+' : ''}${niftyNumber(delta, 2)}</span>` : ''}
-        <button type="button" class="level-carry-btn${carried ? ' is-carried' : ''}" data-level-carry="${fmt.esc(row.id)}" data-carry="${carried}" title="${fmt.esc(carryTitle)}" aria-label="${carried ? 'Stop keeping this level' : 'Keep this level for future sessions'}"><i class="fa-solid fa-thumbtack"></i></button>
         <button type="button" class="level-remove-btn" data-level-remove="${fmt.esc(row.id)}" title="Remove level" aria-label="Remove level"><i class="fa-solid fa-xmark"></i></button>
       </div>`;
     },
 
-    removedLevelRow(row) {
-      return `<div class="level-row removed">
-        <span class="level-tag">${fmt.esc(row.tag || '—')}</span>
-        <b class="level-price num">${niftyNumber(row.price, 2)}</b>
-        <span class="level-meta">REMOVED</span>
-        <button type="button" class="btn btn-sm" data-level-restore="${fmt.esc(row.id)}"><i class="fa-solid fa-rotate-left"></i> Restore</button>
-      </div>`;
+    editCurated(change, replay = false) {
+      const editor = replay ? this.replayCuratedEditor : this.curatedEditor;
+      if (this.levelBusy || !editor?.state) return false;
+      try { change(editor); this.renderSavedLevelEditor(replay, true); return true; }
+      catch (err) { toast(err.message, 'warn', 3500); this.renderSavedLevelEditor(replay, true); return false; }
     },
 
-    handleLevelListClick(event) {
+    handleLevelListClick(event, replay = false) {
       const lock = event.target.closest('[data-level-lock]');
-      if (lock) {
-        this.setLevelLock(lock.dataset.levelLock, lock.dataset.locked !== 'true');
-        return;
-      }
-      const carry = event.target.closest('[data-level-carry]');
-      if (carry) {
-        this.setLevelCarry(carry.dataset.levelCarry, carry.dataset.carry !== 'true');
-        return;
-      }
+      if (lock) { this.editCurated((editor) => editor.setLocked(lock.dataset.levelLock, lock.dataset.locked !== 'true'), replay); return; }
       const remove = event.target.closest('[data-level-remove]');
-      if (remove) {
-        this.removeLevel(remove.dataset.levelRemove);
-        return;
-      }
-      const restore = event.target.closest('[data-level-restore]');
-      if (restore) this.restoreLevel(restore.dataset.levelRestore);
+      if (remove) this.editCurated((editor) => editor.remove(remove.dataset.levelRemove), replay);
     },
 
-    handleLevelPriceChange(event) {
+    handleLevelPriceChange(event, replay = false) {
       const input = event.target.closest('input[data-level-price]');
-      if (!input) return;
-      const id = input.dataset.levelPrice;
-      const price = Number(input.value);
-      if (!isFinite(price) || price <= 0) {
-        toast('Enter a valid level price.', 'warn');
-        this.renderLevelsState(true);
-        return;
-      }
-      const row = (this.levelsState?.curated?.items || []).find((item) => String(item.id) === String(id));
-      if (row && Math.abs(Number(row.price) - price) < 0.001) return;
-      this.updateLevelPrice(id, price);
+      if (input) this.editCurated((editor) => editor.setPrice(input.dataset.levelPrice, Number(input.value)), replay);
     },
 
-    async postLevels(action, body = {}) {
-      if (this.levelBusy) return null;
+    addLevel(replay = false) {
+      const priceInput = $(replay ? '#replayLevelAddPrice' : '#levelAddPrice');
+      const tagInput = $(replay ? '#replayLevelAddTag' : '#levelAddTag');
+      if (this.editCurated((editor) => editor.add(Number(priceInput?.value), tagInput?.value || ''), replay)) {
+        if (priceInput) priceInput.value = ''; if (tagInput) tagInput.value = '';
+      }
+    },
+
+    importAutoLevel(id, replay = false) {
+      const editor = replay ? this.replayCuratedEditor : this.curatedEditor;
+      const row = editor?.latest?.auto?.items.find((item) => item.id === id);
+      if (row) this.editCurated((draft) => draft.importRows([row]), replay);
+    },
+
+    syncLevels(replay = false) {
+      let added = 0;
+      if (this.editCurated((editor) => { added = editor.importRows(editor.latest?.auto?.items || []); }, replay)) {
+        toast(`${added} Auto levels added to draft. Save levels to apply to both studios.`, 'info', 3200);
+      }
+    },
+
+    resetLevels(replay = false) {
+      if (this.levelBusy) return;
+      (replay ? this.replayCuratedEditor : this.curatedEditor)?.discard();
+      this.renderSavedLevelEditor(replay, true);
+    },
+
+    async saveLevels(replay = false) {
+      const editor = replay ? this.replayCuratedEditor : this.curatedEditor;
+      if (this.levelBusy || !editor?.canSave) return;
+      const body = editor.payload();
       this.levelBusy = true;
+      this.renderLevelsState(true); this.renderReplayLevelsState(true);
       try {
-        const data = await api(`/api/nifty/levels/${action}`, {
-          method: 'POST',
-          body: { session: this.levelsState?.session, ...body },
-        });
-        if (data?.levels_state) {
-          this.levelsState = data.levels_state;
-          this.renderLevelsState(true);
-        }
-        if (data?.warning) toast(data.warning, 'warn', 3200);
+        const data = await api('/api/nifty/levels/save', { method: 'POST', body: {
+          session: editor.latest.session, source: replay ? 'replay' : 'live', ...body,
+        } });
+        editor.accept(data.levels_state);
+        this.receiveSavedLevels(data.levels_state, replay);
+        toast('Shared Curated levels saved for Live Desk and Replay Studio.', 'success', 2800);
         this.loadLive({ force: false });
-        return data;
-      } catch (err) {
-        toast(`Levels: ${err.message}`, 'error', 5200);
-        this.renderLevelsState(true);
-        return null;
-      } finally {
-        this.levelBusy = false;
-      }
-    },
-
-    async setLevelLock(id, locked) {
-      const data = await this.postLevels('lock', { id, locked });
-      if (data) toast(locked ? 'Level locked.' : 'Level unlocked.', 'info', 1600);
-    },
-
-    async setLevelCarry(id, carry) {
-      const data = await this.postLevels('carry', { id, carry });
-      if (data) toast(carry ? 'Level will follow you into the next session.' : 'Level is this session only.', 'info', 1800);
-    },
-
-    async updateLevelPrice(id, price) {
-      const data = await this.postLevels('update', { id, price });
-      if (data) toast('Level updated.', 'success', 1600);
-    },
-
-    async removeLevel(id) {
-      const data = await this.postLevels('remove', { id });
-      if (data) toast('Level removed from the curated track.', 'info', 1800);
-    },
-
-    async restoreLevel(id) {
-      const data = await this.postLevels('restore', { id });
-      if (data) toast('Level restored.', 'success', 1800);
-    },
-
-    async addLevel() {
-      const priceInput = $('#levelAddPrice');
-      const tagInput = $('#levelAddTag');
-      const price = Number(priceInput?.value);
-      if (!isFinite(price) || price <= 0) {
-        toast('Enter a valid level price.', 'warn');
-        priceInput?.focus();
-        return;
-      }
-      const data = await this.postLevels('add', { price, tag: tagInput?.value || '', carry: $('#levelAddCarry')?.checked ?? true });
-      if (!data) return;
-      if (priceInput) priceInput.value = '';
-      if (tagInput) tagInput.value = '';
-      toast('Level added to the curated track.', 'success', 2000);
-    },
-
-    async syncLevels() {
-      const data = await this.postLevels('sync');
-      if (!data) return;
-      toast(`Synced · +${data.added || 0} added · ${data.updated || 0} updated · ${data.removed || 0} dropped`, 'success', 3200);
-    },
-
-    async resetLevels() {
-      if (!window.confirm('Reset the Auto rows of the curated ladder for this session? Locked and kept levels are preserved.')) return;
-      const data = await this.postLevels('reset');
-      if (data) toast('Curated levels reset to Auto.', 'success', 2200);
+        if (this.replay?.session) this.loadReplay({ silent: true, keepIndex: this.replayIndex });
+      } catch (err) { toast(`Levels: ${err.message}`, 'error', 5200); }
+      finally { this.levelBusy = false; this.renderLevelsState(true); this.renderReplayLevelsState(true); }
     },
 
     setDataStatus(message, warning = false) {
@@ -3449,6 +3413,9 @@
         pcr: 'chainPcr',
         ratioCall: 'chainRatioCall',
         ratioPut: 'chainRatioPut',
+        maxPain: 'chainMaxPainChip',
+        expiry: 'chainExpiry',
+        asOf: 'chainAsOf',
       };
       // ``undefined`` means "the live desk's pinned strike"; an explicit null
       // means this chart has no pinned strike (the replay mirror passes it).
@@ -3456,34 +3423,61 @@
       const body = document.getElementById(map.body);
       if (!body) return;
       const source = String(chain.source || '');
-      const title = source === 'synthetic' ? 'Synthetic OI · illustration' : source === 'recorded' ? 'Recorded Option Chain' : source === 'stale' ? 'Stale Option Chain' : source === 'live' ? 'Live Option Chain' : 'Option Chain';
+      const title = source === 'historical' ? 'Historical Upstox · Option Chain' : source === 'synthetic' ? 'Synthetic OI · illustration' : source === 'recorded' ? 'Recorded Option Chain' : source === 'stale' ? 'Stale Option Chain' : source === 'live' ? 'Live Option Chain' : 'Option Chain';
       setTonedText(map.title, title);
       const chainDescription = chain.note || `${chain.expiry || '—'} · OI in lakh contracts`;
       setTonedText(map.sub, `${chainDescription} · Click strike to highlight`);
+      const expiry = /^\d{4}-\d{2}-\d{2}$/.test(chain.expiry || '') ? new Date(`${chain.expiry}T12:00:00Z`) : null;
+      const expiryLabel = expiry && isFinite(expiry.getTime())
+        ? expiry.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).toUpperCase()
+        : chain.expiry || '—';
+      setTonedText(map.expiry, `Expiry ${expiryLabel}`);
+      setTonedText(map.asOf, chain.as_of ? `As of ${niftyStamp(chain.as_of)}`
+        : source === 'synthetic' ? 'Illustrative data' : 'Snapshot time unavailable');
       if (map.maxPain) {
         setTonedText(
           map.maxPain,
-          `Max Pain: ${chain.max_pain != null ? niftyNumber(chain.max_pain, 0) : '—'}`,
+          `${source === 'synthetic' ? 'Synthetic ' : ''}Max Pain: ${chain.max_pain != null ? niftyNumber(chain.max_pain, 0) : '—'}`,
           source === 'synthetic' ? 'warn' : 'violet',
         );
       }
-      const rows = (chain.rows || []).slice().sort((a, b) => Number(a.strike) - Number(b.strike));
+      const rows = (Array.isArray(chain.rows) ? chain.rows : [])
+        .filter((row) => row && isFinite(niftyMaybeNumber(row.strike)) && Number(row.strike) > 0)
+        .slice().sort((a, b) => Number(a.strike) - Number(b.strike));
       if (!rows.length) {
         body.innerHTML = '<tr><td colspan="5" class="chain-empty">No option-chain snapshot available.</td></tr>';
       } else {
-        body.innerHTML = rows.map((row) => {
-          const callChg = row.call_oi_chg == null ? NaN : Number(row.call_oi_chg);
-          const putChg = row.put_oi_chg == null ? NaN : Number(row.put_oi_chg);
-          const callDelta = `<span class="oi-delta ${callChg > 0 ? 'up' : callChg < 0 ? 'down' : ''}">${isFinite(callChg) ? niftySigned(callChg, 2) : '—'}</span>`;
-          const putDelta = `<span class="oi-delta ${putChg > 0 ? 'up' : putChg < 0 ? 'down' : ''}">${isFinite(putChg) ? niftySigned(putChg, 2) : '—'}</span>`;
-          const classes = [row.atm ? 'atm' : '', row.max_pain ? 'max-pain' : '', pinnedStrike === Number(row.strike) ? 'strike-selected' : ''].filter(Boolean).join(' ');
-          return `<tr data-strike="${Number(row.strike)}" class="${classes}">
-            <td class="left"><span class="oi-cell"><span class="call-oi">${niftyNumber(row.call_oi, 2)}</span>${callDelta}</span></td>
-            <td>${niftyNumber(row.call_ltp, 2)}</td>
-            <td class="strike">${niftyNumber(row.strike, 0)}${row.max_pain ? ' <span class="strike-tag">★</span>' : ''}${row.atm ? '<span class="strike-tag">ATM</span>' : ''}</td>
-            <td class="left">${niftyNumber(row.put_ltp, 2)}</td>
-            <td class="right"><span class="oi-cell">${putDelta}<span class="put-oi">${niftyNumber(row.put_oi, 2)}</span></span></td>
-          </tr>`;
+        const spot = niftyMaybeNumber(chain.spot);
+        const atm = niftyMaybeNumber(chain.atm);
+        const maxOi = (side) => rows.reduce((max, row) => Math.max(max, niftyMaybeNumber(row[`${side}_oi`]) || 0), 0);
+        const callMax = maxOi('call');
+        const putMax = maxOi('put');
+        const oiCell = (row, side, max, itm) => {
+          const oi = niftyMaybeNumber(row[`${side}_oi`]);
+          const change = niftyMaybeNumber(row[`${side}_oi_chg`]);
+          const width = isFinite(oi) && oi >= 0 && max > 0 ? Math.min(100, (oi / max) * 100) : 0;
+          const delta = `<span class="oi-delta ${change > 0 ? 'up' : change < 0 ? 'down' : ''}">(${niftyOi(change, true)})</span>`;
+          return `<td class="chain-oi ${side}-side ${side === 'call' ? 'left' : 'right'}${itm ? ' is-itm' : ''}">
+            <div class="chain-oi-visual"><span class="oi-bar" style="width:${width.toFixed(2)}%" aria-hidden="true"></span>
+            <span class="oi-cell"><span class="${side}-oi">${oi >= 0 ? niftyOi(oi) : '—'}</span>${delta}</span></div></td>`;
+        };
+        const spotRow = `<tr class="chain-spot-row"><td colspan="5"><div class="chain-spot-line"><span>Spot ${niftyNumber(spot, 2)}</span></div></td></tr>`;
+        body.innerHTML = rows.map((row, index) => {
+          const strike = Number(row.strike);
+          const isAtm = row.atm === true || (isFinite(atm) && Math.abs(strike - atm) < 0.01);
+          const callItm = isFinite(spot) && strike < spot;
+          const putItm = isFinite(spot) && strike > spot;
+          const selected = pinnedStrike === strike;
+          const classes = [isAtm ? 'atm' : '', row.max_pain ? 'max-pain' : '', selected ? 'strike-selected' : ''].filter(Boolean).join(' ');
+          const above = isFinite(spot) && index === 0 && spot < strike ? spotRow : '';
+          const below = isFinite(spot) && strike <= spot && (index === rows.length - 1 || Number(rows[index + 1].strike) > spot) ? spotRow : '';
+          return `${above}<tr data-strike="${strike}" class="${classes}">
+            ${oiCell(row, 'call', callMax, callItm)}
+            <td class="chain-ltp call-side${callItm ? ' is-itm' : ''}">${niftyNumber(row.call_ltp, 2)}</td>
+            <td class="strike"><button type="button" class="strike-pin" aria-pressed="${selected}" aria-label="Pin strike ${strike} on chart${isAtm ? ', at the money' : ''}">${niftyNumber(strike, 0)}${isAtm ? '<span class="strike-tag">ATM</span>' : ''}${row.max_pain ? '<span class="strike-pain" title="Max pain" aria-label="Max pain">◆</span>' : ''}</button></td>
+            <td class="chain-ltp put-side left${putItm ? ' is-itm' : ''}">${niftyNumber(row.put_ltp, 2)}</td>
+            ${oiCell(row, 'put', putMax, putItm)}
+          </tr>${below}`;
         }).join('');
       }
       const totals = chain.totals || {};
@@ -3493,7 +3487,7 @@
       setTonedText(map.putTotal, isFinite(putOi) ? `${niftyNumber(putOi, 2)}L` : '—');
       setTonedText(map.pcr, chain.pcr != null ? niftyNumber(chain.pcr, 2) : '—', (chain.pcr || 0) >= 1 ? 'pos' : 'neg');
       const total = (isFinite(callOi) ? callOi : 0) + (isFinite(putOi) ? putOi : 0);
-      const callWidth = total ? (callOi / total) * 100 : 50;
+      const callWidth = total > 0 && isFinite(callOi) ? Math.max(0, Math.min(100, (callOi / total) * 100)) : 50;
       const callBar = document.getElementById(map.ratioCall);
       const putBar = document.getElementById(map.ratioPut);
       if (callBar) callBar.style.width = `${callWidth.toFixed(1)}%`;
@@ -4293,69 +4287,61 @@
     },
 
     /* ── replay setup trace log ───────────────────────────────────────── */
-    renderReplayTraces() {
-      const host = $('#replayTraceList');
-      if (!host) return;
-      const summary = $('#replayTraceSummary');
-      const payload = this.replay && this.replay.traces;
-      if (!this.replay) {
-        if (summary) { summary.textContent = 'No replay loaded'; summary.className = 'soft-pill'; }
-        host.innerHTML = '<div class="event-empty">Load a replay session to see its setups.</div>';
-        this.syncReplayTraceFocusChip();
-        return;
-      }
-      if (!payload || !Array.isArray(payload.items)) {
-        if (summary) { summary.textContent = 'Unavailable'; summary.className = 'soft-pill warn'; }
-        host.innerHTML = '<div class="event-empty">This replay payload has no setup traces.</div>';
-        this.syncReplayTraceFocusChip();
-        return;
-      }
-      const all = this.replayTraceItems();
-      const counts = { total: all.length, passed: 0, blocked: 0, expired: 0, invalidated: 0, unknown: 0, pending: 0 };
-      all.forEach((trace) => {
-        const key = ({ PASS: 'passed', BLOCK: 'blocked', EXPIRED: 'expired', INVALIDATED: 'invalidated', UNKNOWN: 'unknown', PENDING: 'pending' })[trace.result];
-        if (key) counts[key] += 1;
+    initReplaySetupTraceLog() {
+      if (this.replaySetupTraceLog || typeof window === 'undefined' || !window.SetupTraceLog) return;
+      const root = document.getElementById('replaySetupTraceCard');
+      if (!root || typeof window.SetupTraceLog.SetupTraceLog !== 'function') return;
+      this.replaySetupTraceLog = new window.SetupTraceLog.SetupTraceLog({
+        root,
+        idPrefix: 'replayTrace',
+        chartLabel: 'replay',
+        csvPrefix: 'nifty-replay-setup-trace',
+        initialMessage: 'Load a replay session to see its setups.',
+        emptyMessage: 'No setups at this replay candle yet. Step forward to reveal them.',
+        getSelectedId: () => this.selectedReplayTraceId,
+        positionFor: (trace) => this.tracePosition(trace, 'replay'),
+        onView: (trace) => this.viewReplayTrace(trace.id, { silent: true }),
+        onClear: () => this.clearReplayTraceView({ silent: true }),
+        notify: (message, type, timeout) => toast(message, type, timeout),
       });
-      if (summary) {
-        if (!all.length) {
-          summary.textContent = 'No setups in this session';
+    },
+
+    renderReplayTraces() {
+      const host = $('#replayTraceBody');
+      if (!host) return;
+      if (!this.replaySetupTraceLog) this.initReplaySetupTraceLog();
+      const table = this.replaySetupTraceLog;
+      const summary = $('#replayTraceSummary');
+      const payload = this.replay?.traces;
+      if (!this.replay || !payload || !Array.isArray(payload.items)) {
+        const message = !this.replay ? 'Load a replay session to see its setups.' : 'This replay payload has no setup traces.';
+        if (summary) {
+          summary.textContent = !this.replay ? 'No replay loaded' : 'Unavailable';
           summary.className = 'soft-pill';
-        } else {
-          const parts = [
-            `${counts.total || all.length} setup${(counts.total || all.length) === 1 ? '' : 's'}`,
-            `${counts.passed || 0} pass`,
-            `${counts.blocked || 0} blocked`,
-            `${(counts.expired || 0) + (counts.invalidated || 0)} not triggered`,
-          ];
-          const byVariant = {};
-          all.forEach((trace) => {
-            const variant = trace.variant || 'auto';
-            if (!byVariant[variant]) byVariant[variant] = { total: 0 };
-            byVariant[variant].total += 1;
-          });
-          if (byVariant.auto || byVariant.curated) {
-            const variantBits = [];
-            if (byVariant.auto) variantBits.push(`A ${byVariant.auto.total || 0}`);
-            if (byVariant.curated) variantBits.push(`C ${byVariant.curated.total || 0}`);
-            if (variantBits.length) parts.unshift(variantBits.join(' / '));
-          }
-          if (counts.unknown) parts.push(`${counts.unknown} unknown`);
-          if (counts.pending) parts.push(`${counts.pending} pending`);
-          summary.textContent = parts.join(' · ');
-          summary.className = `soft-pill ${counts.blocked ? 'neg' : counts.passed ? 'pos' : ''}`.trim();
         }
+        if (table) table.setUnavailable(message);
+        else host.innerHTML = `<tr><td colspan="9" class="stl-empty">${fmt.esc(message)}</td></tr>`;
+        this.syncReplayTraceFocusChip();
+        return;
       }
-      if (this.selectedReplayTraceId && !payload.items.some((trace) => String(trace.id) === String(this.selectedReplayTraceId))) {
+      // Project before handing data to the shared table: KPI counts, drawers,
+      // search, sorting and CSV must all see only the current candle's state.
+      const all = this.replayTraceItems();
+      const threshold = Number(payload.oi_threshold || this.replayOiThreshold || 12);
+      if (summary) {
+        summary.textContent = `${this.replay.oi_source?.label || 'Synthetic'} · OI ${Number.isFinite(threshold) ? threshold : 12}L`;
+        summary.className = 'soft-pill violet';
+      }
+      if (this.selectedReplayTraceId && !all.some((trace) => String(trace.id) === String(this.selectedReplayTraceId))) {
         this.selectedReplayTraceId = null;
         DeskCharts.clearFocus($('#replayChart'));
+        this.renderTraceTicket(null, 'replay');
       }
-      const items = this.filterTraces(all, this.replayTraceFilter, this.replayTraceTrackFilter || 'all', this.replayTraceDirectionFilter, this.replayTraceStateFilter);
-      this.renderTraceRows(host, items, all.length, {
-        viewable: true,
-        selectedId: this.selectedReplayTraceId,
-        emptyMessage: 'No setups at this replay candle yet. Step forward to reveal them.',
-        source: 'replay',
-      });
+      if (table) {
+        table.setPayload({ ...payload, session_date: this.replay.session || payload.session_date, items: all });
+      } else {
+        host.innerHTML = '<tr><td colspan="9" class="stl-empty">The Setup Trace Log view failed to load. Hard-refresh the page to load setup_trace_log.js.</td></tr>';
+      }
       this.syncReplayTraceFocusChip();
     },
 
@@ -4399,15 +4385,15 @@
       return null;
     },
 
-    viewReplayTrace(traceId) {
-      if (!this.replay) return;
+    viewReplayTrace(traceId, { silent = false } = {}) {
+      if (!this.replay) return false;
       const items = this.replayTraceItems();
       const trace = items.find((item) => String(item.id) === String(traceId));
-      if (!trace) return;
+      if (!trace) return false;
       const bar = this.replayTraceBar(trace);
       if (bar == null) {
         toast('This setup has no replay bar.', 'warn', 3200);
-        return;
+        return false;
       }
       this.stopPlay();
       this.selectedReplayTraceId = trace.id;
@@ -4417,7 +4403,8 @@
       const viewport = $('#replayChart')?.closest('.replay-viewport');
       if (viewport) viewport.scrollIntoView({ behavior: 'smooth', block: 'center' });
       const time = (this.replay.steps && this.replay.steps[bar] && this.replay.steps[bar].time) || '';
-      toast(`Replay moved to ${time} · setup #${String(trace.seq || 0).padStart(2, '0')} ${trace.side} highlighted.`, 'info', 2600);
+      if (!silent) toast(`Replay moved to ${time} · setup #${String(trace.seq || 0).padStart(2, '0')} ${trace.side} highlighted.`, 'info', 2600);
+      return true;
     },
 
     clearReplayTraceView({ silent = false } = {}) {
@@ -4453,10 +4440,23 @@
       if (match) picker.value = match.value;
     },
 
-    async loadReplay({ initial = false, silent = false, keepIndex = null } = {}) {
+    syncReplayOiControls() {
+      const source = $('#replayOiSource')?.value || this.replayOiSource || 'auto';
+      const scenario = $('#replayScenarioPicker');
+      if (scenario) scenario.disabled = source !== 'synthetic' && !(source === 'auto' && this.replay?.oi_source?.selected === 'synthetic');
+      const expiry = $('#replayOiExpiry');
+      if (expiry) expiry.disabled = source === 'synthetic';
+    },
+
+    async loadReplay({ initial = false, silent = false, keepIndex = null, refreshOi = false } = {}) {
       const select = $('#replayScenarioSelect');
       const sessionDate = select?.value;
       if (!sessionDate) { if (!silent) toast('No replay session selected.', 'warn'); return; }
+      const requestId = ++this.replayLoadId;
+      this.replayRequestedSavedRevision = this.curatedEditor?.latest?.saved_revision;
+      this.stopPlay();
+      this.replayOiSource = $('#replayOiSource')?.value || this.replayOiSource || 'auto';
+      setTonedText('replayOiSourceStatus', 'Loading replay OI… Historical backfill may take a minute; fetched contracts are cached locally.');
       const session = this.sessionMap[sessionDate] || {};
       const character = session.character || 'all';
       const button = $('#replayLoadBtn');
@@ -4470,20 +4470,30 @@
           scenario,
           oi_threshold: String(this.replayOiThreshold === 15 ? 15 : 12),
           tracks: (this.replayTracks.length ? this.replayTracks : ['auto']).join(','),
+          oi_source: this.replayOiSource,
+          oi_expiry: $('#replayOiExpiry')?.value || '',
+          oi_refresh: refreshOi ? '1' : '0',
         });
         const data = await api(`/api/nifty/replay?${params.toString()}`);
+        if (requestId !== this.replayLoadId) return;
         if (!data.ok) throw new Error(data.error || 'Replay unavailable.');
         this.stopPlay();
         const previousSession = this.replay?.session || null;
         this.replay = data;
-        const oiSnapshots = data.oi_recording?.snapshots || [];
+        this.replayRequestedSavedRevision = data.levels_state?.saved_revision;
+        this.receiveSavedLevels(data.levels_state, true);
+        const oiSnapshots = data.oi_snapshots || [];
         const oiControls = $('#replayOiControls');
         const oiScrubber = $('#replayOiScrubber');
         if (oiControls) oiControls.hidden = !oiSnapshots.length;
         if (oiScrubber) oiScrubber.max = String(Math.max(0, oiSnapshots.length - 1));
-        // Reflect the server's canonical ids in the pickers/telemetry.
+        // Reflect the server's canonical ids in the replay pickers.
         this.replayScenario = normaliseReplayScenario(data.scenario || scenario);
         this.syncReplayScenarioPicker();
+        this.syncReplayOiControls();
+        const sourceInfo = data.oi_source || {};
+        const coverage = `${sourceInfo.covered_bars || 0}/${sourceInfo.total_bars || 0} bars covered`;
+        setTonedText('replayOiSourceStatus', `${sourceInfo.message || ''} · ${coverage}`);
         const servedThreshold = Number(data.oi_gate?.threshold);
         if (servedThreshold === 12 || servedThreshold === 15) this.replayOiThreshold = servedThreshold;
         const servedTracks = Array.isArray(data.tracks?.enabled)
@@ -4509,18 +4519,19 @@
         }
         this.stepReplay(startIndex);
         this.renderReplayTraces();
-        // A reload after a level edit must refresh the open editor's copy of
-        // the curated ladder (the payload itself only carries level counts).
-        if (this.replayLevelEditorOpen) this.loadReplayLevels({ silent: true });
+        if (!data.levels_state && this.replayLevelEditorOpen) this.loadReplayLevels({ silent: true });
         if (!silent) toast(`Replay loaded · ${data.session_label || data.session}.`, 'success', 2600);
       } catch (err) {
+        if (requestId !== this.replayLoadId) return;
+        this.replayRequestedSavedRevision = this.replay?.levels_state?.saved_revision;
+        setTonedText('replayOiSourceStatus', `Replay update failed: ${err.message}. The previously loaded replay remains unchanged.`, 'warn');
         if (!silent) toast(`Replay failed: ${err.message}`, 'error', 8000);
       } finally {
-        if (button) button.disabled = false;
+        if (button && requestId === this.replayLoadId) button.disabled = false;
       }
     },
 
-    stepReplay(index, { oiIndex = null } = {}) {
+    stepReplay(index) {
       if (!this.replay || !(this.replay.steps || []).length) return;
       const steps = this.replay.steps;
       const bounded = Math.max(0, Math.min(steps.length - 1, index));
@@ -4568,43 +4579,23 @@
         setTonedText('replayStartLabel', steps[0].time || '09:15');
         setTonedText('replayEndLabel', steps[steps.length - 1].time || '15:30');
       }
-      const phase3 = step.phases?.phase3 || {};
-      const gateCE = String(phase3.ce?.gate || 'WAITING').toUpperCase();
-      const gatePE = String(phase3.pe?.gate || 'WAITING').toUpperCase();
-      // R4/W5: the row shows the replay *scenario* label (payload scenario id
-      // through the options catalog) and keeps the session date visible.
-      const scenarioLabel = replayScenarioLabel(this.replay, this.options || this.replay.options);
-      const sessionLabel = this.replay.session_label || this.replay.session || '';
-      setTonedText('telemetryScenario', [scenarioLabel, sessionLabel].filter(Boolean).join(' · ') || '—', 'violet');
-      setTonedText('telemetryTime', step.time ? `${step.time} IST` : '—');
-      setTonedText('telemetryPrice', step.price != null ? niftyNumber(step.price, 2) : '—', 'pos');
-      setTonedText('telemetryCeGate', gateCE, gateCE === 'PASS' ? 'pos' : gateCE === 'BLOCK' ? 'neg' : 'warn');
-      setTonedText('telemetryPeGate', gatePE, gatePE === 'PASS' ? 'pos' : gatePE === 'BLOCK' ? 'neg' : 'warn');
-      const open = step.paper?.open_trade;
-      setTonedText('telemetryTrade', open ? `${open.side === 'CE' ? 'Long' : 'Short'} ${open.side} @ ${niftyNumber(open.entry, 2)}` : '—', open ? (open.side === 'CE' ? 'pos' : 'neg') : '');
-      const realized = Number(step.paper?.realized_r);
-      const pnlEl = $('#telemetryPnl');
-      if (pnlEl) {
-        pnlEl.textContent = isFinite(realized) ? fmt.r(realized) : '—';
-        pnlEl.classList.toggle('neg', isFinite(realized) && realized < 0);
-      }
       this.renderReplayTracks(step);
-      const snapshots = this.replay.oi_recording?.snapshots || [];
-      const startMinute = Number(String(step.time || '').slice(0, 2)) * 60 + Number(String(step.time || '').slice(3, 5));
-      const snapshotIndex = oiIndex != null ? oiIndex : snapshots.findLastIndex((item) => {
-        const minute = Number(item.time.slice(0, 2)) * 60 + Number(item.time.slice(3, 5));
-        return minute >= startMinute && minute < startMinute + 5;
-      });
-      const recorded = snapshots[snapshotIndex];
-      const chain = recorded ? { ...recorded.chain, note: `${recorded.chain.expiry || '—'} · Recorded ${recorded.time} IST · OI in lakh contracts` } : step.chain || {};
+      // The backend selects one bar-aligned source for BOTH the chain and
+      // the gates. Never overlay recorded data on a synthetic strategy run.
+      const chain = step.chain || {};
       this.renderReplayChain(chain);
-      setTonedText('replayOiTime', recorded ? `${recorded.time} IST` : '—');
+      const label = chain.source_label || step.oi_source_label || this.replay.oi_source?.label || 'Synthetic';
+      const tone = chain.source === 'synthetic' ? 'warn' : chain.source === 'recorded' ? 'pos' : 'violet';
+      setTonedText('replayOiSourceBadge', label, tone);
+      setTonedText('replayChainSource', label, tone);
+      const snapshots = this.replay.oi_snapshots || [];
+      const snapshotIndex = snapshots.findIndex((item) => (item.available_at || item.captured_at) === chain.as_of);
       const oiScrubber = $('#replayOiScrubber');
-      if (oiScrubber && recorded) oiScrubber.value = String(snapshotIndex);
-      setTonedText('replayOiAvailability', recorded
-        ? `Recorded OI for this day · ${snapshots.length} one-minute snapshots · showing ${recorded.time} IST`
-        : snapshots.length ? `Recorded OI exists for this day, but no snapshot was captured for the ${step.time} bar; showing synthetic OI.`
-          : 'No recorded OI for this day; showing synthetic OI.');
+      if (oiScrubber && snapshotIndex >= 0) oiScrubber.value = String(snapshotIndex);
+      setTonedText('replayOiTime', chain.as_of ? niftyStamp(chain.as_of) : '—');
+      setTonedText('replayOiAvailability', (chain.rows || []).length
+        ? `${label} · ${chain.as_of ? niftyStamp(chain.as_of) : 'scenario at ' + step.time} · ${chain.premium_basis === 'one_minute_close' ? 'Premiums are minute closes; changes are vs previous minute.' : 'OI aligned with the selected replay candle.'}`
+        : `${label} · No OI at this replay candle. Phase 3 is unavailable; no paper fill is permitted.`);
       this.renderReplayEvents(bounded);
       this.updateReplayLevelCount(step);
       this.renderReplayTraces();
@@ -4691,20 +4682,12 @@
       ['auto', 'curated'].forEach((track) => {
         const option = $(`#replayEventTrackFilter option[value="${track}"]`);
         if (option) option.disabled = !active.includes(track);
-        const traceOption = $(`#replayTraceTrackFilter option[value="${track}"]`);
-        if (traceOption) traceOption.disabled = !active.includes(track);
       });
       if (this.replayEventTrackFilter !== 'all' && !active.includes(this.replayEventTrackFilter)) {
         this.replayEventTrackFilter = 'all';
         const select = $('#replayEventTrackFilter');
         if (select) select.value = 'all';
         this.renderReplayEvents();
-      }
-      if (this.replayTraceTrackFilter !== 'all' && !active.includes(this.replayTraceTrackFilter)) {
-        this.replayTraceTrackFilter = 'all';
-        const select = $('#replayTraceTrackFilter');
-        if (select) select.value = 'all';
-        this.renderReplayTraces();
       }
     },
 
@@ -4769,8 +4752,9 @@
         const params = new URLSearchParams({ session: this.replay.session, source: 'replay' });
         const data = await api(`/api/nifty/levels?${params.toString()}`);
         if (!data.ok) throw new Error(data.error || 'Replay levels are unavailable.');
-        this.replayLevelsState = data;
-        this.renderReplayLevelsState(true);
+        if (this.replay?.session !== data.session) return null;
+        this.receiveSavedLevels(data, true);
+        this.renderReplayLevelsState();
         return data;
       } catch (err) {
         if (!silent) toast(`Replay levels: ${err.message}`, 'warn', 4200);
@@ -4782,158 +4766,11 @@
       }
     },
 
-    renderReplayLevelsState(force = false) {
-      const card = $('#replayLevelEditorCard');
-      if (!card || card.hidden) return;
-      const focused = document.activeElement;
-      if (!force && focused && card.contains(focused) && focused.tagName === 'INPUT') return;
-      const state = this.replayLevelsState;
-      if (!state) {
-        const host = $('#replayCuratedLevelList');
-        if (host) host.innerHTML = '<div class="event-empty">Levels unavailable.</div>';
-        return;
-      }
-      const counts = state.counts || {};
-      setTonedText('replayLevelEditorRevision', `rev ${state.revision ?? 0}`);
-      const seededAt = String(state.seeded_at || '').slice(11, 16);
-      setTonedText(
-        'replayLevelEditorSeeded',
-        state.seeded ? `Seeded${seededAt ? ` ${seededAt}` : ''}` : 'Not seeded',
-        state.seeded ? 'pos' : 'warn',
-      );
-      setTonedText(
-        'replayAutoLevelMeta',
-        `${state.auto?.count || 0} levels${state.spot != null ? ` · close ${niftyNumber(state.spot, 2)}` : ''}`,
-      );
-      setTonedText(
-        'replayCuratedLevelMeta',
-        `${state.curated?.count || 0} levels · ${counts.locked || 0} locked · ${counts.manual || 0} manual · ${counts.carried || 0} kept`,
-      );
-
-      const autoHost = $('#replayAutoLevelList');
-      if (autoHost) {
-        const rows = state.auto?.items || [];
-        autoHost.innerHTML = rows.length
-          ? rows.map((row) => this.autoLevelRow(row)).join('')
-          : '<div class="event-empty">No Auto levels for this session.</div>';
-      }
-
-      const curatedHost = $('#replayCuratedLevelList');
-      if (curatedHost) {
-        const items = state.curated?.items || [];
-        const removed = state.curated?.removed || [];
-        if (!state.curated?.seeded) {
-          curatedHost.innerHTML = '<div class="event-empty">Curated levels are not seeded yet.</div>';
-        } else if (!items.length && !removed.length) {
-          curatedHost.innerHTML = '<div class="event-empty">No curated levels. Add one below.</div>';
-        } else {
-          curatedHost.innerHTML = [
-            ...items.map((row) => this.curatedLevelRow(row)),
-            ...removed.map((row) => this.removedLevelRow(row)),
-          ].join('');
-        }
-      }
-    },
-
-    handleReplayLevelListClick(event) {
-      const lock = event.target.closest('[data-level-lock]');
-      if (lock) {
-        this.postReplayLevels('lock', { id: lock.dataset.levelLock, locked: lock.dataset.locked !== 'true' })
-          .then((data) => { if (data) toast(lock.dataset.locked !== 'true' ? 'Replay level locked.' : 'Replay level unlocked.', 'info', 1600); });
-        return;
-      }
-      const carry = event.target.closest('[data-level-carry]');
-      if (carry) {
-        const next = carry.dataset.carry !== 'true';
-        this.postReplayLevels('carry', { id: carry.dataset.levelCarry, carry: next })
-          .then((data) => { if (data) toast(next ? 'Replay level will follow you into the next session.' : 'Replay level is this session only.', 'info', 1800); });
-        return;
-      }
-      const remove = event.target.closest('[data-level-remove]');
-      if (remove) {
-        this.postReplayLevels('remove', { id: remove.dataset.levelRemove })
-          .then((data) => { if (data) toast('Replay level removed from the curated track.', 'info', 1800); });
-        return;
-      }
-      const restore = event.target.closest('[data-level-restore]');
-      if (restore) {
-        this.postReplayLevels('restore', { id: restore.dataset.levelRestore })
-          .then((data) => { if (data) toast('Replay level restored.', 'success', 1800); });
-      }
-    },
-
-    handleReplayLevelPriceChange(event) {
-      const input = event.target.closest('input[data-level-price]');
-      if (!input) return;
-      const id = input.dataset.levelPrice;
-      const price = Number(input.value);
-      if (!isFinite(price) || price <= 0) {
-        toast('Enter a valid replay level price.', 'warn');
-        this.renderReplayLevelsState(true);
-        return;
-      }
-      const row = (this.replayLevelsState?.curated?.items || []).find((item) => String(item.id) === String(id));
-      if (row && Math.abs(Number(row.price) - price) < 0.001) return;
-      this.postReplayLevels('update', { id, price })
-        .then((data) => { if (data) toast('Replay level updated.', 'success', 1600); });
-    },
-
-    async postReplayLevels(action, body = {}) {
-      if (this.replayLevelBusy) return null;
-      if (!this.replay || !this.replay.session) return null;
-      this.replayLevelBusy = true;
-      try {
-        const data = await api(`/api/nifty/levels/${action}`, {
-          method: 'POST',
-          body: {
-            session: this.replayLevelsState?.session || this.replay.session,
-            source: 'replay',
-            ...body,
-          },
-        });
-        if (data?.levels_state) {
-          this.replayLevelsState = data.levels_state;
-          this.renderReplayLevelsState(true);
-        }
-        if (data?.warning) toast(data.warning, 'warn', 3200);
-        await this.loadReplay({ silent: true, keepIndex: this.replayIndex });
-        return data;
-      } catch (err) {
-        toast(`Replay levels: ${err.message}`, 'error', 5200);
-        this.renderReplayLevelsState(true);
-        return null;
-      } finally {
-        this.replayLevelBusy = false;
-      }
-    },
-
-    async addReplayLevel() {
-      const priceInput = $('#replayLevelAddPrice');
-      const tagInput = $('#replayLevelAddTag');
-      const price = Number(priceInput?.value);
-      if (!isFinite(price) || price <= 0) {
-        toast('Enter a valid replay level price.', 'warn');
-        priceInput?.focus();
-        return;
-      }
-      const data = await this.postReplayLevels('add', { price, tag: tagInput?.value || '', carry: $('#replayLevelAddCarry')?.checked ?? true });
-      if (!data) return;
-      if (priceInput) priceInput.value = '';
-      if (tagInput) tagInput.value = '';
-      toast('Replay level added to the curated track.', 'success', 2000);
-    },
-
-    async syncReplayLevels() {
-      const data = await this.postReplayLevels('sync');
-      if (!data) return;
-      toast(`Replay synced · +${data.added || 0} added · ${data.updated || 0} updated · ${data.removed || 0} dropped`, 'success', 3200);
-    },
-
-    async resetReplayLevels() {
-      if (!window.confirm('Reset the Auto rows of this replay session\'s curated ladder? Locked and kept levels are preserved.')) return;
-      const data = await this.postReplayLevels('reset');
-      if (data) toast('Replay curated levels reset to Auto.', 'success', 2200);
-    },
+    handleReplayLevelListClick(event) { this.handleLevelListClick(event, true); },
+    handleReplayLevelPriceChange(event) { this.handleLevelPriceChange(event, true); },
+    addReplayLevel() { this.addLevel(true); },
+    syncReplayLevels() { this.syncLevels(true); },
+    resetReplayLevels() { this.resetLevels(true); },
 
     /* ── replay chart controls ────────────────────────────────────────── */
     setReplayChartStyle(style) {
@@ -5005,6 +4842,8 @@
           ratioCall: 'replayChainRatioCall',
           ratioPut: 'replayChainRatioPut',
           maxPain: 'replayChainMaxPainChip',
+          expiry: 'replayChainExpiry',
+          asOf: 'replayChainAsOf',
         },
         pinned: this.replayPinnedStrike,
       });

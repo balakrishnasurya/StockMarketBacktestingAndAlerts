@@ -1,0 +1,100 @@
+{# Shared live/replay table; distinct IDs keep controls and selection independent. #}
+{% macro setup_trace_log(replay=false) %}
+{% set prefix = 'replayTrace' if replay else 'trace' %}
+    <div class="desk-card setup-trace-card stl-card" id="{{ 'replaySetupTraceCard' if replay else 'setupTraceCard' }}">
+      <div class="stl-head">
+        <div class="stl-head-main">
+          <div class="nifty-title-row">
+            <h2>{{ 'Replay Setup Trace Log' if replay else 'Setup Trace Log' }}</h2>
+            <span class="soft-pill violet" id="{{ 'replayTraceSummary' if replay else 'traceBasisChip' }}">—</span>
+          </div>
+          <p class="nifty-card-sub stl-sub">{% if replay %}View jumps the replay to the setup's entry or latest known event · Click a row to inspect its phase trace and paper outcome. Future outcomes stay hidden.{% else %}View zooms the live chart to the setup · Click a row to inspect its phase trace and paper outcome.{% endif %}</p>
+        </div>
+        <div class="stl-head-focus">
+          <span class="soft-pill violet trace-focus-chip" id="{{ prefix }}FocusChip" hidden>—</span>
+          <button type="button" class="btn btn-sm" id="{{ prefix }}ClearBtn" hidden><i class="fa-solid fa-xmark"></i> Clear view</button>
+        </div>
+      </div>
+
+      <!-- Clickable KPI filter pills -->
+      <div class="stl-kpis" id="{{ prefix }}Kpis" role="group" aria-label="Setup status filters">
+        <span class="stl-kpis-placeholder">{{ 'Load a replay session to see its setups.' if replay else 'Loading setup traces…' }}</span>
+      </div>
+
+      <!-- Compact toolbar -->
+      <div class="stl-toolbar">
+        <div class="stl-toolbar-left">
+          <label class="stl-switch" title="Hide expired and invalidated setups">
+            <input type="checkbox" id="{{ prefix }}HideNoTrade" />
+            <span class="stl-switch-track" aria-hidden="true"></span>
+            <span class="stl-switch-label">Hide no-trade</span>
+          </label>
+          <select id="{{ prefix }}TrackFilter" class="input select compact-select stl-select" aria-label="Filter setups by track">
+            <option value="all">All tracks</option>
+          </select>
+          <select id="{{ prefix }}SideFilter" class="input select compact-select stl-select" aria-label="Filter setups by side">
+            <option value="both">Both sides</option>
+            <option value="long">LONG / CE</option>
+            <option value="short">SHORT / PE</option>
+          </select>
+          <div class="stl-search">
+            <i class="fa-solid fa-magnifying-glass stl-search-icon" aria-hidden="true"></i>
+            <input id="{{ prefix }}SearchInput" type="search" class="stl-search-input" placeholder="Search #, level, reason…" aria-label="Search setup traces" autocomplete="off" />
+          </div>
+        </div>
+        <div class="stl-toolbar-right">
+          <button type="button" class="btn btn-sm" id="{{ prefix }}ExpandAll" title="Expand or collapse every visible setup trace">
+            <i class="fa-solid fa-up-right-and-down-left-from-center" aria-hidden="true"></i>
+            <span id="{{ prefix }}ExpandAllLabel">Expand all</span>
+          </button>
+          <button type="button" class="btn btn-sm" id="{{ prefix }}CsvBtn" title="Export the visible setup traces as CSV">
+            <i class="fa-solid fa-download" aria-hidden="true"></i> Export CSV
+          </button>
+        </div>
+      </div>
+
+      <div class="stl-table-wrap">
+        <table class="stl-table">
+          <thead>
+            <tr>
+              <th data-sort="setup" scope="col" aria-sort="none" tabindex="0" title="Sort by setup">Setup <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th data-sort="time" scope="col" aria-sort="none" tabindex="0" title="Sort by time">Time (IST) <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th scope="col">Side</th>
+              <th data-sort="level" scope="col" aria-sort="none" tabindex="0" title="Sort by key level">Key Level <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th scope="col">Trade Levels</th>
+              <th scope="col">Pipeline</th>
+              <th data-sort="rr" scope="col" class="is-right" aria-sort="none" tabindex="0" title="Sort by R:R">R:R <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th data-sort="outcome" scope="col" aria-sort="none" tabindex="0" title="Sort by outcome">Outcome / P&amp;L <span class="stl-sort" aria-hidden="true">↕</span></th>
+              <th scope="col" class="is-right">Chart</th>
+            </tr>
+          </thead>
+          <tbody id="{{ 'replayTraceBody' if replay else 'setupTraceBody' }}">
+            <tr><td colspan="9" class="stl-empty">{{ 'Load a replay session to see its setups.' if replay else 'Waiting for the desk feed…' }}</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="stl-footer">
+        <span id="{{ prefix }}FooterCount" class="stl-footer-count">Showing 0 of 0 setups</span>
+        <span class="stl-footer-hints">
+          <span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
+          <span><kbd>Enter</kbd> expand</span>
+          <span><kbd>Esc</kbd> collapse</span>
+        </span>
+      </div>
+      <p class="stl-note">NIFTY index points · {% if replay %}Selected OI source drives Phase 3 and paper results. Table and CSV show only the trace state available at the current replay candle.{% else %}The OI-gate verdict and the paper outcome are separate; paper results may be Phase-2-only (no gate applied).{% endif %}</p>
+    </div>
+
+    <!-- Chart-synced confirmation toast: fixed to the viewport so it stays
+         visible after View scrolls the chart card into view. -->
+    <div id="{{ prefix }}Toast" class="stl-toast" role="status" aria-live="polite">
+      <div class="stl-toast-card">
+        <div class="stl-toast-head">
+          <span class="stl-toast-dot" aria-hidden="true"></span>
+          <span id="{{ prefix }}ToastTitle" class="stl-toast-title">Chart Synced</span>
+          <span id="{{ prefix }}ToastSide" class="stl-toast-side"></span>
+        </div>
+        <div id="{{ prefix }}ToastCoords" class="stl-toast-coords"></div>
+      </div>
+    </div>
+{% endmacro %}

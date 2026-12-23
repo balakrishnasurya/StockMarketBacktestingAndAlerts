@@ -1,7 +1,11 @@
 """Curated Phase-1 level store for the NIFTY desk.
 
 The automatic ladder is produced by :class:`nifty_three_phase.LadderBuilder`.
-This module keeps a *second*, user-editable ladder per session:
+Live Desk and Replay Studio share an explicitly saved ladder, initially empty. Auto levels
+are imported only at the user's request; saved prices persist unchanged across
+sessions. Legacy chosen rows are retained without copying untouched Auto seeds.
+
+Legacy session ladders are retained for migration and archive compatibility:
 
 * it is seeded from that session's auto ladder the first time the curated
   track is needed;
@@ -32,7 +36,7 @@ from services.common import StateReadError, iso, ist_now, read_json, write_json
 
 LEVELS_STORE_FILE = STATE_DIR / "nifty_levels.json"
 
-STORE_VERSION = 1
+STORE_VERSION = 2
 MAX_SESSIONS = 30
 MAX_LEVELS = 40
 
@@ -197,6 +201,26 @@ def _load_store() -> dict:
         store["revision"] = max(0, int(data.get("revision") or 0))
     except (TypeError, ValueError, OverflowError):
         store["revision"] = 0
+    if "saved_curated" in data:
+        saved = data["saved_curated"]
+        if not isinstance(saved, dict) or not isinstance(saved.get("levels"), list):
+            raise StateReadError("The saved curated ladder is invalid.")
+        rows = saved["levels"]
+        ids = [str(row.get("id") or "") for row in rows if isinstance(row, dict)]
+        if (
+            len(rows) > MAX_LEVELS or len(_valid_rows(saved)) != len(rows)
+            or len(ids) != len(rows) or not all(ids) or len(set(ids)) != len(ids)
+            or type(saved.get("revision")) is not int or saved["revision"] < 0
+        ):
+            raise StateReadError("The saved curated ladder is invalid; refusing to replace it.")
+        store["saved_curated"] = saved
+    else:
+        # Freeze the legacy upgrade before any replay mutation can add rows.
+        # A new v2 store always has an empty live ladder until Save is used.
+        store["saved_curated"] = (
+            _legacy_saved_entry(store, _now().date().isoformat())
+            if version < 2 else {"levels": [], "revision": 0, "saved_at": None}
+        )
     return store
 
 
@@ -728,7 +752,7 @@ def _ensure_seeded(
 
 
 def curated_ladder(
-    session_date: Any, auto_ladder: Ladder | None
+    session_date: Any, auto_ladder: Ladder | None, *, persistent: bool = False
 ) -> Ladder | None:
     """Materialise the curated ladder for a session (seeding on first use)."""
     if auto_ladder is None:
@@ -736,7 +760,10 @@ def curated_ladder(
     session = normalise_session(session_date)
     # A failed seed save degrades to an empty ladder instead of raising: this is
     # the read path used by the live desk (D3).
-    entry, _, _seed_error = _ensure_seeded(session, auto_ladder)
+    if persistent:
+        entry = _saved_entry(_load_store())
+    else:
+        entry, _, _seed_error = _ensure_seeded(session, auto_ladder)
     rows = _valid_rows(entry)
     levels = [_row_to_level(row) for row in rows]
     return Ladder(
@@ -804,9 +831,13 @@ def levels_state(
     session_date: Any,
     auto_ladder: Ladder | None,
     spot: float | None = None,
+    *,
+    persistent: bool = False,
 ) -> dict:
     """Both ladders plus counts, for the Phase-1 editor payload."""
     session = normalise_session(session_date)
+    if persistent:
+        return _saved_levels_state(session, auto_ladder, spot)
     entry, _, seed_error = _ensure_seeded(session, auto_ladder)
     store = _load_store()
     auto_levels = list(auto_ladder.levels) if auto_ladder is not None else []
@@ -857,7 +888,143 @@ def levels_state(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Mutations
+# Shared Live Desk / Replay Studio saved ladder. Legacy archive helpers follow.
+# Reads never seed, sync, filter or write this ladder, even after spot moves.
+
+
+def _saved_entry(store: Mapping[str, Any]) -> dict:
+    saved = store.get("saved_curated")
+    if isinstance(saved, dict):
+        return saved
+    return {"levels": [], "revision": 0, "saved_at": None}
+
+
+def _legacy_saved_entry(store: Mapping[str, Any], session: str) -> dict:
+    # Upgrade without destroying the legacy session ladders. Only retain rows
+    # the user chose; untouched automatic seeds are not a saved user choice.
+    earlier = [key for key in store.get("sessions", {}) if key <= session]
+    source = max(earlier) if earlier else None
+    legacy = store.get("sessions", {}).get(source) if source else None
+    rows = [dict(row) for row in _valid_rows(legacy) if (
+        row.get("origin") == "manual" or _edited(row)
+        or row.get("locked") or row.get("carry") is True
+    )]
+    return {
+        "levels": rows, "revision": 0, "saved_at": None,
+        "migrated_from": source if rows else None,
+    }
+
+
+def _saved_levels_state(session: str, auto_ladder: Ladder | None, spot: Any) -> dict:
+    store = _load_store()
+    entry = _saved_entry(store)
+    rows = _valid_rows(entry)
+    items = [_curated_payload_level(row) for row in rows]
+    auto = [_auto_payload_level(level) for level in (
+        auto_ladder.levels if auto_ladder is not None else []
+    )]
+    return {
+        "session": session, "mode": "saved", "revision": store["revision"],
+        "saved_revision": int(entry.get("revision") or 0),
+        "saved_at": entry.get("saved_at"), "seeded": True, "seeded_at": None,
+        "spot": float(spot) if isinstance(spot, (float, int)) and math.isfinite(spot) else None,
+        "auto": {"count": len(auto), "items": auto},
+        "curated": {"count": len(items), "items": items, "removed": [], "seeded": True},
+        "counts": {
+            "auto": len(auto), "curated": len(items),
+            "manual": sum(row.get("origin") == "manual" for row in rows),
+            "locked": sum(bool(row.get("locked")) for row in rows),
+            "edited": sum(_edited(row) for row in rows), "carried": len(rows), "removed": 0,
+        },
+        "note": (
+            "Retained your chosen levels from the previous editor. Save to keep this ladder for all future sessions."
+            if entry.get("migrated_from") and not entry.get("saved_at") else None
+        ),
+        "last_carry": None,
+    }
+
+
+def save_curated(
+    session_date: Any, items: Any, *, expected_revision: Any,
+    auto_ladder: Ladder | None = None, spot: float | None = None,
+    unlocked_ids: Any = None,
+) -> dict:
+    """Atomically publish an explicitly edited shared ladder across studios/sessions.
+
+    Existing prices may stay outside the add/edit band indefinitely. Only a
+    new or repriced level is validated against spot. Imported prices are copied
+    once; no later Auto calculation changes them. Either studio saves the same list.
+    """
+    session = normalise_session(session_date)
+    if not isinstance(items, list) or len(items) > MAX_LEVELS:
+        return _fail(f"Provide a list of at most {MAX_LEVELS} levels.")
+    if type(expected_revision) is not int or expected_revision < 0:
+        return _fail("A saved ladder revision is required. Reload the levels.")
+    with _LEVELS_LOCK:
+        store = _load_store()
+        entry = _saved_entry(store)
+        if expected_revision != int(entry.get("revision") or 0):
+            return {**_fail("Saved levels changed elsewhere. Discard your draft to reload before saving."), "conflict": True}
+        previous = {str(row["id"]): row for row in _valid_rows(entry)}
+        auto_rows = {row["id"]: row for row in (
+            _auto_row(level) for level in (auto_ladder.levels if auto_ladder else [])
+        )}
+        unlocked = {str(value) for value in unlocked_ids} if isinstance(unlocked_ids, list) else set()
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for item in items:
+            if not isinstance(item, dict):
+                return _fail("Every level must contain a price.")
+            row_id = str(item.get("id") or "")
+            if not row_id or row_id in seen or len(row_id) > 160:
+                return _fail("Every level needs a unique id. Reload the levels.")
+            seen.add(row_id)
+            old = previous.get(row_id)
+            value, error = _validate_price(item.get("price"), None)
+            if error:
+                return _fail(error)
+            if old is None or not _same_price(old.get("price"), value):
+                _, error = _validate_price(value, spot)
+                if error:
+                    return _fail(error)
+            if _duplicate(value, rows) is not None:
+                return _fail("Two curated levels are less than 1 point apart.")
+            source = old or auto_rows.get(row_id)
+            if source is None:
+                source = {"id": row_id, "origin": "manual", "depth": -1,
+                          "touches": 0, "major": False, "origin_id": None,
+                          "origin_price": None}
+            row = {**source, "price": value,
+                   "tag": _clean_text(item.get("tag"), 8, upper=True) or MANUAL_TAG,
+                   "note": _clean_text(item.get("note"), 120),
+                   "locked": bool(item.get("locked")), "carry": True}
+            if old and old.get("locked") and row_id not in unlocked and (
+                not _same_price(old.get("price"), value)
+                or row["tag"] != old.get("tag") or row["note"] != old.get("note", "")
+            ):
+                return _fail("Unlock the level before editing it.")
+            rows.append(row)
+        if any(row.get("locked") and key not in seen and key not in unlocked
+               for key, row in previous.items()):
+            return _fail("Unlock the level before removing it.")
+        rows.sort(key=lambda row: row["price"])
+        saved = {"levels": rows, "revision": expected_revision + 1,
+                 "saved_at": iso(_now()), "session": session}
+        store["saved_curated"] = saved
+        # Retain an archive of the explicitly saved session for older tooling.
+        store["sessions"][session] = {
+            "levels": [dict(row) for row in rows], "removed": [],
+            "seeded": True, "seeded_at": saved["saved_at"],
+            "updated_at": saved["saved_at"], "carry_done": True,
+        }
+        _bump(store)
+        _trim(store)
+        if not _save_store(store):
+            return _fail(SAVE_FAILED)
+        return _result(store, session, saved_revision=saved["revision"])
+
+
+# Legacy session archive mutations (not used by either studio)
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -1304,6 +1471,7 @@ __all__ = [
     "normalise_tracks",
     "remove_level",
     "reset_session",
+    "save_curated",
     "restore_level",
     "seed_session",
     "set_carry",

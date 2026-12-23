@@ -1,4 +1,4 @@
-/* Setup Trace Log v2 — the live desk's expandable setup-trace table.
+/* Setup Trace Log v2 — the live and replay desks' expandable setup-trace table.
  *
  * The Phase-1 → 2 → 3 trace payload from /api/nifty/live already carries every
  * field the card needs (phase1 level/tag, phase2 breakout/armed/trigger/end,
@@ -34,6 +34,9 @@
     end_of_data: 'Mark to market',
   };
   const SOURCE_LABELS = {
+    recorded: 'Recorded Live',
+    historical: 'Historical Upstox',
+    synthetic: 'Synthetic',
     live: 'live snapshot',
     late_snapshot: 'late snapshot',
     replay: 'replay OI',
@@ -677,6 +680,7 @@
 
   /* ── DOM controller ───────────────────────────────────────────────── */
   const IDS = {
+    clear: 'traceClearBtn',
     kpis: 'traceKpis',
     hide: 'traceHideNoTrade',
     track: 'traceTrackFilter',
@@ -714,7 +718,7 @@
       this.rows = [];
       this.visible = [];
       this.payload = null;
-      this.emptyMessage = 'Loading setup traces…';
+      this.emptyMessage = opts.initialMessage || 'Loading setup traces…';
       this.toastTimer = null;
       this.ui = {};
       this.resolveUi();
@@ -723,9 +727,19 @@
     }
 
     resolveUi() {
-      const byId = (id) => (this.root ? this.root.querySelector(`#${id}`) : null) || document.getElementById(id);
+      this.ids = {};
+      Object.keys(IDS).forEach((key) => {
+        this.ids[key] = this.options.idPrefix
+          ? IDS[key].replace(/^(setupTrace|trace)/, this.options.idPrefix) : IDS[key];
+      });
       this.ui = {};
-      Object.keys(IDS).forEach((key) => { this.ui[key] = byId(IDS[key]); });
+      Object.keys(this.ids).forEach((key) => {
+        const id = this.ids[key];
+        // Only the fixed chart toast sits outside the card. A missing table
+        // control must never fall back to the other desk's control.
+        this.ui[key] = key.startsWith('toast') ? document.getElementById(id)
+          : this.root ? this.root.querySelector(`#${id}`) : null;
+      });
     }
 
     notify(message, type, timeout) {
@@ -759,7 +773,7 @@
         return;
       }
       this.rows = buildRows(this.payload.items, { positionFor: this.positionFor });
-      this.emptyMessage = 'No setups traced yet for this session. The first Phase-2 breakout will start one.';
+      this.emptyMessage = this.options.emptyMessage || 'No setups traced yet for this session. The first Phase-2 breakout will start one.';
       // Drop expansions for setups that no longer exist in the fresh payload.
       const known = new Set(this.rows.map((row) => row.uid));
       Array.from(this.state.expanded).forEach((uid) => { if (!known.has(uid)) this.state.expanded.delete(uid); });
@@ -805,7 +819,7 @@
           this.toggleSort(sortHead.dataset.sort);
           return;
         }
-        const clear = event.target.closest('#traceClearBtn');
+        const clear = event.target.closest(`#${this.ids.clear}`);
         if (clear) {
           if (typeof this.options.onClear === 'function') this.options.onClear();
           return;
@@ -912,7 +926,7 @@
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `nifty-setup-trace-${session}-${rows.length}.csv`;
+      anchor.download = `${this.options.csvPrefix || 'nifty-setup-trace'}-${session}-${rows.length}.csv`;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
@@ -1076,7 +1090,7 @@
         <td class="stl-outcome-cell">${this.outcomeHtml(row)}</td>
         <td class="stl-chart-cell">
           <button type="button" class="stl-chart-btn" data-trace-view="${esc(row.uid)}"
-            title="Zoom the live chart to this setup" aria-label="View setup ${esc(row.setupNum)} on the live chart">
+            title="Zoom the ${esc(this.options.chartLabel || 'live')} chart to this setup" aria-label="View setup ${esc(row.setupNum)} on the ${esc(this.options.chartLabel || 'live')} chart">
             <span>View</span><span class="stl-chart-icon" aria-hidden="true">⌖</span>
           </button>
         </td>

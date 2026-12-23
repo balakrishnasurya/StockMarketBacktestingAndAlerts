@@ -57,6 +57,6 @@ def test_trigger_without_paper_trade_still_uses_strategy_plan():
 
 def test_compact_controls_exist_once_and_shared_model_loads_before_dashboard(client):
     html = client.get('/?page=nifty').data.decode()
-    for control in ('traceChartReview', 'replayTraceChartReview', 'traceSideFilter', 'traceSearchInput', 'traceKpis', 'setupTraceBody', 'replayTraceDirectionFilter', 'replayTraceStateFilter'):
+    for control in ('traceChartReview', 'replayTraceChartReview', 'traceSideFilter', 'traceSearchInput', 'traceKpis', 'setupTraceBody', 'replayTraceSideFilter', 'replayTraceSearchInput', 'replayTraceKpis', 'replayTraceBody'):
         assert html.count(f'id="{control}"') == 1
     assert html.index("nifty_trace_view.js") < html.index("setup_trace_log.js") < html.index("dashboard.js")

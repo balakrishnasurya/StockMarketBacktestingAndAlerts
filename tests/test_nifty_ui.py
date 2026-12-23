@@ -34,9 +34,8 @@ REPLAY_IDS = (    "replayPhaseBuild",
     "replayTraceSummary",
     "replayTraceFocusChip",
     "replayTraceClearBtn",
-    "replayTraceFilter",
     "replayTraceCsvBtn",
-    "replayTraceList",
+    "replayTraceBody",
     "replayTraceTrackFilter",
 )
 
@@ -126,8 +125,7 @@ def test_nifty_trace_header_has_focus_controls(client):
     assert "View zooms the live chart to the setup" in html
 
 
-# The live Setup Trace Log is the v2 expandable table. Replay keeps its own
-# compact trace list, so both control sets must exist exactly once.
+# Both desks use the same expandable table with independent controls.
 LIVE_TRACE_V2_IDS = (
     "setupTraceCard",
     "traceBasisChip",
@@ -155,20 +153,35 @@ def test_nifty_page_has_the_setup_trace_v2_table(client):
     # The table carries all nine columns and sortable headers.
     for column in ("Setup", "Time (IST)", "Side", "Key Level", "Trade Levels", "Pipeline", "R:R", "Outcome / P&amp;L", "Chart"):
         assert column in html, column
-    assert html.count('data-sort="setup"') == 1
-    assert html.count('data-sort="outcome"') == 1
+    assert html.count('data-sort="setup"') == 2
+    assert html.count('data-sort="outcome"') == 2
     assert 'aria-label="Setup status filters"' in html
     assert 'class="stl-note"' in html
     assert 'Phase-2-only' in html
     # The chart-sync toast sits outside the card so position:fixed can escape
     # the card's layout containment and stay visible after View scrolls away.
     assert html.index('id="traceFooterCount"') < html.index('id="traceToast"')
-    # The old live trace ids are gone; the replay copy is untouched.
+    # Both old card lists have been replaced by tables.
     assert 'id="setupTraceList"' not in html
     assert 'id="traceFilter"' not in html
     assert 'id="traceDirectionFilter"' not in html
     assert 'id="traceStateFilter"' not in html
-    assert html.count('id="replayTraceList"') == 1
+    assert 'id="replayTraceList"' not in html
+
+
+def test_replay_uses_the_live_setup_trace_table_with_independent_controls(client):
+    html = client.get("/?page=nifty").data.decode("utf-8")
+    ids = re.findall(r'\bid="([^"]+)"', html)
+    assert len(ids) == len(set(ids)), "live and replay must not share DOM IDs"
+    for live_id in LIVE_TRACE_V2_IDS:
+        replay_id = re.sub(r"^(setupTrace|trace)", "replayTrace", live_id)
+        replay_id = {"replayTraceCard": "replaySetupTraceCard", "replayTraceBasisChip": "replayTraceSummary"}.get(replay_id, replay_id)
+        assert html.count(f'id="{replay_id}"') == 1, replay_id
+    assert html.count('class="stl-table"') == 2
+    assert html.count('class="stl-footer"') == 2
+    assert "Table and CSV show only the trace state available at the current replay candle" in html
+    for retired in ("replayTraceFilter", "replayTraceDirectionFilter", "replayTraceStateFilter"):
+        assert f'id="{retired}"' not in html
 
 
 def test_setup_trace_view_module_loads_before_dashboard(client):
@@ -255,7 +268,7 @@ def test_trace_css_has_selected_and_view_states():
         ".trace-row.is-selected",
         ".trace-view-btn",
         ".replay-phase-grid",
-        ".replay-trace-card",
+        ".stl-card",
     ):
         assert snippet in css, snippet
 
@@ -272,7 +285,8 @@ TRACK_IDS = (
     "levelAddForm",
     "levelAddPrice",
     "levelAddTag",
-    "levelAddCarry",
+    "levelSaveBtn",
+    "levelEditorNote",
     "levelSyncBtn",
     "levelResetBtn",
     "levelEditorClose",
@@ -315,7 +329,7 @@ def test_nifty_page_has_two_track_panels_and_level_editor(client):
     assert html.count('data-track-panel="auto"') == 3
     assert html.count('data-paper-track="curated"') == 1
     assert "Phase 1 · Level Editor" in html
-    assert "Sync from auto" in html
+    assert html.count("Import all Auto") == 2
 
 
 def test_dashboard_wires_two_tracks_and_level_editor():
@@ -327,14 +341,14 @@ def test_dashboard_wires_two_tracks_and_level_editor():
         "renderPaperTracks",
         "renderPaperPanel",
         "renderLevelsState",
-        "postLevels",
+        "saveLevels",
+        "importAutoLevel",
         "handleLevelListClick",
         "handleLevelPriceChange",
         "data-level-lock",
         "data-level-remove",
-        "data-level-restore",
-        "data-level-carry",
-        "setLevelCarry",
+        "data-level-import",
+        "curatedEditor",
         "nifty_level_tracks",
         "eventTrackFilter",
         "payload.zoneLevels",
@@ -351,10 +365,10 @@ def test_dashboard_wires_replay_parity():
         "syncReplayTrackControls",
         "toggleReplayLevelEditor",
         "renderReplayLevelsState",
-        "postReplayLevels",
+        "receiveSavedLevels",
         "handleReplayLevelListClick",
         "handleReplayLevelPriceChange",
-        "replayLevelAddCarry",
+        "replayLevelSaveBtn",
         "source: 'replay'",
         "renderReplayChain",
         "renderReplayPaper",
@@ -603,20 +617,22 @@ def test_nifty_selector_changes_do_not_force_a_refetch():
     assert pattern.search(script), marker
 
 
-def test_nifty_replay_telemetry_shows_the_scenario():
+def test_nifty_replay_uses_phase_panels_instead_of_telemetry(client):
     script = _script()
-    assert "const SCENARIO_LABELS = {" in script
-    assert "expiry_pin: 'Expiry pin'," in script
-    assert "function replayScenarioLabel(replay, options) {" in script
-    # The replay transport carries a scenario state (default 'mixed')…
+    html = client.get("/?page=nifty").data.decode("utf-8")
+    assert "Replay Telemetry" not in html
+    assert "telemetry" not in html
+    assert "telemetry" not in script.lower()
+    css = (ROOT / "static" / "nifty.css").read_text(encoding="utf-8")
+    assert "telemetry" not in css
+    assert html.index('id="replayChart"') < html.index('class="nifty-phase-grid replay-phase-grid"')
+    for control in ("replayPhaseBuild", "replayPhase2Status", "replayPhase3Threshold", "replayChainTitle", "replayPaperPnlChip"):
+        assert html.count(f'id="{control}"') == 1
+    # Removing the duplicate summary leaves the scenario transport intact.
     assert "replayScenario: 'mixed'," in script
     assert "const scenario = this.readReplayScenario();" in script
     assert "const params = new URLSearchParams({" in script
     assert "tracks: (this.replayTracks.length ? this.replayTracks : ['auto']).join(',')," in script
-    # …and the telemetry row shows the payload scenario label *and* the date.
-    assert "[scenarioLabel, sessionLabel].filter(Boolean).join(' · ')" in script
-    assert "const scenarioLabel = replayScenarioLabel(this.replay, this.options || this.replay.options);" in script
-    assert "setTonedText('telemetryScenario', this.replay.session_label" not in script
 
 
 def test_nifty_replay_scenario_picker_is_wired_and_optional():
@@ -645,9 +661,6 @@ def test_nifty_replay_scenario_ids_match_the_server_catalog():
     block = server.split("_SCENARIOS: tuple", 1)[1].split("\n)", 1)[0]
     ids = re.findall(r'\("([a-z_]+)",\s*"', block)
     assert ids == ["mixed", "put_buildup", "call_buildup", "unwind", "expiry_pin", "shock"], ids
-    labels = script.split("const SCENARIO_LABELS = {", 1)[1].split("};", 1)[0]
-    for scenario_id in ids:
-        assert f"{scenario_id}:" in labels, scenario_id
     # 'pin' is only the *internal* key; the client must send the public id.
     assert "const REPLAY_SCENARIO_ALIASES = { pin: 'expiry_pin' };" in script
 

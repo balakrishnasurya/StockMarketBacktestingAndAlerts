@@ -53,6 +53,8 @@ app = Flask(
 app.config["JSON_SORT_KEYS"] = False
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
+from services.level_dna_web import blueprint as level_dna_blueprint
+app.register_blueprint(level_dna_blueprint)
 # API bodies are a handful of scalars or short text; reject anything bigger
 # before Flask parses it into memory (413 is answered as JSON for /api/ paths).
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
@@ -61,6 +63,7 @@ app.jinja_env.lstrip_blocks = True
 
 NAV = [
     {"id": "nifty", "icon": "📈", "label": "Nifty Live Desk"},
+    {"id": "level_dna", "icon": "🧬", "label": "Level DNA Profiler"},
     {"id": "phase2_lab", "icon": "🧪", "label": "Phase 2 Lab"},
     {"id": "phase3_lab", "icon": "🎯", "label": "Phase 3 Lab"},
     {"id": "telegram", "icon": "✈️", "label": "Telegram Alerts"},
@@ -684,6 +687,9 @@ def api_nifty_replay():
             scenario=str(request.args.get("scenario") or "mixed"),
             oi_threshold=oi_threshold,
             tracks=request.args.get("tracks") or None,
+            oi_source=str(request.args.get("oi_source") or "auto"),
+            oi_expiry=request.args.get("oi_expiry") or None,
+            oi_refresh=str(request.args.get("oi_refresh") or "").lower() in {"1", "true"},
         )
         return jsonify(json_safe(payload))
     except Exception:  # noqa: BLE001
@@ -739,12 +745,13 @@ def _levels_context(payload: dict | None = None):
     if isinstance(module, Exception):
         return None, _error("Nifty desk backend is not available yet.", 503)
     data = payload or {}
+    editor_scope = str(data.get("source") or request.args.get("source") or "live").strip().lower()
     try:
         # A client-supplied ``spot`` is deliberately ignored: the trusted
         # reference comes from the desk context, because the service uses it
         # as the anchor for the ±10 % level band. ``source=replay`` asks the
-        # desk for the replay candle frame, so a historical session's editor
-        # is seeded from and validated against the candles being replayed.
+        # desk for historical Auto import candidates and price validation.
+        # Both editor sources read and save the same Curated ladder.
         context = module.levels_context(
             session_date=data.get("session") or request.args.get("session"),
             spot=None,
@@ -759,6 +766,7 @@ def _levels_context(payload: dict | None = None):
         return None, _error(_INTERNAL_ERROR, 500)
     if not context.get("ok"):
         return None, _error(context.get("error") or "Levels are unavailable.", 400)
+    context["editor_scope"] = editor_scope
     return context, None
 
 
@@ -771,10 +779,11 @@ def _levels_response(result: dict, context: dict):
                     or {"ok": False, "error": "The level update failed."}
                 )
             ),
-            400,
+            409 if isinstance(result, dict) and result.get("conflict") else 400,
         )
     state = nifty_levels.levels_state(
-        context["session"], context["ladder"], context["spot"]
+        context["session"], context["ladder"], context["spot"],
+        persistent=True,
     )
     payload = dict(result)
     payload["levels_state"] = state
@@ -787,161 +796,33 @@ def api_nifty_levels():
     if error is not None:
         return error
     state = nifty_levels.levels_state(
-        context["session"], context["ladder"], context["spot"]
+        context["session"], context["ladder"], context["spot"],
+        persistent=True,
     )
     return jsonify(
         json_safe({"ok": True, **state, "source": context.get("source")})
     )
 
 
-@app.post("/api/nifty/levels/seed")
-def api_nifty_levels_seed():
+@app.post("/api/nifty/levels/save")
+def api_nifty_levels_save():
     payload = _payload()
     context, error = _levels_context(payload)
     if error is not None:
         return error
     return _levels_response(
-        nifty_levels.seed_session(
-            context["session"],
-            context["ladder"],
-            force=_as_bool(payload.get("force")),
-        ),
-        context,
+        nifty_levels.save_curated(
+            context["session"], payload.get("items"),
+            expected_revision=payload.get("saved_revision"),
+            auto_ladder=context["ladder"], spot=context.get("spot"),
+            unlocked_ids=payload.get("unlocked_ids"),
+        ), context,
     )
 
 
-@app.post("/api/nifty/levels/lock")
-def api_nifty_levels_lock():
-    payload = _payload()
-    context, error = _levels_context(payload)
-    if error is not None:
-        return error
-    return _levels_response(
-        nifty_levels.lock_level(
-            context["session"],
-            str(payload.get("id") or ""),
-            _as_bool(payload.get("locked")),
-        ),
-        context,
-    )
-
-
-@app.post("/api/nifty/levels/update")
-def api_nifty_levels_update():
-    payload = _payload()
-    context, error = _levels_context(payload)
-    if error is not None:
-        return error
-    price, price_error = _price_field(payload)
-    if price_error is not None:
-        return _error(price_error)
-    return _levels_response(
-        nifty_levels.update_level(
-            context["session"],
-            str(payload.get("id") or ""),
-            price=price,
-            tag=payload.get("tag"),
-            note=payload.get("note"),
-            spot=context.get("spot"),
-        ),
-        context,
-    )
-
-
-@app.post("/api/nifty/levels/add")
-def api_nifty_levels_add():
-    payload = _payload()
-    context, error = _levels_context(payload)
-    if error is not None:
-        return error
-    price, price_error = _price_field(payload)
-    if price_error is not None:
-        return _error(price_error)
-    return _levels_response(
-        nifty_levels.add_level(
-            context["session"],
-            price,
-            tag=payload.get("tag"),
-            note=str(payload.get("note") or ""),
-            spot=context.get("spot"),
-            carry=(
-                _as_bool(payload.get("carry"))
-                if "carry" in payload
-                else None
-            ),
-        ),
-        context,
-    )
-
-
-@app.post("/api/nifty/levels/carry")
-def api_nifty_levels_carry():
-    payload = _payload()
-    context, error = _levels_context(payload)
-    if error is not None:
-        return error
-    return _levels_response(
-        nifty_levels.set_carry(
-            context["session"],
-            str(payload.get("id") or ""),
-            _as_bool(payload.get("carry")),
-        ),
-        context,
-    )
-
-
-@app.post("/api/nifty/levels/remove")
-def api_nifty_levels_remove():
-    payload = _payload()
-    context, error = _levels_context(payload)
-    if error is not None:
-        return error
-    return _levels_response(
-        nifty_levels.remove_level(
-            context["session"], str(payload.get("id") or "")
-        ),
-        context,
-    )
-
-
-@app.post("/api/nifty/levels/restore")
-def api_nifty_levels_restore():
-    payload = _payload()
-    context, error = _levels_context(payload)
-    if error is not None:
-        return error
-    return _levels_response(
-        nifty_levels.restore_level(
-            context["session"],
-            str(payload.get("id") or ""),
-            context["ladder"],
-        ),
-        context,
-    )
-
-
-@app.post("/api/nifty/levels/sync")
-def api_nifty_levels_sync():
-    payload = _payload()
-    context, error = _levels_context(payload)
-    if error is not None:
-        return error
-    return _levels_response(
-        nifty_levels.sync_session(context["session"], context["ladder"]),
-        context,
-    )
-
-
-@app.post("/api/nifty/levels/reset")
-def api_nifty_levels_reset():
-    payload = _payload()
-    context, error = _levels_context(payload)
-    if error is not None:
-        return error
-    return _levels_response(
-        nifty_levels.reset_session(context["session"]),
-        context,
-    )
+@app.post("/api/nifty/levels/<action>")
+def api_nifty_levels_legacy(action):
+    return _error("Edit the shared Curated ladder as a draft, then use Save levels.", 400)
 
 
 # ── Telegram notifications (NIFTY Live Desk CE/PE triggers) ────────────

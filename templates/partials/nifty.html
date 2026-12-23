@@ -1,4 +1,6 @@
 {% from 'partials/_macros.html' import chip %}
+{% from 'partials/_setup_trace_log.html' import setup_trace_log %}
+{% from 'partials/_option_chain.html' import option_chain %}
 <section class="page nifty-terminal {{ 'is-active' if active == 'nifty' else '' }}" id="page-nifty" data-page="nifty">
   <div class="terminal-page">
 
@@ -174,44 +176,7 @@
         <p class="chart-hint nifty-chart-hint" id="niftyChartHint">Drag to pan · scroll to zoom · hover for the OHLC HUD. The chart is pointer-only; the same bar is summarised as text: <span class="chart-ohlc-live" id="niftyChartOhlcSummary" role="status" aria-live="polite">latest bar OHLC —</span></p>
       </div>
 
-      <div class="desk-card nifty-chain-card">
-        <div class="nifty-card-head">
-          <div>
-            <h2 id="chainTitle">Option Chain</h2>
-            <p class="nifty-card-sub" id="chainExpirySub">— · OI in lakh contracts · Click strike to highlight</p>
-          </div>
-          <span class="soft-pill violet" id="chainMaxPainChip">Max Pain: —</span>
-        </div>
-
-        <div class="chain-scroll">
-          <table class="reference-chain">
-            <thead>
-              <tr>
-                <th class="left">CALL OI (Δ)</th>
-                <th>CALL LTP</th>
-                <th class="strike-col">STRIKE</th>
-                <th class="left">PUT LTP</th>
-                <th class="right">PUT OI (Δ)</th>
-              </tr>
-            </thead>
-            <tbody id="optionChainTbody">
-              <tr><td colspan="5" class="chain-empty">Loading the option chain…</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="chain-footer">
-          <div class="chain-totals">
-            <span class="neg">Total Call OI: <b id="chainCallTotal">—</b></span>
-            <span class="muted">PCR: <b class="pos" id="chainPcr">—</b></span>
-            <span class="pos">Total Put OI: <b id="chainPutTotal">—</b></span>
-          </div>
-          <div class="call-put-bar">
-            <i class="call-bar" id="chainRatioCall" style="width:50%"></i>
-            <i class="put-bar" id="chainRatioPut" style="width:50%"></i>
-          </div>
-        </div>
-      </div>
+      {{ option_chain() }}
     </div>
 
     <!-- 5 · THREE PHASE PIPELINE (Auto | Curated tracks side by side) -->
@@ -342,13 +307,15 @@
           <div class="nifty-title-row">
             <h2>Phase 1 · Level Editor</h2>
             <span class="soft-pill" id="levelEditorRevision">rev 0</span>
-            <span class="soft-pill violet" id="levelEditorSeeded">Not seeded</span>
+            <span class="soft-pill violet" id="levelEditorSeeded" role="status" aria-live="polite">Saved ladder</span>
           </div>
-          <p class="nifty-card-sub">The curated track starts as a copy of today's Auto ladder. Lock a level to protect it from edits, sync and resets.</p>
+          <p class="nifty-card-sub">Add your own levels or import Auto levels. Save levels to apply your changes to both Live Desk and Replay Studio. Your saved ladder stays the same until you edit and save it again.</p>
+          <p class="nifty-card-sub" id="levelEditorNote" role="status"></p>
         </div>
         <div class="setup-trace-actions">
-          <button type="button" class="btn btn-sm" id="levelSyncBtn"><i class="fa-solid fa-arrows-rotate"></i> Sync from auto</button>
-          <button type="button" class="btn btn-sm" id="levelResetBtn"><i class="fa-solid fa-rotate-left"></i> Reset</button>
+          <button type="button" class="btn btn-sm" id="levelSyncBtn"><i class="fa-solid fa-file-import"></i> Import all Auto</button>
+          <button type="button" class="btn btn-sm" id="levelResetBtn" disabled>Discard changes</button>
+          <button type="button" class="btn btn-sm" id="levelSaveBtn" disabled><i class="fa-solid fa-floppy-disk"></i> Save levels</button>
           <button type="button" class="icon-btn" id="levelEditorClose" aria-label="Close level editor"><i class="fa-solid fa-xmark"></i></button>
         </div>
       </div>
@@ -359,11 +326,10 @@
         </div>
         <div class="level-column level-column-curated">
           <div class="level-column-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="curatedLevelMeta">—</span></div>
-          <div class="level-list" id="curatedLevelList"><div class="event-empty">Curated levels are not seeded yet.</div></div>
+          <div class="level-list" id="curatedLevelList"><div class="event-empty">No saved levels. Add a price or import from Auto.</div></div>
           <form class="level-add-row" id="levelAddForm">
             <input class="input level-price-input" id="levelAddPrice" type="number" step="0.05" min="1" placeholder="Add price" aria-label="New level price">
             <input class="input level-tag-input" id="levelAddTag" type="text" maxlength="8" placeholder="TAG" aria-label="New level tag">
-            <label class="level-carry-toggle" title="Keep this level for future sessions"><input type="checkbox" id="levelAddCarry" checked> Keep</label>
             <button class="btn btn-sm" type="submit"><i class="fa-solid fa-plus"></i> Add</button>
           </form>
         </div>
@@ -449,133 +415,55 @@
       </div>
     </div>
 
-    <!-- 7 · SETUP TRACE LOG (v2 compact table) -->
-    <div class="desk-card setup-trace-card stl-card" id="setupTraceCard">
-      <div class="stl-head">
-        <div class="stl-head-main">
-          <div class="nifty-title-row">
-            <h2>Setup Trace Log</h2>
-            <span class="soft-pill violet" id="traceBasisChip">—</span>
-          </div>
-          <p class="nifty-card-sub stl-sub">View zooms the live chart to the setup · Click a row to inspect its phase trace and paper outcome.</p>
-        </div>
-        <div class="stl-head-focus">
-          <span class="soft-pill violet trace-focus-chip" id="traceFocusChip" hidden>—</span>
-          <button type="button" class="btn btn-sm" id="traceClearBtn" hidden><i class="fa-solid fa-xmark"></i> Clear view</button>
-        </div>
-      </div>
-
-      <!-- Clickable KPI filter pills -->
-      <div class="stl-kpis" id="traceKpis" role="group" aria-label="Setup status filters">
-        <span class="stl-kpis-placeholder">Loading setup traces…</span>
-      </div>
-
-      <!-- Compact toolbar -->
-      <div class="stl-toolbar">
-        <div class="stl-toolbar-left">
-          <label class="stl-switch" title="Hide expired and invalidated setups">
-            <input type="checkbox" id="traceHideNoTrade" />
-            <span class="stl-switch-track" aria-hidden="true"></span>
-            <span class="stl-switch-label">Hide no-trade</span>
-          </label>
-          <select id="traceTrackFilter" class="input select compact-select stl-select" aria-label="Filter setups by track">
-            <option value="all">All tracks</option>
-          </select>
-          <select id="traceSideFilter" class="input select compact-select stl-select" aria-label="Filter setups by side">
-            <option value="both">Both sides</option>
-            <option value="long">LONG / CE</option>
-            <option value="short">SHORT / PE</option>
-          </select>
-          <div class="stl-search">
-            <i class="fa-solid fa-magnifying-glass stl-search-icon" aria-hidden="true"></i>
-            <input id="traceSearchInput" type="search" class="stl-search-input" placeholder="Search #, level, reason…" aria-label="Search setup traces" autocomplete="off" />
-          </div>
-        </div>
-        <div class="stl-toolbar-right">
-          <button type="button" class="btn btn-sm" id="traceExpandAll" title="Expand or collapse every visible setup trace">
-            <i class="fa-solid fa-up-right-and-down-left-from-center" aria-hidden="true"></i>
-            <span id="traceExpandAllLabel">Expand all</span>
-          </button>
-          <button type="button" class="btn btn-sm" id="traceCsvBtn" title="Export the visible setup traces as CSV">
-            <i class="fa-solid fa-download" aria-hidden="true"></i> Export CSV
-          </button>
-        </div>
-      </div>
-
-      <div class="stl-table-wrap">
-        <table class="stl-table">
-          <thead>
-            <tr>
-              <th data-sort="setup" scope="col" aria-sort="none" tabindex="0" title="Sort by setup">Setup <span class="stl-sort" aria-hidden="true">↕</span></th>
-              <th data-sort="time" scope="col" aria-sort="none" tabindex="0" title="Sort by time">Time (IST) <span class="stl-sort" aria-hidden="true">↕</span></th>
-              <th scope="col">Side</th>
-              <th data-sort="level" scope="col" aria-sort="none" tabindex="0" title="Sort by key level">Key Level <span class="stl-sort" aria-hidden="true">↕</span></th>
-              <th scope="col">Trade Levels</th>
-              <th scope="col">Pipeline</th>
-              <th data-sort="rr" scope="col" class="is-right" aria-sort="none" tabindex="0" title="Sort by R:R">R:R <span class="stl-sort" aria-hidden="true">↕</span></th>
-              <th data-sort="outcome" scope="col" aria-sort="none" tabindex="0" title="Sort by outcome">Outcome / P&amp;L <span class="stl-sort" aria-hidden="true">↕</span></th>
-              <th scope="col" class="is-right">Chart</th>
-            </tr>
-          </thead>
-          <tbody id="setupTraceBody">
-            <tr><td colspan="9" class="stl-empty">Waiting for the desk feed…</td></tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div class="stl-footer">
-        <span id="traceFooterCount" class="stl-footer-count">Showing 0 of 0 setups</span>
-        <span class="stl-footer-hints">
-          <span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
-          <span><kbd>Enter</kbd> expand</span>
-          <span><kbd>Esc</kbd> collapse</span>
-        </span>
-      </div>
-      <p class="stl-note">NIFTY index points · The OI-gate verdict and the paper outcome are separate; paper results may be Phase-2-only (no gate applied).</p>
-    </div>
-
-    <!-- Chart-synced confirmation toast: fixed to the viewport so it stays
-         visible after View scrolls the chart card into view. -->
-    <div id="traceToast" class="stl-toast" role="status" aria-live="polite">
-      <div class="stl-toast-card">
-        <div class="stl-toast-head">
-          <span class="stl-toast-dot" aria-hidden="true"></span>
-          <span id="traceToastTitle" class="stl-toast-title">Chart Synced</span>
-          <span id="traceToastSide" class="stl-toast-side"></span>
-        </div>
-        <div id="traceToastCoords" class="stl-toast-coords"></div>
-      </div>
-    </div>
+    <!-- 7 · SETUP TRACE LOG -->
+    {{ setup_trace_log() }}
 
     <!-- 8 · REPLAY STUDIO -->
-    <div class="desk-card replay-card">
-      <div class="phase-card-head replay-head">
-        <div>
-          <div class="nifty-title-row">
-            <h2>Replay Mode Studio</h2>
-            <span class="soft-pill violet">Synthetic OI Simulator</span>
-            <span class="soft-pill" id="replayLevelCount">0 Levels Active</span>
+    <section class="replay-studio" id="replayStudio" aria-labelledby="replayStudioTitle">
+      <div class="desk-card replay-card">
+        <div class="nifty-card-head replay-head">
+          <div class="replay-head-main">
+            <div class="nifty-title-row">
+              <h2 id="replayStudioTitle">Replay Mode Studio</h2>
+              <span class="soft-pill" id="replayOiSourceBadge">OI source —</span>
+              <span class="soft-pill" id="replayLevelCount">0 Levels Active</span>
+            </div>
+            <p class="nifty-card-sub">The live desk, replayed candle by candle: Phase-1 Auto / Curated levels, the Phase-2 state machine, the Phase-3 OI gate and the paper account all re-run over a historical session. Choose Recorded Live, Historical Upstox or Synthetic OI below.</p>
           </div>
-          <p class="nifty-card-sub">The live desk, replayed candle by candle: Phase-1 Auto / Curated levels, the Phase-2 state machine, the Phase-3 OI gate and the paper account all re-run over a historical session. Recorded option data appears when available for the selected date.</p>
+          <div class="replay-actions">
+            <select class="input select compact-select" id="replayScenarioSelect" aria-label="Replay session date">
+              <option value="">Loading sessions…</option>
+            </select>
+            <select class="input select compact-select" id="replayScenarioPicker" aria-label="Replay OI scenario">
+              <option value="mixed" selected>Mixed</option>
+              <option value="put_buildup">Put buildup</option>
+              <option value="call_buildup">Call buildup</option>
+              <option value="unwind">Unwind</option>
+              <option value="expiry_pin">Expiry pin</option>
+              <option value="shock">Shock</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="replayLoadBtn"><i class="fa-solid fa-play"></i> Load Replay</button>
+          </div>
         </div>
-        <div class="replay-actions">
-          <select class="input select compact-select" id="replayScenarioSelect" aria-label="Replay session date">
-            <option value="">Loading sessions…</option>
-          </select>
-          <select class="input select compact-select" id="replayScenarioPicker" aria-label="Replay OI scenario">
-            <option value="mixed" selected>Mixed</option>
-            <option value="put_buildup">Put buildup</option>
-            <option value="call_buildup">Call buildup</option>
-            <option value="unwind">Unwind</option>
-            <option value="expiry_pin">Expiry pin</option>
-            <option value="shock">Shock</option>
-          </select>
-          <button type="button" class="btn btn-primary btn-sm" id="replayLoadBtn"><i class="fa-solid fa-play"></i> Load Replay</button>
+        <div class="replay-oi-toolbar">
+          <label>OI source
+            <select id="replayOiSource" class="input select compact-select" aria-label="Replay OI source">
+              <option value="auto" selected>Automatic · real data first</option>
+              <option value="recorded">Recorded Live</option>
+              <option value="historical">Historical Upstox</option>
+              <option value="synthetic">Synthetic</option>
+            </select>
+          </label>
+          <label>OI expiry <span class="muted">(optional)</span>
+            <input type="date" id="replayOiExpiry" class="input" aria-label="Replay OI expiry" title="Leave blank to discover the session's front expiry. Standard-plan users can specify an active expiry for V3 history." />
+          </label>
+          <button type="button" class="btn btn-sm" id="replayOiRefreshBtn" title="Fetch option history again, bypassing the local historical cache">Refresh historical data</button>
+          <p id="replayOiSourceStatus" class="nifty-card-sub" role="status">Automatic prefers Recorded Live, then Historical Upstox, then clearly labelled Synthetic. Real-data gaps remain unavailable.</p>
         </div>
       </div>
 
-      <div class="replay-grid">
-        <div class="replay-left">
+      <div class="nifty-main-grid replay-grid">
+        <div class="desk-card nifty-chart-card replay-chart-card">
           <div class="replay-chart-head">
             <div class="nifty-card-title"><h3>NIFTY 50 · 5-minute replay</h3></div>
             <div class="chart-style-controls">
@@ -609,7 +497,7 @@
           </div>
 
           <div class="trace-chart-review" id="replayTraceChartReview" hidden></div>
-          <div class="chart-viewport-box replay-viewport">
+          <div class="chart-viewport-box nifty-chart-box replay-viewport">
             <div class="chart-hud replay-hud">
               <span class="violet">REPLAY</span>
               <span>Bar: <b id="replayBarNum">—</b></span>
@@ -645,65 +533,7 @@
           </div>
         </div>
 
-        <div class="replay-right">
-          <div class="replay-telemetry">
-            <h3>Replay Telemetry</h3>
-            <div class="telemetry-rows">
-              <div><span>Session Scenario:</span><b class="violet" id="telemetryScenario">—</b></div>
-              <div><span>Simulated Time:</span><b class="num" id="telemetryTime">—</b></div>
-              <div><span>Current Price:</span><b class="num pos" id="telemetryPrice">—</b></div>
-              <div><span>CE Gate State:</span><b class="pos" id="telemetryCeGate">—</b></div>
-              <div><span>PE Gate State:</span><b class="warn" id="telemetryPeGate">—</b></div>
-              <div><span>Active Replay Trade:</span><b class="pos" id="telemetryTrade">—</b></div>
-            </div>
-            <div class="telemetry-pnl">
-              <span>Simulated Session P&amp;L:</span>
-              <b class="num" id="telemetryPnl">—</b>
-            </div>
-          </div>
-
-          <div class="desk-card nifty-chain-card replay-chain-card">
-            <div class="nifty-card-head">
-              <div>
-                <h3 id="replayChainTitle">Option Chain</h3>
-                <p class="nifty-card-sub" id="replayChainExpirySub">— · OI in lakh contracts · Click strike to highlight</p>
-              </div>
-              <span class="soft-pill warn" id="replayChainMaxPainChip">Max Pain: —</span>
-            </div>
-            <p class="nifty-card-sub" id="replayOiAvailability" role="status">Load a replay date to check for recorded OI.</p>
-            <div id="replayOiControls" hidden>
-              <label class="nifty-card-sub" for="replayOiScrubber">Recorded OI minute: <b id="replayOiTime">—</b></label>
-              <input type="range" id="replayOiScrubber" min="0" max="0" value="0" step="1" aria-label="Recorded option data minute">
-            </div>
-            <div class="chain-scroll">
-              <table class="reference-chain">
-                <thead>
-                  <tr>
-                    <th class="left">CALL OI (Δ)</th>
-                    <th>CALL LTP</th>
-                    <th class="strike-col">STRIKE</th>
-                    <th class="left">PUT LTP</th>
-                    <th class="right">PUT OI (Δ)</th>
-                  </tr>
-                </thead>
-                <tbody id="replayChainTbody">
-                  <tr><td colspan="5" class="chain-empty">Load a replay session to see its option chain.</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <div class="chain-footer">
-              <div class="chain-totals">
-                <span class="neg">Total Call OI: <b id="replayChainCallTotal">—</b></span>
-                <span class="muted">PCR: <b class="pos" id="replayChainPcr">—</b></span>
-                <span class="pos">Total Put OI: <b id="replayChainPutTotal">—</b></span>
-              </div>
-              <div class="call-put-bar">
-                <i class="call-bar" id="replayChainRatioCall" style="width:50%"></i>
-                <i class="put-bar" id="replayChainRatioPut" style="width:50%"></i>
-              </div>
-            </div>
-          </div>
-        </div>
+        {{ option_chain(replay=true) }}
       </div>
 
       <!-- Replay three-phase mirror: the same Auto / Curated pipeline as the live desk. -->
@@ -828,20 +658,22 @@
         </div>
       </div>
 
-      <!-- Replay Phase-1 level editor (curated track for the replay session) -->
+      <!-- Replay editor uses the same saved Curated ladder as Live Desk. -->
       <div class="desk-card level-editor-card replay-level-editor-card" id="replayLevelEditorCard" hidden>
         <div class="phase-card-head level-editor-head">
           <div>
             <div class="nifty-title-row">
               <h2>Phase 1 · Replay Level Editor</h2>
               <span class="soft-pill" id="replayLevelEditorRevision">rev 0</span>
-              <span class="soft-pill violet" id="replayLevelEditorSeeded">Not seeded</span>
+              <span class="soft-pill violet" id="replayLevelEditorSeeded" role="status" aria-live="polite">Shared saved ladder</span>
             </div>
-            <p class="nifty-card-sub">Edit the curated ladder for the replayed session only: lock, re-price, add and remove levels, then replay the same session against them. The Auto ladder is read-only.</p>
+            <p class="nifty-card-sub">Uses the same saved Curated levels as Live Desk. Import individual or all Auto levels from this replay session, or add your own. Save levels updates both studios, including the live strategy.</p>
+            <p class="nifty-card-sub" id="replayLevelEditorNote" role="status"></p>
           </div>
           <div class="setup-trace-actions">
-            <button type="button" class="btn btn-sm" id="replayLevelSyncBtn"><i class="fa-solid fa-arrows-rotate"></i> Sync from auto</button>
-            <button type="button" class="btn btn-sm" id="replayLevelResetBtn"><i class="fa-solid fa-rotate-left"></i> Reset</button>
+            <button type="button" class="btn btn-sm" id="replayLevelSyncBtn"><i class="fa-solid fa-file-import"></i> Import all Auto</button>
+            <button type="button" class="btn btn-sm" id="replayLevelResetBtn" disabled>Discard changes</button>
+            <button type="button" class="btn btn-sm" id="replayLevelSaveBtn" disabled><i class="fa-solid fa-floppy-disk"></i> Save levels</button>
             <button type="button" class="icon-btn" id="replayLevelEditorClose" aria-label="Close replay level editor"><i class="fa-solid fa-xmark"></i></button>
           </div>
         </div>
@@ -852,11 +684,10 @@
           </div>
           <div class="level-column level-column-curated">
             <div class="level-column-head"><span class="track-badge curated">CURATED</span><span class="phase-meta" id="replayCuratedLevelMeta">—</span></div>
-            <div class="level-list" id="replayCuratedLevelList"><div class="event-empty">Curated levels are not seeded yet.</div></div>
+            <div class="level-list" id="replayCuratedLevelList"><div class="event-empty">Open the editor to load the shared saved levels.</div></div>
             <form class="level-add-row" id="replayLevelAddForm">
               <input class="input level-price-input" id="replayLevelAddPrice" type="number" step="0.05" min="1" placeholder="Add price" aria-label="New replay level price">
               <input class="input level-tag-input" id="replayLevelAddTag" type="text" maxlength="8" placeholder="TAG" aria-label="New replay level tag">
-              <label class="level-carry-toggle" title="Keep this level for future sessions"><input type="checkbox" id="replayLevelAddCarry" checked> Keep</label>
               <button class="btn btn-sm" type="submit"><i class="fa-solid fa-plus"></i> Add</button>
             </form>
           </div>
@@ -942,46 +773,9 @@
         </div>
       </div>
 
-      <!-- Replay setup trace log: the same Phase 1 → 2 → 3 rows, with View. -->
-      <div class="desk-card setup-trace-card replay-trace-card">
-        <div class="phase-card-head setup-trace-head">
-          <div>
-            <div class="nifty-title-row">
-              <h2>Replay Setup Trace Log</h2>
-              <span class="soft-pill" id="replayTraceSummary">—</span>
-            </div>
-            <p class="nifty-card-sub">View jumps the replay to the setup's entry or latest known event and draws Entry, SL and TP. Trade levels and Phase 1 → 2 → 3 cards stay visible; future outcomes stay hidden.</p>
-          </div>
-          <div class="setup-trace-actions">
-            <span class="soft-pill violet trace-focus-chip" id="replayTraceFocusChip" hidden>—</span>
-            <button type="button" class="btn btn-sm" id="replayTraceClearBtn" hidden><i class="fa-solid fa-xmark"></i> Clear view</button>
-            <select class="input select compact-select" id="replayTraceTrackFilter" aria-label="Replay trace track filter">
-              <option value="all">All tracks</option>
-              <option value="auto">Auto</option>
-              <option value="curated">Curated</option>
-            </select>
-            <select class="input select compact-select" id="replayTraceFilter" aria-label="Replay trace filter">
-              <option value="all">All results</option>
-              <option value="pass">Passed</option>
-              <option value="block">Blocked</option>
-              <option value="not_triggered">Not triggered</option>
-              <option value="pending">Pending</option>
-            </select>
-            <select class="input select compact-select" id="replayTraceDirectionFilter" aria-label="Replay trace direction">
-              <option value="all">Both sides</option><option value="CE">Long / CE</option><option value="PE">Short / PE</option>
-            </select>
-            <select class="input select compact-select" id="replayTraceStateFilter" aria-label="Replay trace trade state">
-              <option value="all">All trade states</option><option value="open">Open</option><option value="closed">Completed</option><option value="armed">Armed</option><option value="watching">Watching</option><option value="triggered">Triggered, no fill</option><option value="not_triggered">Not triggered</option>
-            </select>
-            <button type="button" class="btn btn-sm" id="replayTraceCsvBtn"><i class="fa-solid fa-download"></i> CSV</button>
-          </div>
-        </div>
-        <div class="setup-trace-list replay-trace-list" id="replayTraceList">
-          <div class="event-empty">Load a replay session to see its setups.</div>
-        </div>
-        <p class="trace-log-note">NIFTY index points · Synthetic replay OI · CSV contains only the trace state available at the current replay candle.</p>
-      </div>
-    </div>
+      <!-- Replay uses the same table and controls as the live desk. -->
+      {{ setup_trace_log(replay=true) }}
+    </section>
 
     <!-- 9 · TERMINAL FOOTER -->
     <footer class="terminal-footer">

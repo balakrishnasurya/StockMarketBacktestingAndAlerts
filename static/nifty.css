@@ -404,61 +404,101 @@ body.theme-light .nifty-terminal .desk-card {
 .chart-hud .violet { color: var(--violet-soft); }
 
 /* ── Option chain ─────────────────────────────────────────────────────── */
-.nifty-chain-card { padding: 13px 14px 12px; display: flex; flex-direction: column; min-width: 0; }
-.chain-scroll { flex: 1 1 auto; overflow: auto; min-height: 0; margin-top: 5px; }
-.reference-chain { width: 100%; border-collapse: collapse; font-family: 'JetBrains Mono', monospace; font-size: 0.68rem; }
+.nifty-chain-card {
+  --chain-call-rgb: 79, 128, 255;
+  --chain-put-rgb: 243, 137, 77;
+  --chain-call-text: #98b7ff;
+  --chain-put-text: #ffb58b;
+  padding: 13px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+body.theme-light .nifty-chain-card {
+  --chain-call-text: #2455c7;
+  --chain-put-text: #a6430d;
+}
+.chain-head { align-items: flex-start; gap: 10px; }
+.chain-heading { display: inline-block; padding-bottom: 7px; border-bottom: 2px solid var(--chain-call-text); }
+.chain-head .nifty-card-sub { margin-top: 5px; font-size: 10px; line-height: 1.5; }
+.chain-head .soft-pill { flex-shrink: 0; font-size: 10px; }
+.chain-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
+.chain-expiry-pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid var(--control-border); border-radius: 7px; background: var(--control-bg); color: var(--text-main); font-size: 10px; font-weight: 600; }
+.chain-expiry-pill i { color: var(--text-muted); }
+.chain-unit-note { color: var(--text-muted); font-size: 10px; }
+.chain-availability { margin: 0 0 8px; font-size: 10px; line-height: 1.5; }
+.chain-scroll { flex: 1 1 auto; overflow: auto; min-height: 0; max-height: 480px; border: 1px solid var(--card-border); border-radius: 8px; scrollbar-width: thin; }
+.chain-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.reference-chain { width: 100%; min-width: 480px; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-family: 'Inter', sans-serif; font-variant-numeric: tabular-nums; }
+.reference-chain .chain-caption { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.chain-oi-col { width: 28%; }
+.chain-ltp-col { width: 12%; }
+.chain-strike-col { width: 20%; }
 .reference-chain th {
   position: sticky;
-  top: 0;
-  z-index: 2;
-  padding: 6px 6px;
+  top: 28px;
+  z-index: 3;
+  height: 27px;
+  padding: 5px 8px;
+  box-sizing: border-box;
   background: var(--card-bg);
   border-bottom: 1px solid var(--card-border);
   color: var(--text-muted);
-  font-size: 0.57rem;
+  font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.025em;
   text-align: right;
   white-space: nowrap;
 }
+.reference-chain .chain-side-head th { top: 0; height: 28px; text-align: center; }
+.reference-chain .chain-side-head .chain-calls { border-bottom: 2px solid var(--chain-call-text); }
+.reference-chain .chain-side-head .chain-puts { border-bottom: 2px solid var(--chain-put-text); }
+.reference-chain .chain-calls { color: var(--chain-call-text); background: linear-gradient(rgba(var(--chain-call-rgb), 0.05), rgba(var(--chain-call-rgb), 0.05)), var(--card-bg); }
+.reference-chain .chain-puts { color: var(--chain-put-text); background: linear-gradient(rgba(var(--chain-put-rgb), 0.05), rgba(var(--chain-put-rgb), 0.05)), var(--card-bg); }
 .reference-chain th.left { text-align: left; }
 .reference-chain th.right { text-align: right; }
-.reference-chain th.strike-col { text-align: center; background: var(--control-bg); color: var(--text-main); font-weight: 700; }
-.reference-chain td {
-  padding: 4px 6px;
-  text-align: right;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
-  color: var(--text-soft);
-  font-size: 0.67rem;
-  white-space: nowrap;
-}
+.reference-chain th.strike-col { text-align: center; background: var(--control-bg); color: var(--text-main); font-weight: 600; border-inline: 1px solid var(--card-border); }
+.reference-chain td { padding: 0 8px; height: 34px; text-align: right; border-bottom: 1px solid var(--card-border); color: var(--text-main); font-size: 11px; white-space: nowrap; }
 .reference-chain td.left { text-align: left; }
-.reference-chain td.strike { text-align: center; font-weight: 700; color: var(--text-main); background: rgba(var(--surface-rgb), 0.42); cursor: pointer; }
-.reference-chain tr.atm td { background: rgba(var(--accent-rgb), 0.065); }
-.reference-chain tr.atm td.strike { color: var(--accent); }
-.reference-chain tr.max-pain td.strike { color: var(--violet-soft); }
-.reference-chain tr.strike-selected td.strike { box-shadow: inset 0 0 0 1px rgba(168, 85, 247, 0.6); color: var(--violet-soft); }
-.reference-chain tr:hover td { background: rgba(var(--accent-rgb), 0.04); }
-.reference-chain .oi-cell { display: flex; align-items: baseline; justify-content: flex-end; gap: 5px; }
-/* CALL OI lives in a left-aligned column (th.left), so its number+delta must
-   sit left too; the call cell wraps its span in `<td class="left">`, and the
-   renderer may also add `.left` to the span itself. */
+.reference-chain .call-side { background: rgba(var(--chain-call-rgb), 0.035); }
+.reference-chain .put-side { background: rgba(var(--chain-put-rgb), 0.035); }
+.reference-chain .call-side.is-itm { background: rgba(var(--chain-call-rgb), 0.13); }
+.reference-chain .put-side.is-itm { background: rgba(var(--chain-put-rgb), 0.13); }
+.reference-chain td.strike { padding: 0; text-align: center; font-weight: 700; background: var(--card-bg); border-inline: 1px solid var(--card-border); }
+.strike-pin { position: relative; width: 100%; min-height: 34px; padding: 5px 2px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.strike-pin:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 4px; }
+.reference-chain tr.atm td.strike { background: rgba(168, 85, 247, 0.14); }
+.reference-chain tr.atm .strike-pin { box-shadow: inset 2px 0 var(--violet-soft), inset -2px 0 var(--violet-soft); }
+.reference-chain tr.strike-selected .strike-pin { box-shadow: inset 0 0 0 2px var(--violet-soft); color: var(--violet-soft); }
+.reference-chain tr[data-strike]:hover td { box-shadow: inset 0 1px var(--control-border), inset 0 -1px var(--control-border); }
+.reference-chain tr[data-strike]:hover .strike-pin { color: var(--violet-soft); }
+.strike-tag { margin-left: 4px; font-size: 9px; font-weight: 600; color: var(--text-muted); }
+.strike-pain { position: absolute; right: 4px; top: 3px; font-size: 7px; color: var(--violet-soft); }
+.chain-oi-visual { position: relative; display: flex; align-items: center; min-height: 34px; }
+.reference-chain .oi-bar { position: absolute; top: 8px; bottom: 8px; min-width: 0; border-radius: 2px; pointer-events: none; }
+.reference-chain .call-side .oi-bar { right: 0; background: rgba(var(--chain-call-rgb), 0.22); }
+.reference-chain .put-side .oi-bar { left: 0; background: rgba(var(--chain-put-rgb), 0.22); }
+.reference-chain .oi-cell { position: relative; z-index: 1; display: flex; align-items: baseline; justify-content: flex-end; gap: 3px; width: 100%; font-size: 10px; }
 .reference-chain td.left .oi-cell,
 .reference-chain .oi-cell.left { justify-content: flex-start; }
-.reference-chain .oi-delta { font-size: 0.58rem; font-weight: 600; }
+.reference-chain .oi-delta { font-size: 9px; font-weight: 500; }
 .reference-chain .oi-delta.up { color: var(--pos-soft); }
 .reference-chain .oi-delta.down { color: var(--neg-soft); }
-.reference-chain .call-oi { color: var(--neg-soft); }
-.reference-chain .put-oi { color: var(--pos-soft); }
-.strike-tag { margin-left: 3px; font-size: 0.5rem; font-weight: 700; color: var(--text-dim); }
-.chain-empty { padding: 18px !important; text-align: center !important; color: var(--text-dim); }
-.chain-footer { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--card-border); }
-.chain-totals { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 0.63rem; margin-bottom: 5px; }
-.chain-totals b { font-family: 'JetBrains Mono', monospace; font-weight: 700; }
-.call-put-bar { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: var(--control-bg); }
+.reference-chain .call-oi, .reference-chain .put-oi { color: var(--text-main); }
+.reference-chain .chain-spot-row td { position: relative; height: 0; padding: 0; border: 0; }
+.chain-spot-line { position: relative; z-index: 2; height: 0; border-top: 2px solid var(--violet-soft); pointer-events: none; }
+.chain-spot-line span { position: absolute; left: 50%; top: -1px; transform: translate(-50%, -50%); padding: 1px 8px; border-radius: 999px; background: var(--text-main); color: var(--card-bg); font-size: 10px; line-height: 1.25; font-weight: 700; }
+.chain-empty { padding: 24px !important; height: auto !important; text-align: center !important; color: var(--text-dim) !important; white-space: normal !important; }
+.chain-legend { display: flex; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; padding-top: 8px; color: var(--text-muted); font-size: 9px; line-height: 1.5; }
+.chain-footer { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--card-border); }
+.chain-totals { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 10px; margin-bottom: 7px; }
+.chain-totals b { font-variant-numeric: tabular-nums; font-weight: 600; }
+.chain-call-label { color: var(--chain-call-text); }
+.chain-put-label { color: var(--chain-put-text); }
+.call-put-bar { display: flex; height: 5px; border-radius: 999px; overflow: hidden; background: var(--control-bg); }
 .call-put-bar i { display: block; height: 100%; }
-.call-put-bar .call-bar { background: var(--neg); }
-.call-put-bar .put-bar { background: var(--pos); }
+.call-put-bar .call-bar { background: rgb(var(--chain-call-rgb)); }
+.call-put-bar .put-bar { background: rgb(var(--chain-put-rgb)); }
 
 /* ── Phase pipeline ───────────────────────────────────────────────────── */
 .nifty-phase-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
@@ -573,16 +613,28 @@ body.theme-light .nifty-terminal .desk-card {
 .paper-equity-box svg { width: 100%; height: 100%; display: block; overflow: visible; }
 
 /* ── Replay studio ────────────────────────────────────────────────────── */
+.replay-studio { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .replay-card { padding: 13px 14px 14px; }
-.replay-head { align-items: center; }
-.replay-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.replay-grid { display: grid; grid-template-columns: minmax(0, 8fr) minmax(250px, 4fr); gap: 14px; margin-top: 9px; }
-.replay-left { min-width: 0; }
-.replay-viewport { height: 360px; }
+.replay-head { align-items: center; padding-bottom: 0; border-bottom: 0; }
+.replay-head-main { flex: 1 1 420px; min-width: 0; }
+.replay-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; max-width: 100%; }
+.replay-actions .select { min-width: 0; max-width: 100%; }
+.replay-oi-toolbar { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--card-border); }
+.replay-oi-toolbar label { display: grid; gap: 5px; min-width: 0; font-size: 11px; color: var(--text-muted); }
+.replay-oi-toolbar .input { width: 100%; max-width: 100%; min-width: 0; }
+#replayOiSourceStatus { flex: 1 0 100%; overflow-wrap: anywhere; line-height: 1.5; }
+/* Each card needs room for the 480px chain plus its padding and border.
+   Auto-fit responds to the actual workspace width, including the sidebar. */
+.replay-studio .replay-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 510px), 1fr));
+  align-items: stretch;
+}
+.replay-chart-card .replay-viewport { flex: 1 0 auto; }
 .replay-viewport .nifty-chart-host { height: 100%; }
 .replay-hud { font-size: 0.61rem; }
 .replay-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 8px;
@@ -627,17 +679,6 @@ body.theme-light .nifty-terminal .desk-card {
   cursor: pointer;
 }
 .speed-btn.active { background: var(--card-bg); color: var(--accent); font-weight: 700; border-color: var(--control-border); }
-.replay-telemetry {
-  padding: 12px 13px;
-  border-radius: 8px;
-  background: var(--control-bg);
-  border: 1px solid var(--control-border);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-}
-.replay-telemetry h3 { margin: 0 0 7px; padding-bottom: 6px; border-bottom: 1px solid var(--card-border); font-size: 0.74rem; font-weight: 700; color: var(--text-main); }
-.replay-right { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .replay-chart-head {
   display: flex;
   align-items: center;
@@ -649,24 +690,8 @@ body.theme-light .nifty-terminal .desk-card {
 .replay-chart-head .nifty-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .replay-chart-head h3 { margin: 0; font-size: 0.82rem; font-weight: 700; color: var(--text-main); }
 .replay-chart-head .chart-style-controls { flex-wrap: wrap; }
-.replay-chain-card { padding: 11px 12px; }
-.replay-chain-card .chain-scroll { max-height: 300px; }
 #replayOiControls { margin: 8px 0 10px; }
 #replayOiScrubber { display: block; width: 100%; margin-top: 5px; }
-.replay-level-editor-card,
-.replay-bottom-grid { margin-top: 12px; }
-.telemetry-rows { display: flex; flex-direction: column; gap: 6px; font-size: 0.65rem; }
-.telemetry-rows > div { display: flex; justify-content: space-between; gap: 8px; }
-.telemetry-rows span { color: var(--text-muted); }
-.telemetry-rows b { font-family: 'JetBrains Mono', monospace; font-size: 0.64rem; font-weight: 700; color: var(--text-main); text-align: right; }
-.telemetry-rows b.violet { color: var(--violet-soft); }
-.telemetry-rows b.pos { color: var(--pos-soft); }
-.telemetry-rows b.warn { color: var(--warn-soft); }
-.telemetry-pnl { margin-top: 10px; padding: 8px 9px; border-radius: 6px; border: 1px solid var(--card-border); background: var(--card-bg); }
-.telemetry-pnl span { display: block; font-size: 0.58rem; color: var(--text-muted); }
-.telemetry-pnl b { display: block; margin-top: 2px; font-size: 1rem; font-weight: 700; color: var(--pos-soft); }
-.telemetry-pnl b.neg { color: var(--neg-soft); }
-
 .terminal-footer {
   display: flex;
   align-items: center;
@@ -915,23 +940,7 @@ body.theme-light .nifty-terminal .desk-card {
 }
 
 /* ── Replay phase mirror + trace log ──────────────────────────────────── */
-.replay-phase-grid { margin-top: 12px; }
-.replay-phase-grid .desk-card {
-  padding: 10px 12px;
-  background: var(--control-bg);
-  border-color: var(--control-border);
-  box-shadow: none;
-}
-.replay-phase-grid .phase-card-head { margin-bottom: 7px; padding-bottom: 7px; }
-.replay-trace-card {
-  margin-top: 12px;
-  padding: 11px 12px;
-  background: var(--control-bg);
-  border-color: var(--control-border);
-  box-shadow: none;
-}
-.replay-trace-card .phase-card-head { margin-bottom: 0; }
-.replay-trace-card .setup-trace-list { max-height: 430px; }
+.replay-phase-grid { margin: 0; }
 
 
 /* ── Tone utilities ───────────────────────────────────────────────────── */
@@ -957,8 +966,6 @@ body.theme-light .nifty-terminal .desk-card {
   .hero-status { order: 2; margin-left: auto; }
   .nifty-main-grid, .nifty-bottom-grid { grid-template-columns: minmax(0, 1fr); }
   .chain-scroll { max-height: 420px; }
-  .replay-grid { grid-template-columns: minmax(0, 1fr); }
-  .replay-telemetry { display: block; }
   .trace-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 /* 1001-1180px: the 258px sidebar is visible and leaves each of the three phase
@@ -994,14 +1001,14 @@ body.theme-light .nifty-terminal .desk-card {
      phone card (< ~440px inner width) it would spill out of the chart card,
      so let it wrap instead of hiding the values behind an ellipsis. */
   .nifty-chart-hint .chart-ohlc-live { white-space: normal; overflow-wrap: anywhere; }
-  .replay-viewport { height: 300px; }
+  .replay-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; }
+  #replayScenarioSelect { grid-column: 1 / -1; width: 100%; }
   .replay-controls { flex-wrap: wrap; }
   .replay-scrubber { order: 3; flex-basis: 100%; }
   .chain-totals { font-size: 0.57rem; }
   .trace-grid { grid-template-columns: minmax(0, 1fr); }
   .setup-trace-actions { width: 100%; justify-content: flex-start; }
-  .setup-trace-list, .replay-trace-card .setup-trace-list { max-height: none; overflow: visible; }
-  .replay-trace-card { padding: 10px; }
+  .setup-trace-list { max-height: none; overflow: visible; }
 }
 
 /* -- Telegram trigger notification strip ------------------------------- */
@@ -1160,6 +1167,11 @@ body.theme-light .paper-track { background: rgba(15, 23, 42, 0.02); }
 /* Level editor ---------------------------------------------------------- */
 .level-editor-card { padding: 14px; }
 .level-editor-head { align-items: flex-start; margin-bottom: 0; }
+.level-editor-head { flex-wrap: wrap; gap: 12px; }
+.level-editor-head > div:first-child { flex: 1 1 320px; }
+.level-editor-head .setup-trace-actions { flex-wrap: wrap; }
+#levelSaveBtn, #replayLevelSaveBtn { border-color: var(--violet-soft); color: var(--violet-soft); }
+.level-row.auto .btn { margin-left: auto; }
 .level-editor-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
@@ -1282,8 +1294,7 @@ body.theme-light .level-column { background: rgba(15, 23, 42, 0.02); }
 }
 
 /* ==========================================================================
-   SETUP TRACE LOG v2 — compact expandable table for the live desk.
-   Scoped under .stl-card so the replay trace log keeps its own compact rows.
+   SETUP TRACE LOG v2 — shared expandable table for live and replay desks.
    ========================================================================== */
 .nifty-terminal .stl-card {
   position: relative;

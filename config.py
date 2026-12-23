@@ -95,6 +95,30 @@ DEFAULT_NOTIONAL = 25_000     # ₹ deployed per hypothetical journal trade
 DEFAULT_CAPITAL = 100_000
 DEFAULT_QTY = 10
 
+# Level DNA research ground truth. Tags are metadata, never detector inputs.
+LEVELS = [
+    {"price": 25057, "tag": "default"},
+    {"price": 25130, "tag": "default"},
+    {"price": 25220, "tag": "default"},
+    {"price": 25274, "tag": "yellow"},
+    {"price": 25327, "tag": "default"},
+    {"price": 25385, "tag": "default"},
+    {"price": 25486, "tag": "default"},
+    {"price": 25553, "tag": "default"},
+    {"price": 25595, "tag": "default"},
+    {"price": 25647, "tag": "green"},
+    {"price": 25711, "tag": "default"},
+    {"price": 25793, "tag": "default"},
+    {"price": 25876, "tag": "default"},
+]
+LEVEL_DNA_DEFAULTS = {
+    "fixed_tolerance": 8.0, "atr_multiplier": 0.35, "zone_mode": "max",
+    "half_lives": (3, 5, 10), "swing_windows": (3, 5, 8, 12),
+    "control_count": 30, "control_clearance": 15.0, "seed": 42,
+    "detector_spacing": 45.0, "match_tolerance": 10.0,
+    "detector_sessions": 20, "setup_horizon": 12,
+}
+
 # ── IST timezone ─────────────────────────────────────────────────────────
 import zoneinfo
 IST = zoneinfo.ZoneInfo("Asia/Kolkata")

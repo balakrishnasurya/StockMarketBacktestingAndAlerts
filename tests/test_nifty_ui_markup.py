@@ -71,6 +71,19 @@ def test_call_oi_aligns_with_its_left_header():
     assert ".reference-chain td.left .oi-cell,\n.reference-chain .oi-cell.left { justify-content: flex-start; }" in css
 
 
+def test_live_and_replay_option_chains_share_the_reference_layout(client):
+    html = _html(client)
+    assert html.count('class="reference-chain"') == 2
+    assert html.count('colspan="2" scope="colgroup">CALLS') == 2
+    assert html.count('colspan="2" scope="colgroup">PUTS') == 2
+    assert html.count('rowspan="2" scope="col">STRIKE') == 2
+    for prefix in ("chain", "replayChain"):
+        for suffix in ("Expiry", "AsOf", "Title", "ExpirySub", "CallTotal", "PutTotal", "Pcr", "MaxPainChip"):
+            assert html.count(f'id="{prefix}{suffix}"') == 1
+    assert html.count("Darker = in the money") == 2
+    assert html.count('class="chain-caption"') == 2
+
+
 def test_violet_and_info_tone_utilities_are_defined(client):
     css = _css()
     # Scoped to .nifty-terminal so the bare classes JS toggles cannot recolour
@@ -86,6 +99,16 @@ def test_replay_scrubber_has_an_accessible_name(client):
     assert html.count('id="replayScrubber"') == 1
     tag = _tag(html, "replayScrubber")
     assert 'aria-label="Replay position"' in tag
+
+
+def test_replay_has_explicit_oi_sources_and_reports_the_actual_source(client):
+    html = _html(client)
+    picker = html.split('id="replayOiSource"', 1)[1].split("</select>", 1)[0]
+    for value, label in (("recorded", "Recorded Live"), ("historical", "Historical Upstox"), ("synthetic", "Synthetic")):
+        assert f'value="{value}">{label}</option>' in picker
+    for control in ("replayOiSourceBadge", "replayChainSource", "replayOiExpiry", "replayOiRefreshBtn", "replayOiSourceStatus"):
+        assert html.count(f'id="{control}"') == 1
+    assert 'role="status"' in _tag(html, "replayOiSourceStatus")
 
 
 def test_level_editor_button_controls_the_editor_card(client):
@@ -104,12 +127,16 @@ def test_replay_level_editor_button_controls_its_own_card(client):
     assert 'aria-expanded="false"' in tag
 
 
-def test_level_editors_offer_the_carry_choice(client):
+def test_both_editors_use_shared_saved_levels_without_carry_controls(client):
     html = _html(client)
-    assert html.count('id="levelAddCarry"') == 1
-    assert html.count('id="replayLevelAddCarry"') == 1
-    assert 'id="levelAddCarry" checked' in html
-    assert 'id="replayLevelAddCarry" checked' in html
+    assert 'id="levelAddCarry"' not in html
+    assert html.count('id="levelSaveBtn"') == 1
+    assert 'Import all Auto' in html
+    assert 'Discard changes' in html
+    assert 'id="replayLevelAddCarry"' not in html
+    assert html.count('id="replayLevelSaveBtn"') == 1
+    assert html.count('id="replayLevelEditorNote"') == 1
+    assert "including the live strategy" in html
 
 
 def test_replay_gate_card_has_the_scope_chip(client):

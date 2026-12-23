@@ -1,0 +1,60 @@
+{# One option-chain layout for the live desk and replay snapshots. #}
+{% macro option_chain(replay=false) %}
+{% set prefix = 'replayChain' if replay else 'chain' %}
+{% set heading = 'h3' if replay else 'h2' %}
+<div class="desk-card nifty-chain-card{{ ' replay-chain-card' if replay else '' }}">
+  <div class="nifty-card-head chain-head">
+    <div>
+      <{{ heading }} class="chain-heading" id="{{ prefix }}Title">Option Chain</{{ heading }}>
+      <p class="nifty-card-sub" id="{{ prefix }}ExpirySub">Waiting for an option-chain snapshot…</p>
+    </div>
+    <span class="soft-pill violet" id="{{ prefix }}MaxPainChip">Max Pain: —</span>
+  </div>
+  <div class="chain-meta">
+    {% if replay %}<span class="soft-pill" id="replayChainSource">OI source —</span>{% endif %}
+    <span class="chain-expiry-pill"><i class="fa-regular fa-calendar" aria-hidden="true"></i><span id="{{ prefix }}Expiry">Expiry —</span></span>
+    <span class="chain-unit-note">OI &amp; change in L / K · LTP in ₹</span>
+  </div>
+  {% if replay %}
+  <p class="nifty-card-sub chain-availability" id="replayOiAvailability" role="status">Load a replay date to check for recorded OI.</p>
+  <div id="replayOiControls" hidden>
+    <label class="nifty-card-sub" for="replayOiScrubber">OI available at: <b id="replayOiTime">—</b> · aligned to completed replay candle</label>
+    <input type="range" id="replayOiScrubber" min="0" max="0" value="0" step="1" aria-label="OI snapshot navigation">
+  </div>
+  {% endif %}
+  <div class="chain-scroll" role="region" aria-label="{{ 'Replay' if replay else 'Live' }} option-chain strikes" tabindex="0">
+    <table class="reference-chain">
+      <caption class="chain-caption">{{ 'Replay' if replay else 'Live' }} NIFTY option chain. Calls on the left, strikes in the centre, puts on the right. OI bars compare the visible strikes on each side.</caption>
+      <colgroup><col class="chain-oi-col"><col class="chain-ltp-col"><col class="chain-strike-col"><col class="chain-ltp-col"><col class="chain-oi-col"></colgroup>
+      <thead>
+        <tr class="chain-side-head">
+          <th class="chain-calls" colspan="2" scope="colgroup">CALLS</th>
+          <th class="strike-col" rowspan="2" scope="col">STRIKE</th>
+          <th class="chain-puts" colspan="2" scope="colgroup">PUTS</th>
+        </tr>
+        <tr class="chain-column-head">
+          <th class="left chain-calls" scope="col">OI · CHG</th>
+          <th class="right chain-calls" scope="col">LTP</th>
+          <th class="left chain-puts" scope="col">LTP</th>
+          <th class="right chain-puts" scope="col">OI · CHG</th>
+        </tr>
+      </thead>
+      <tbody id="{{ 'replayChainTbody' if replay else 'optionChainTbody' }}">
+        <tr><td colspan="5" class="chain-empty">{{ 'Load a replay session to see its option chain.' if replay else 'Loading the option chain…' }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="chain-legend"><span>Darker = in the money · Select a strike to pin on chart</span><span id="{{ prefix }}AsOf">Snapshot —</span></div>
+  <div class="chain-footer">
+    <div class="chain-totals">
+      <span class="chain-call-label">Call OI: <b id="{{ prefix }}CallTotal">—</b></span>
+      <span class="muted">PCR: <b id="{{ prefix }}Pcr">—</b></span>
+      <span class="chain-put-label">Put OI: <b id="{{ prefix }}PutTotal">—</b></span>
+    </div>
+    <div class="call-put-bar" aria-hidden="true">
+      <i class="call-bar" id="{{ prefix }}RatioCall" style="width:50%"></i>
+      <i class="put-bar" id="{{ prefix }}RatioPut" style="width:50%"></i>
+    </div>
+  </div>
+</div>
+{% endmacro %}

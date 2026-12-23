@@ -75,7 +75,7 @@ from nifty_three_phase import (
     simulate_patterns,
     simulate_trade_outcomes,
 )
-from services import nifty_levels, nifty_option_archive
+from services import nifty_levels, nifty_option_archive, nifty_historical_oi
 from services.nifty_trace import (
     build_setup_traces,
     empty_trace_payload,
@@ -1955,7 +1955,8 @@ def _events_for_states(
             if gate is None:
                 continue
             stamp = stamp_at(local)
-            verdict = "PASS" if bool(getattr(gate, "passed", False)) else "BLOCK"
+            verdict = ("UNKNOWN" if not bool(getattr(gate, "available", True))
+                       else "PASS" if bool(getattr(gate, "passed", False)) else "BLOCK")
             reason = str(getattr(gate, "reason", "") or "")
             events.append(
                 _event(
@@ -2142,6 +2143,26 @@ def _normalise_scenario(scenario: Any) -> tuple[str, str]:
     return key, _SCENARIO_INTERNAL[key]
 
 
+def _replay_oi_rows(chain: dict) -> list[OIRow]:
+    """Real replay gates require both genuine legs, including genuine zeros."""
+    rows = []
+    for item in chain.get("rows") or []:
+        strike, call, put = (_finite(item.get(key)) for key in ("strike", "call_oi", "put_oi"))
+        if strike is not None and strike > 0 and call is not None and put is not None and min(call, put) >= 0:
+            rows.append(OIRow(strike=strike, call_oi=call, put_oi=put))
+    return rows
+
+
+def _replay_gate_available(gate):
+    # The strategy core's missing-strike BLOCK is a coverage gap for actual
+    # history. Do not count an absent CE/PE observation as a measured rejection.
+    if gate is not None and getattr(gate, "near_ok", None) is False:
+        gate.available = False
+        gate.passed = False
+        gate.reason = "OI unavailable at the required strike (missing CE/PE observation)"
+    return gate
+
+
 def _build_replay(
     df: pd.DataFrame,
     day: date,
@@ -2152,12 +2173,12 @@ def _build_replay(
     pattern: Any = None,
     *,
     variant: str = TRACK_AUTO,
+    oi_chains: list[dict] | None = None,
 ) -> dict:
     """Precompute one session's states, signals, gates and paper trades.
 
-    The synthetic OI baseline is a fixed, session-independent constant: a
-    historical replay must produce the same gates/P&L every time, regardless
-    of the live option-chain snapshot the desk happens to hold. ``variant``
+    Actual OI chains are aligned to completed bars before the build. Synthetic
+    mode retains its deterministic, session-independent baseline. ``variant``
     tags every signal/event with its Phase-1 track (``auto``/``curated``).
     """
     if df is None or df.empty:
@@ -2186,7 +2207,7 @@ def _build_replay(
     for signal in signals:
         local = max(0, min(len(session) - 1, int(signal.signal_idx) - start))
         price = float(session["close"].iloc[local])
-        rows = _rows_from_frame(
+        rows = _replay_oi_rows(oi_chains[local]) if oi_chains is not None else _rows_from_frame(
             _synthetic_oi_table(
                 price,
                 base_oi=base_oi,
@@ -2199,6 +2220,8 @@ def _build_replay(
         # gate resolves the strike from the signal's Phase-2 entry, not the
         # broken level (reviewed CE strike was 25,850 vs 25,800 at 13:00 IST).
         gate = evaluate_oi_gate(signal.side, signal.entry, gate_cfg, rows)
+        if oi_chains is not None:
+            gate = _replay_gate_available(gate)
         gate_map[signal.signal_idx] = gate
         gate_passed[signal.signal_idx] = bool(gate.passed)
     events = _events_for_states(
@@ -3077,7 +3100,7 @@ def _live_payload(
                 # newer-version file must fail closed for mutations, but a desk
                 # read only loses the curated track - never the whole payload.
                 try:
-                    curated = nifty_levels.curated_ladder(last_date, auto_ladder)
+                    curated = nifty_levels.curated_ladder(last_date, auto_ladder, persistent=True)
                     if curated is not None:
                         # Read the revision *after* a possible seed so the cached
                         # run matches the ladder the UI receives.
@@ -3510,7 +3533,7 @@ def _live_payload(
 
     try:
         levels_state = (
-            nifty_levels.levels_state(last_date, auto_ladder, spot)
+            nifty_levels.levels_state(last_date, auto_ladder, spot, persistent=True)
             if last_date is not None and auto_ladder is not None
             else _empty_levels_state()
         )
@@ -3674,8 +3697,8 @@ def levels_context(
     it to :mod:`services.nifty_levels` and serialise the resulting state.
 
     ``source="replay"`` reads the replay candle frame instead of the live desk
-    feed, so a historical session's editor is seeded from (and validated
-    against) the same candles the Replay Studio is showing. The price band
+    feed, so Auto import candidates and new/edited price validation use the
+    same candles the Replay Studio is showing. The price band
     anchor is that session's own last close, never the current live spot.
     """
     replay_source = str(source or "").strip().lower() == "replay"
@@ -3910,6 +3933,8 @@ def _cached_replay_build(
     overrides: Any,
     pattern: Any,
     cfg: Nifty3PConfig,
+    oi_chains: list[dict] | None = None,
+    oi_signature: str = "synthetic",
 ) -> dict:
     """Per-track replay build, cached on every knob that changes the result."""
     key = (
@@ -3921,6 +3946,7 @@ def _cached_replay_build(
         int(revision or 0),
         _ladder_overrides_signature(overrides),
         _frame_signature(frame),
+        oi_signature,
     )
     with _CACHE_LOCK:
         hit = _REPLAY_CACHE.get(key)
@@ -3935,6 +3961,7 @@ def _cached_replay_build(
         cfg,
         pattern=pattern,
         variant=variant,
+        oi_chains=oi_chains,
     )
     if built:
         built["_cached_at"] = time.time()
@@ -3950,6 +3977,9 @@ def replay_payload(
     *,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
     tracks: Any = None,
+    oi_source: str = "auto",
+    oi_expiry: str | None = None,
+    oi_refresh: bool = False,
 ) -> dict:
     """Bar-by-bar replay payload for one session.
 
@@ -3967,6 +3997,7 @@ def replay_payload(
                 scenario,
                 oi_threshold=oi_threshold,
                 tracks=tracks,
+                oi_source=oi_source, oi_expiry=oi_expiry, oi_refresh=oi_refresh,
             )
         )
     except Exception as exc:  # noqa: BLE001
@@ -4002,6 +4033,9 @@ def _replay_payload(
     *,
     oi_threshold: Any = DEFAULT_LIVE_OI_THRESHOLD,
     tracks: Any = None,
+    oi_source: str = "auto",
+    oi_expiry: str | None = None,
+    oi_refresh: bool = False,
 ) -> dict:
     character_id = _normalise_character(character)
     scenario_id, scenario_key = _normalise_scenario(scenario)
@@ -4057,9 +4091,33 @@ def _replay_payload(
             **error_kwargs,
         )
 
+    replay_session = frame[frame["timestamp"].dt.date == day].reset_index(drop=True)
+    try:
+        recorded_oi = nifty_option_archive.session_snapshots(day)
+    except Exception:  # a missing/corrupt recording archive must not blank history
+        _LOG.warning("Could not read recorded OI for %s", day, exc_info=True)
+        recorded_oi = []
+    try:
+        replay_oi = nifty_historical_oi.resolve(
+            day, replay_session, source=oi_source, expiry=oi_expiry,
+            refresh=oi_refresh, recorded=recorded_oi,
+            allow_network=token_status() == "found", genuine_candles=data_source != "synthetic",
+        )
+    except nifty_historical_oi.HistoryError as exc:
+        return _replay_error(str(exc), character_id, scenario_id, options, **error_kwargs)
+    real_chains = ([replay_oi.chain_for_bar(stamp) for stamp in replay_session["timestamp"]]
+                   if replay_oi.source != "synthetic" else None)
+
     band = DEFAULT_OI_BAND
     auto_ladder = _auto_ladder_for(frame, day)
     cfg = Nifty3PConfig(oi_mode=OI_MODE_OFF)
+    try:
+        shared_levels = nifty_levels.levels_state(
+            day, auto_ladder, float(replay_session["close"].iloc[-1]), persistent=True,
+        )
+    except Exception:  # noqa: BLE001 - Auto replay survives an unreadable store
+        shared_levels = _empty_levels_state()
+        shared_levels["note"] = "Saved Curated levels are unavailable."
     track_data: dict[str, dict] = {}
     for variant in enabled_tracks:
         overrides = None
@@ -4068,7 +4126,7 @@ def _replay_payload(
             # The level store is a strict read: a corrupt file must fail closed
             # for mutations, while a replay read only loses the curated track.
             try:
-                curated = nifty_levels.curated_ladder(day, auto_ladder)
+                curated = nifty_levels.curated_ladder(day, auto_ladder, persistent=True)
                 if curated is not None:
                     # Read the revision *after* a possible seed so the cached
                     # run matches the ladder the editor receives.
@@ -4106,6 +4164,7 @@ def _replay_payload(
             overrides,
             pattern,
             cfg,
+            oi_chains=real_chains, oi_signature=replay_oi.signature,
         )
         if not built:
             continue
@@ -4145,11 +4204,6 @@ def _replay_payload(
         )
 
     bars = _session_bar_rows(session)
-    try:
-        recorded_oi = nifty_option_archive.session_snapshots(day)
-    except Exception:  # noqa: BLE001 - missing/corrupt archive leaves replay usable
-        _LOG.warning("Could not read recorded OI for %s", day, exc_info=True)
-        recorded_oi = []
     time_set = {item["time"] for item in bars}
     base_oi = primary_built["base_oi"]
     base_iv = primary_built["base_iv"]
@@ -4191,38 +4245,43 @@ def _replay_payload(
         except Exception:  # noqa: BLE001
             stamp_text = ""
 
-        # The synthetic OI ladder is session/scenario/price shaped and shared
-        # by every track: a curated ladder only changes Phase 1/2, never Phase 3.
-        raw = _synthetic_oi_raw(
-            price,
-            base_oi=base_oi,
-            base_iv=base_iv,
-            scenario=scenario_key,
-            step=index,
-        )
-        previous = (
-            _synthetic_oi_raw(
+        if real_chains is not None:
+            chain_payload = real_chains[index]
+            rows = _replay_oi_rows(chain_payload)
+        else:
+            # The synthetic OI ladder is session/scenario/price shaped and shared
+            # by every track: a curated ladder only changes Phase 1/2, never Phase 3.
+            raw = _synthetic_oi_raw(
                 price,
                 base_oi=base_oi,
                 base_iv=base_iv,
                 scenario=scenario_key,
-                step=index - 1,
+                step=index,
             )
-            if index > 0
-            else None
-        )
-        chain_frame = _oi_with_ticks(raw, previous)
-        rows = _rows_from_frame(chain_frame)
-        chain_payload = _chain_payload(
-            chain_frame,
-            spot=price,
-            expiry=None,
-            note=chain_note,
-            default_iv_pct=base_iv * 100.0,
-        )
-        # The replay chain is always synthetic; the mirror reads ``source`` for
-        # the same "Synthetic OI · illustration" heading as the live desk.
-        chain_payload["source"] = "synthetic"
+            previous = (
+                _synthetic_oi_raw(
+                    price,
+                    base_oi=base_oi,
+                    base_iv=base_iv,
+                    scenario=scenario_key,
+                    step=index - 1,
+                )
+                if index > 0
+                else None
+            )
+            chain_frame = _oi_with_ticks(raw, previous)
+            rows = _rows_from_frame(chain_frame)
+            chain_payload = _chain_payload(
+                chain_frame,
+                spot=price,
+                expiry=None,
+                note=chain_note,
+                default_iv_pct=base_iv * 100.0,
+            )
+            # Only explicit/fallback Synthetic mode builds illustrated OI.
+            chain_payload["source"] = "synthetic"
+        chain_payload["source_label"] = replay_oi.label
+        chain_payload["available_at"] = chain_payload.get("as_of")
 
         track_steps: dict[str, dict] = {}
         combined_levels: list[dict] = []
@@ -4258,6 +4317,9 @@ def _replay_payload(
                 pe_anchor = _last_setup_gate_anchor(PE, last_events.get(PE), gate_cfg)
                 if pe_anchor is not None:
                     pe_gate = evaluate_oi_gate(PE, pe_anchor, gate_cfg, rows)
+            if real_chains is not None:
+                ce_gate = _replay_gate_available(ce_gate)
+                pe_gate = _replay_gate_available(pe_gate)
             phases = _phases_payload(
                 ladder,
                 state,
@@ -4269,6 +4331,8 @@ def _replay_payload(
                 pe_gate,
                 last_events=last_events,
             )
+            phases["phase3"].update(oi_source=replay_oi.source, oi_source_label=replay_oi.label,
+                                    observed_at=chain_payload.get("as_of"))
             levels = _level_dicts(
                 ladder,
                 price,
@@ -4333,6 +4397,8 @@ def _replay_payload(
                 "levels": combined_levels,
                 "markers": combined_markers,
                 "chain": chain_payload,
+                "oi_source": replay_oi.source,
+                "oi_source_label": replay_oi.label,
                 "phases": primary["phases"],
                 "paper": primary["paper"],
                 "events": combined_events,
@@ -4369,7 +4435,15 @@ def _replay_payload(
             gate_map=built["gate_map"],
             gate_cfg=replace(cfg, oi_threshold=threshold),
             signals=built["signals"],
-            trades=built["trades"],
+            trades=[trade for signal, trade in zip(built["signals"], built["trades"])
+                    if built["gate_passed"].get(signal.signal_idx, False)],
+            paper_gate_applied=True,
+            gate_metadata={signal.signal_idx: {
+                "source": replay_oi.source, "source_label": replay_oi.label,
+                "observed_at": (real_chains[int(signal.signal_idx) - built["start"]].get("as_of")
+                                if real_chains is not None else signal.signal_time.strftime("%H:%M")),
+                "expiry": replay_oi.expiry,
+            } for signal in built["signals"]},
             start_local=built["start"],
             latest_local=bar_count - 1,
             trig_buf=0.0,
@@ -4377,6 +4451,8 @@ def _replay_payload(
         )
         trace_payload["oi_threshold"] = float(threshold)
         trace_payload["data_source"] = "replay"
+        trace_payload["oi_source"] = replay_oi.source
+        trace_payload["oi_source_label"] = replay_oi.label
         track_traces[variant] = trace_payload
         combined_items.extend(trace_payload.get("items") or [])
         by_variant[variant] = trace_payload.get("counts") or trace_counts([])
@@ -4398,6 +4474,7 @@ def _replay_payload(
             "counts": trace_counts(combined_items),
             "by_variant": by_variant,
             "data_source": "replay",
+            "oi_source": replay_oi.source, "oi_source_label": replay_oi.label,
         }
     )
 
@@ -4454,11 +4531,20 @@ def _replay_payload(
             "options": [float(item) for item in LIVE_OI_THRESHOLD_OPTIONS],
             "default": DEFAULT_LIVE_OI_THRESHOLD,
             "label": "OI diff threshold (L)",
-            "usable": bool(bars),
+            "usable": bool(bars) and (real_chains is None or any(_replay_oi_rows(chain) for chain in real_chains)),
         },
         "tracks": tracks_payload,
         "bars": bars,
+        "levels_state": shared_levels,
         "steps": steps,
+        "oi_source": {
+            "requested": replay_oi.requested, "selected": replay_oi.source,
+            "label": replay_oi.label, "message": replay_oi.message,
+            "expiry": replay_oi.expiry, "snapshot_count": len(replay_oi.snapshots),
+            "covered_bars": sum(bool(_replay_oi_rows(chain)) for chain in real_chains) if real_chains is not None else bar_count,
+            "total_bars": bar_count,
+        },
+        "oi_snapshots": replay_oi.snapshots,
         "oi_recording": {
             "available": bool(recorded_oi),
             "count": len(recorded_oi),

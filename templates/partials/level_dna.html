@@ -1,0 +1,34 @@
+<section class="page dna-page {{ 'is-active' if active == 'level_dna' else '' }}" id="page-level_dna" data-page="level_dna">
+  <header class="dna-header"><div><span class="dna-eyebrow">NIFTY 50 · 5-MINUTE RESEARCH</span>
+    <h1>Level DNA <span>Profiler</span></h1><p>Find the structure behind your levels. Measure what price does when it gets there.</p></div>
+    <span class="dna-chip">13 ground-truth levels</span></header>
+  <form id="dnaForm" class="dna-card dna-controls">
+    <label>From session<input type="date" id="dnaStart" required></label>
+    <label>Through session<input type="date" id="dnaEnd" required></label>
+    <label>Zone definition<select id="dnaMode"><option value="max">Wider of fixed / ATR</option><option value="fixed">Fixed points</option><option value="adaptive">Adaptive ATR</option></select></label>
+    <label>Fixed ± points<input type="number" id="dnaTolerance" value="8" min="0.1" max="100" step="0.1" required></label>
+    <label>ATR multiplier<input type="number" id="dnaAtr" value="0.35" min="0.01" max="5" step="0.01" required></label>
+    <label>Data source<select id="dnaSource"><option value="api">Upstox API / cache</option><option value="offline">Offline cache only</option></select></label>
+    <button type="submit" id="dnaRun" class="btn btn-primary">Profile levels</button>
+  </form>
+  <div class="dna-status" role="status" aria-live="polite" id="dnaStatus">Loading saved research…</div>
+  <progress id="dnaProgress" max="100" value="0" hidden aria-label="Research progress"></progress>
+  <div id="dnaResults" hidden>
+    <div id="dnaStats" class="dna-stats"></div>
+    <p id="dnaCoverage" class="dna-muted"></p><div id="dnaWarnings" class="dna-warnings"></div>
+    <article class="dna-card"><div class="dna-card-head"><div><h2>Levels in context</h2><p>Manual levels and the best matching detector. Pan, zoom and inspect both charts.</p></div>
+      <a href="/api/level-dna/files/chart_levels_overlay.html" target="_blank" rel="noopener" class="btn">Open chart ↗</a></div>
+      <iframe id="dnaChart" title="Interactive Nifty manual and detector level comparison" sandbox="allow-scripts" loading="lazy"></iframe></article>
+    <article class="dna-card"><h2>Level reaction fingerprint</h2><p>+12 bars · 60 minutes · Spaced touch samples · Excursions in index points</p>
+      <div class="dna-table-wrap"><table id="dnaLevels"></table></div></article>
+    <div class="dna-grid"><article class="dna-card"><h2>What separates your levels?</h2><p>Top historical descriptors against 30 control prices. Ranked by absolute effect size.</p>
+      <div class="dna-table-wrap"><table id="dnaRanking"></table></div></article>
+      <article class="dna-card"><h2>Detector benchmark</h2><p>One-to-one matches within ±10 points. F1 measures this snapshot’s reproduction.</p>
+      <div class="dna-table-wrap"><table id="dnaDetectors"></table></div><p class="dna-note">Manual level creation dates are unknown. Historical separation and snapshot matching are exploratory; predictive rules need a dated holdout.</p></article></div>
+    <article class="dna-card"><h2>Bounce or breakout?</h2><p>Features known at touch close, compared against the later +12-bar outcome. Unresolved events are excluded.</p>
+      <div class="dna-table-wrap"><table id="dnaReactions"></table></div></article>
+    <article class="dna-card"><h2>Research package</h2><p>Full feature matrices, event labels, detector matches and a structured report for IF-THEN rule inference.</p>
+      <div id="dnaDownloads" class="dna-downloads"></div>
+      <details><summary>Read AI inference report</summary><pre id="dnaReport"></pre></details></article>
+  </div>
+</section>

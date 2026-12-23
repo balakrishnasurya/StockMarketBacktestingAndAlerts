@@ -143,6 +143,9 @@ def offline(monkeypatch, tmp_path):
     monkeypatch.setattr(desk, "fetch_intraday", _no_network)
     monkeypatch.setattr(desk, "fetch_option_chain", _no_network)
     monkeypatch.setattr(desk, "fetch_expiries", _no_network)
+    monkeypatch.setattr(desk.nifty_historical_oi, "CACHE_FILE", tmp_path / "history.sqlite3")
+    monkeypatch.setattr(desk.nifty_historical_oi, "_request", _no_network)
+    desk.nifty_historical_oi._FAILURES.clear()
     yield
     desk.reload_caches()
 
@@ -347,10 +350,10 @@ def test_live_payload_runs_two_tracks(monkeypatch):
     curated = tracks["curated"]
     assert auto["variant"] == "auto"
     assert curated["variant"] == "curated"
-    assert auto["levels"]["count"] == curated["levels"]["count"]
+    assert auto["levels"]["count"] > 0
+    assert curated["levels"]["count"] == 0
     assert (
-        payload["levels_state"]["counts"]["curated"]
-        == payload["levels_state"]["counts"]["auto"]
+        payload["levels_state"]["counts"]["curated"] == 0
     )
     assert payload["phases"] == auto["phases"]
     assert payload["paper"] == auto["paper"]
@@ -383,8 +386,9 @@ def test_curated_edit_rebuilds_only_curated_track(monkeypatch):
     price = round(float(spot) + 200.0, 2)
     while any(abs(price - item) < 1.5 for item in used):
         price += 5.0
-    added = levels_mod.add_level(
-        session, price, tag="MY", note="test level", spot=spot
+    added = levels_mod.save_curated(
+        session, [{"id": "m|test", "price": price, "tag": "MY", "note": "test level"}],
+        expected_revision=state["saved_revision"], spot=spot,
     )
     assert added["ok"] is True, added
 
@@ -497,7 +501,7 @@ def test_replay_options_lists_choices(monkeypatch):
     assert all(item["label"] for item in options["scenarios"])
 
 
-def test_replay_exposes_recorded_oi_without_changing_strategy_gates(monkeypatch):
+def test_replay_uses_recorded_oi_for_gates_without_changing_phase1_or_phase2(monkeypatch):
     frame = _synthetic_days(days=6, seed=151)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
     monkeypatch.setattr(desk.nifty_option_archive, "session_snapshots", lambda day: [])
@@ -515,7 +519,11 @@ def test_replay_exposes_recorded_oi_without_changing_strategy_gates(monkeypatch)
     assert replay["ok"], replay.get("error")
     assert replay["oi_recording"]["available"] is True
     assert replay["oi_recording"]["snapshots"] == [recorded]
-    assert replay["steps"][0]["phases"] == baseline["steps"][0]["phases"]
+    assert replay["oi_source"]["selected"] == "recorded"
+    assert replay["steps"][0]["chain"]["source_label"] == "Recorded Live"
+    for phase in ("phase1", "phase2"):
+        assert replay["steps"][0]["phases"][phase] == baseline["steps"][0]["phases"][phase]
+    assert replay["steps"][0]["phases"]["phase3"]["oi_source"] == "recorded"
 
 
 def test_replay_honours_the_oi_threshold(monkeypatch):
@@ -549,19 +557,18 @@ def test_replay_honours_the_oi_threshold(monkeypatch):
     _assert_json_safe(intrabar)
 
 
-def test_replay_curated_track_uses_the_session_level_store(monkeypatch):
-    """Curated edits made for a replay session reach its Phase-1 ladder."""
+def test_replay_curated_track_uses_the_shared_saved_ladder(monkeypatch):
+    """Live saved prices replace historical Auto seeds in replay."""
     frame = _synthetic_days(days=6, seed=157)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
     day = frame["timestamp"].iloc[-1].date()
     auto = desk._auto_ladder_for(frame, day)
     assert auto is not None
-    seeded = levels_mod.seed_session(day, auto, force=True)
-    assert seeded["ok"] is True, seeded.get("error")
-    before = levels_mod.levels_state(day, auto, float(auto.close))
+    before = levels_mod.levels_state(day, auto, float(auto.close), persistent=True)
     added_price = float(auto.close) + 250.0
-    added = levels_mod.add_level(
-        day, added_price, tag="MY", spot=float(auto.close)
+    added = levels_mod.save_curated(
+        day, [{"id": "m|shared", "price": added_price, "tag": "MY"}],
+        expected_revision=before["saved_revision"], spot=float(auto.close),
     )
     assert added["ok"] is True, added.get("error")
 
@@ -577,7 +584,11 @@ def test_replay_curated_track_uses_the_session_level_store(monkeypatch):
         and abs(level["price"] - added_price) < 0.01
         for level in last["levels"]
     )
-    # A curated-only request never reports (or runs) the Auto track.
+    assert payload["levels_state"]["curated"]["items"][0]["price"] == pytest.approx(added_price, abs=0.01)
+    # Every selected replay date uses the shared saved list, unchanged.
+    older_day = frame["timestamp"].iloc[0].date()
+    older = desk.replay_payload(older_day.isoformat(), tracks="curated", oi_source="synthetic")
+    assert older["tracks"]["curated"]["levels"]["items"] == payload["tracks"]["curated"]["levels"]["items"]
     assert "auto" not in payload["tracks"]
     _assert_json_safe(payload)
 
@@ -2054,7 +2065,7 @@ def _preview_payload(monkeypatch, *, armed: bool, preview: bool = True) -> dict:
     _frozen_clock(monkeypatch)
     monkeypatch.setattr(desk, "_cached_5m", lambda: frame)
     monkeypatch.setattr(desk, "_market_open", lambda now=None: True)
-    monkeypatch.setattr(levels_mod, "curated_ladder", lambda session, auto: ladder)
+    monkeypatch.setattr(levels_mod, "curated_ladder", lambda session, auto, **kwargs: ladder)
     monkeypatch.setattr(levels_mod, "current_revision", lambda: 1)
     monkeypatch.setattr(levels_mod, "levels_state", lambda *a, **k: {})
     return desk.live_payload(preview=preview, tracks=["curated"])
@@ -2109,3 +2120,94 @@ def test_live_payload_preview_exposes_forming_armed(monkeypatch):
     phase2 = preview["tracks"]["curated"]["phase2"]
     assert phase2["ce"]["state"] == "armed"
 
+
+
+def _real_replay_fixture(monkeypatch, *, put_oi=30.0, missing=False, source="historical"):
+    frame = pd.DataFrame({
+        "timestamp": pd.date_range("2026-11-18 09:15", periods=5, freq="5min", tz=IST),
+        "open": [25780., 25790., 25795., 25810., 25850.],
+        "high": [25795., 25800., 25810., 25860., 25880.],
+        "low": [25770., 25780., 25790., 25799., 25840.],
+        "close": [25790., 25795., 25800., 25850., 25860.], "volume": 0.,
+    })
+    day = frame.timestamp.iloc[0].date()
+    ladder = Ladder(levels=[Level(25770., "WM", 1, 2, True)], aux=[], close=25790.,
+                    built_at=frame.timestamp.iloc[0], tree_count=1,
+                    anchors=Anchors(26000., 25000., 25900., 25500., 25800., 25600.))
+    signal = Signal(side="CE", signal_idx=2, signal_time=frame.timestamp.iloc[2], level=25770.,
+                    entry=25800., stop=25770., target=25845., risk=30., breakout_idx=0, pullback_idx=1)
+    events = [{"kind":"breakout", "level":25770., "price":25790.},
+              {"kind":"armed", "level":25770., "price":25795., "pb_high":25800., "pb_low":25780.},
+              {"kind":"trigger", "level":25770., "price":25800., "entry":25800.}, None, None]
+    states = [PhaseState(idx=i, time=row.timestamp, ce_state=1 if i==0 else 2 if i==1 else 0,
+                ce_level=25770., ce_pb_high=25800., ce_pb_low=25780., pe_state=0,
+                pe_level=None, pe_pb_high=None, pe_pb_low=None, ce_signal=i==2, ce_event=events[i])
+              for i, row in enumerate(frame.itertuples())]
+    pattern = PatternResult(signals=[signal], blocked_ce=0, blocked_pe=0, ladders={day:ladder},
+                            last_ladder=ladder, bars=5, states=states)
+    snapshots = []
+    for i, row in enumerate(frame.itertuples()):
+        at = row.timestamp + pd.Timedelta(minutes=5 if source=="historical" else 4)
+        chain = {"source":source, "expiry":"2026-11-19", "spot":row.close,
+                 "rows":[{"strike":25800., "call_oi":5., "put_oi":None if missing else put_oi,
+                          "call_ltp":80., "put_ltp":90.}], "as_of":at.isoformat()}
+        snapshots.append({"time":(row.timestamp+pd.Timedelta(minutes=4)).strftime("%H:%M"),
+                          "captured_at":at.isoformat(), "available_at":at.isoformat(), "chain":chain})
+    monkeypatch.setattr(desk, "_replay_frame", lambda:(frame,"cache"))
+    monkeypatch.setattr(desk, "_auto_ladder_for", lambda *a:ladder)
+    monkeypatch.setattr(desk, "_pattern_for", lambda *a, **k:(pattern,1.))
+    monkeypatch.setattr(desk.nifty_option_archive, "session_snapshots", lambda day:snapshots if source=="recorded" else [])
+    monkeypatch.setattr(desk.nifty_historical_oi, "load_history", lambda *a, **k:(snapshots,"2026-11-19",""))
+    return frame, snapshots
+
+
+@pytest.mark.parametrize("source", ["historical", "recorded"])
+def test_real_replay_oi_drives_chain_gate_trace_and_paper_consistently(monkeypatch, source):
+    frame, snapshots = _real_replay_fixture(monkeypatch, source=source)
+    replay = desk.replay_payload(session_date="2026-11-18", oi_source=source)
+    assert replay["ok"], replay.get("error")
+    assert replay["steps"][2]["chain"]["source"] == source
+    assert replay["steps"][2]["phases"]["phase3"]["ce"]["gate"] == "PASS"
+    assert replay["steps"][2]["phases"]["phase3"]["ce"]["diff"] == 25
+    trace = replay["traces"]["items"][0]
+    assert trace["result"] == "PASS"
+    assert trace["phase3"]["source"] == source
+    assert trace["phase3"]["observed_at"] == replay["steps"][2]["chain"]["as_of"]
+    assert trace["paper"]["gate_applied"] is True
+    assert replay["summary"]["trades"] == 1
+    _assert_json_safe(replay)
+
+
+def test_real_replay_cache_changes_when_oi_changes_and_blocks_paper_fill(monkeypatch):
+    _real_replay_fixture(monkeypatch, put_oi=30.)
+    passed = desk.replay_payload(session_date="2026-11-18", oi_source="historical")
+    assert passed["summary"]["trades"] == 1
+    _real_replay_fixture(monkeypatch, put_oi=1.)
+    blocked = desk.replay_payload(session_date="2026-11-18", oi_source="historical")
+    assert blocked["ok"], blocked.get("error")
+    assert blocked["summary"]["trades"] == 0
+    assert blocked["steps"][2]["phases"]["phase3"]["ce"]["gate"] == "BLOCK"
+    assert blocked["traces"]["items"][0]["paper"] is None
+    assert blocked["traces"]["items"][0]["phase3"]["diff"] == -4
+
+
+def test_missing_real_oi_is_unknown_and_cannot_fill_a_paper_trade(monkeypatch):
+    _real_replay_fixture(monkeypatch, missing=True)
+    replay = desk.replay_payload(session_date="2026-11-18", oi_source="historical")
+    assert replay["ok"], replay.get("error")
+    trace = replay["traces"]["items"][0]
+    assert trace["phase3"]["gate"] == "UNKNOWN"
+    assert trace["paper"] is None and replay["summary"]["trades"] == 0
+    assert replay["oi_source"]["selected"] == "historical"
+    assert replay["oi_source"]["covered_bars"] == 0
+    assert any(event["status"] == "UNKNOWN" for event in replay["steps"][2]["events"] if event["phase"]==3)
+
+
+def test_explicit_synthetic_never_uses_available_recordings(monkeypatch):
+    _real_replay_fixture(monkeypatch, source="recorded")
+    replay = desk.replay_payload(session_date="2026-11-18", oi_source="synthetic")
+    assert replay["ok"], replay.get("error")
+    assert replay["oi_recording"]["available"] is True
+    assert replay["oi_source"]["label"] == "Synthetic"
+    assert not replay["oi_snapshots"]
+    assert all(step["chain"]["source"]=="synthetic" for step in replay["steps"])

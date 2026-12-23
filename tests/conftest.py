@@ -21,6 +21,22 @@ if str(ROOT) not in sys.path:
 from services import nifty_notifier, store, telegram  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def isolated_historical_oi(tmp_path, monkeypatch):
+    """OI tests cannot touch a user's recordings/cache or call Upstox."""
+    from types import SimpleNamespace
+    import requests
+    from services import nifty_historical_oi, nifty_option_archive
+
+    def no_network(*args, **kwargs):
+        raise requests.RequestException("network disabled in tests")
+
+    monkeypatch.setattr(nifty_historical_oi, "CACHE_FILE", tmp_path / "historical_oi.sqlite3")
+    monkeypatch.setattr(nifty_option_archive, "ARCHIVE_FILE", tmp_path / "recorded_oi.sqlite3")
+    monkeypatch.setattr(nifty_historical_oi, "requests", SimpleNamespace(get=no_network, RequestException=requests.RequestException))
+    nifty_historical_oi._FAILURES.clear()
+
+
 @pytest.fixture
 def client():
     import app as flask_app

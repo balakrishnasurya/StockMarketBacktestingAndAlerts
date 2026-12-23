@@ -309,6 +309,7 @@ pip-selfcheck.json
 state/
 data/
 results/
+reports/
 .backups/
 .tmp/
 

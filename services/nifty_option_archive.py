@@ -28,6 +28,11 @@ def record(chain: dict, captured_at: datetime) -> bool:
     if not chain.get("rows") or chain.get("source") != "recorded":
         return False
     stamp = captured_at.astimezone(IST)
+    try:
+        if date.fromisoformat(str(chain.get("expiry") or "")) < stamp.date():
+            return False
+    except ValueError:
+        return False
     minute = stamp.strftime("%H:%M")
     payload = json.dumps(chain, allow_nan=False, separators=(",", ":"))
     with closing(_connect()) as connection:

@@ -334,6 +334,8 @@ def build_setup_traces(
     gate_rows: Sequence[OIRow] | None = None,
     gate_cfg: Nifty3PConfig | None = None,
     gate_map: dict[int, Any] | None = None,
+    gate_metadata: dict[int, dict] | None = None,
+    paper_gate_applied: bool = False,
     signals: Sequence[Signal] | None = None,
     trades: Sequence[Trade] | None = None,
     start_local: int = 0,
@@ -648,6 +650,8 @@ def build_setup_traces(
                 source=gate_source,
                 observed_at=observed_at,
             )
+            if gate_metadata is not None and signal is not None:
+                setup["phase3"].update(gate_metadata.get(signal.signal_idx) or {})
             setup["result"] = _result_for(setup["phase3"], "triggered")
 
             trade = None
@@ -674,7 +678,7 @@ def build_setup_traces(
                     "reason": str(trade.reason),
                     "state": state,
                     "bars_held": int(trade.bars_held),
-                    "gate_applied": False,
+                    "gate_applied": bool(paper_gate_applied),
                     "entry_bar": int(trade.entry_idx) - int(start_local),
                     "entry_epoch": _bar_epoch(bars, int(trade.entry_idx) - int(start_local)),
                     "entry_time": trade.entry_time.strftime("%H:%M"),
